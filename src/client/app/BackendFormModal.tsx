@@ -1,7 +1,7 @@
 import { Eye, EyeSlash, FloppyDisk, Lightning, ListMagnifyingGlass, X } from '@phosphor-icons/react'
 import { FormEvent, useState } from 'react'
 import { createBackend, fetchBackendModels, testBackend, updateBackend, type BackendKind } from './hostClient'
-import { buildBackendPayload, buildTestInput, type BackendForm, type Toast } from './backendMeta'
+import { buildBackendPayload, buildTestInput, isPoolBaseUrl, type BackendForm, type Toast } from './backendMeta'
 import { ModelSuggestions } from './ModelSuggestions'
 
 /**
@@ -38,7 +38,11 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
     setFormTestResult(null)
     try {
       const result = await testBackend(input)
-      setFormTestResult(result)
+      if (!result.ok && isPoolBaseUrl(editing.baseUrl)) {
+        setFormTestResult({ ...result, message: `${result.message}（号池可能未启动或 Key 无效，请先在 ChatGPT2API 插件中确认）` })
+      } else {
+        setFormTestResult(result)
+      }
     } catch (cause) {
       setFormTestResult({ ok: false, message: cause instanceof Error ? cause.message : '测试失败，本地服务未连接' })
     } finally {
@@ -198,6 +202,11 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
                 <span>Base URL <b aria-hidden="true">*</b></span>
                 <input type="url" placeholder="https://api.example.com/v1" value={editing.baseUrl} onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })} />
               </label>
+              {isPoolBaseUrl(editing.baseUrl) && (
+                <div className="pa-backend-form__pool-hint">
+                  这是 ChatGPT2API 号池的本地接口：请先在 ChatGPT2API 插件的「API 接入」页生成 API Key 并填入下方，且保持号池处于「运行中」。号池未启动时测试连接会失败。
+                </div>
+              )}
               <label className="pa-field pa-field--full">
                 <span>API Key <b aria-hidden="true">*</b></span>
                 <span className="pa-input-with-toggle">

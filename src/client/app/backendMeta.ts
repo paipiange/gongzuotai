@@ -9,8 +9,29 @@ export const KIND_META: Record<BackendKind, { label: string; icon: typeof ChatTe
   comfyui: { label: '本机 ComfyUI', icon: Cpu },
 }
 
-/** 国内主流云生图供应商预设（OpenAI 兼容 / 官方 SDK 网关）。 */
+/** ChatGPT2API 号池插件（chatgpt2api-dsh）托管的本地 OpenAI 兼容服务地址。 */
+export const POOL_BASE_URL = 'http://127.0.0.1:38650/v1'
+
+/** 判断 baseUrl 是否指向本机 ChatGPT2API 号池（127.0.0.1 / localhost 的 38650 端口）。 */
+export function isPoolBaseUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl.trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return false
+    return url.port === '38650'
+  } catch {
+    return false
+  }
+}
+
+/** 判断一个已保存的后端是否指向本机号池。 */
+export function isPoolBackend(backend: Backend): boolean {
+  return backend.kind === 'llm-image' && isPoolBaseUrl(backend.llm?.baseUrl ?? '')
+}
+
+/** 国内主流云生图供应商预设（OpenAI 兼容 / 官方 SDK 网关），号池预设放在首位。 */
 export const CLOUD_PRESETS: Array<{ name: string; kind: BackendKind; baseUrl: string; modelHint: string }> = [
+  { name: 'ChatGPT2API 号池（本机）', kind: 'llm-image', baseUrl: POOL_BASE_URL, modelHint: 'gpt-image-2' },
   { name: '通义万相（阿里云 DashScope）', kind: 'llm-image', baseUrl: 'https://dashscope.aliyuncs.com/api/v1', modelHint: 'wanx2.1-t2i-turbo' },
   { name: '智谱 CogView', kind: 'llm-image', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', modelHint: 'cogview-3-flash' },
   { name: '硅基流动 SiliconFlow', kind: 'llm-image', baseUrl: 'https://api.siliconflow.cn/v1', modelHint: 'black-forest-labs/FLUX.1-schnell' },

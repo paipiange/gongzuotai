@@ -1,7 +1,7 @@
 import { Cpu, Lightning, PencilSimple, Plus, Trash } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { deleteBackend, listBackends, testBackend, type Backend } from './hostClient'
-import { CLOUD_PRESETS, EMPTY_FORM, KIND_META, summaryOf, toForm, type BackendForm, type Toast } from './backendMeta'
+import { CLOUD_PRESETS, EMPTY_FORM, KIND_META, isPoolBackend, summaryOf, toForm, type BackendForm, type Toast } from './backendMeta'
 import { BackendFormModal } from './BackendFormModal'
 
 /**
@@ -112,6 +112,9 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
           <div className="pa-backend-row__title">
             <span className="pa-backend-row__name">{backend.name}</span>
             <span className="pa-backend-row__tag">{meta.label}</span>
+            {isPoolBackend(backend) && (
+              <span className="pa-backend-row__tag pa-backend-row__tag--pool" title="ChatGPT2API 号池本地接口">号池</span>
+            )}
           </div>
           <div className="pa-backend-row__summary">{summaryOf(backend)}</div>
         </div>
@@ -140,7 +143,7 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
       </div>
 
       <div className="pa-cloud-presets">
-        <h3 className="pa-backend-manager__group-title">快捷添加云生图供应商</h3>
+        <h3 className="pa-backend-manager__group-title">快捷添加生图供应商</h3>
         <div className="pa-cloud-presets__list">
           {CLOUD_PRESETS.map((preset) => (
             <button key={preset.name} type="button" className="pa-secondary-button" onClick={() => applyPreset(preset)}>
