@@ -15,6 +15,8 @@ import { TemplateManager } from './TemplateManager'
 import { TemplateUsePanel } from './TemplateUsePanel'
 import { UpdateCheck } from './UpdateCheck'
 import { WechatSettings } from './WechatSettings'
+import { PromptLibraryPage } from './promptLibrary/PromptLibraryPage'
+import type { PromptPreset } from './promptLibrary/catalog'
 
 export function CreateHub({ onOpenStudio }: { onOpenStudio: (studio: StudioId) => void }) {
   return (
@@ -35,7 +37,7 @@ export function CreateHub({ onOpenStudio }: { onOpenStudio: (studio: StudioId) =
   )
 }
 
-export function WorkspacePage({ page, creations, storageSource, onNavigate, onOpenStudio, onOpenCreation, onStatus, onDelete, onToast, onRefresh, theme, onThemeChange, onResumeTask, templateResumeTask, onTemplateResumeConsumed }: {
+export function WorkspacePage({ page, creations, storageSource, onNavigate, onOpenStudio, onOpenCreation, onStatus, onDelete, onToast, onRefresh, theme, onThemeChange, onResumeTask, templateResumeTask, onTemplateResumeConsumed, onUsePrompt }: {
   page: Exclude<PageId, 'home' | 'create'>
   creations: CreationRecord[]
   storageSource: 'host' | 'local' | 'loading'
@@ -51,6 +53,7 @@ export function WorkspacePage({ page, creations, storageSource, onNavigate, onOp
   onResumeTask: (task: TaskRecord) => void
   templateResumeTask: TaskRecord | null
   onTemplateResumeConsumed: () => void
+  onUsePrompt: (preset: PromptPreset) => void
 }) {
   const meta = pageMeta[page]
 
@@ -67,6 +70,10 @@ export function WorkspacePage({ page, creations, storageSource, onNavigate, onOp
 
   if (page === 'assets') {
     return <AssetsPage onToast={onToast} />
+  }
+
+  if (page === 'prompts') {
+    return <PromptLibraryPage onToast={onToast} onUsePrompt={onUsePrompt} />
   }
 
   if (page === 'templates') {

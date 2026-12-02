@@ -72,7 +72,8 @@ bash scripts/deploy.sh
 - 产品品牌统一为“拍片哥工作台”，内部标识统一为 `paipiange`。
 - 参考图核心布局：内部侧栏、顶部工具条、Hero、灵感卡、分类筛选、快捷创作、精选模板与真实记录空态。
 - AI 文章、图片、视频、标题、营销文案、小红书工作台界面。
-- 素材、分析、发布、灵感、记录、设置页面。
+- 素材、分析、发布、灵感、提示词库、记录、设置页面。
+- 提示词库：内置 1,686 条公开图片提示词（含 GPT-Image-2 案例分类），支持搜索、分类、复制与一键带入图像工作台；配图按需从 paipiange.com 懒加载，失败/离线时降级为文字卡片。数据由 `scripts/sync-prompt-library.mjs` 从 ai_prompt_ppg 同步。
 - 页面导航、侧栏折叠、移动抽屉、搜索、灵感切换、Toast、表单校验反馈。
 - 文章、标题、营销、小红书和图片工作台可保存用户手动输入的草稿；刷新后仍保留在当前浏览器。
 - 首页最近创作、侧栏最近创作、记录搜索、继续编辑、归档、恢复与永久删除。
@@ -116,6 +117,13 @@ pnpm dev
 ```
 
 本地预览页只用于 UI 开发，不替代 Harness 原生插件入口。
+
+提示词库数据更新（ai_prompt_ppg 变更后）执行一次同步并提交数据改动：
+
+```bash
+node scripts/sync-prompt-library.mjs --source <ai_prompt_ppg 仓库目录>
+# 或从线上站点同步：node scripts/sync-prompt-library.mjs --online
+```
 
 安装、升级与卸载见 [docs/install.md](./docs/install.md)。
 

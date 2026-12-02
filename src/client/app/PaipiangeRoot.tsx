@@ -23,6 +23,7 @@ import { resolveTaskResume, storedTaskOrigin } from './taskResume'
 import { assetUrl, getHomeCarousel, listTemplates, type TemplateRecord } from './hostClient'
 import { HERO_BG } from './heroBackground'
 import { DEFAULT_REMOTE_CAROUSEL } from './defaultCarousel'
+import type { PromptPreset } from './promptLibrary/catalog'
 
 export function PaipiangeRoot() {
   const [activePage, setActivePage] = useState<PageId>('home')
@@ -44,6 +45,7 @@ export function PaipiangeRoot() {
   const [toast, setToast] = useState<ToastState | null>(null)
   const [templateResumeTask, setTemplateResumeTask] = useState<TaskRecord | null>(null)
   const [studioResumeTask, setStudioResumeTask] = useState<TaskRecord | null>(null)
+  const [studioInitialPrompt, setStudioInitialPrompt] = useState<string | null>(null)
   const mainRef = useRef<HTMLElement>(null)
 
   const showToast = (message: string, tone: ToastState['tone'] = 'info') => setToast({ message, tone })
@@ -147,6 +149,7 @@ export function PaipiangeRoot() {
     setSelectedCreation(null)
     setStudioResumeTask(null)
     setTemplateResumeTask(null)
+    setStudioInitialPrompt(null)
     setMobileOpen(false)
   }
 
@@ -156,6 +159,7 @@ export function PaipiangeRoot() {
     setSelectedCreation(creation)
     setStudioResumeTask(null)
     setTemplateResumeTask(null)
+    setStudioInitialPrompt(null)
     setMobileOpen(false)
   }
 
@@ -194,10 +198,23 @@ export function PaipiangeRoot() {
     setSelectedCreation(null)
     setTemplateResumeTask(null)
     setStudioResumeTask(task)
+    setStudioInitialPrompt(null)
     setActivePage('create')
     setStudio(studio)
     setMobileOpen(false)
     showToast('已回到原创作工作台，可继续修改', 'success')
+  }
+
+  /** 提示词库「去图像工作台创作」：带提示词预设打开图像工作台。 */
+  const usePrompt = (preset: PromptPreset) => {
+    setSelectedCreation(null)
+    setTemplateResumeTask(null)
+    setStudioResumeTask(null)
+    setStudioInitialPrompt(preset.text)
+    setActivePage('create')
+    setStudio('image')
+    setMobileOpen(false)
+    showToast('提示词已带入图像工作台，可继续调整后生成', 'success')
   }
 
   const saveCreation = async (draft: CreationDraft): Promise<CreationRecord | null> => {
@@ -297,8 +314,8 @@ export function PaipiangeRoot() {
             {activePage === 'home' && !studio && <HomePage inspirationIndex={inspirationIndex} activeCategory={activeCategory} creations={creations} carouselImages={carouselImages} carouselIntervalMs={carouselIntervalMs} homeTemplates={homeTemplates} onCategory={setActiveCategory} onShuffle={shuffleInspiration} onOpenStudio={openStudio} onOpenCreation={openCreation} onNavigate={navigate} onToast={showToast} />}
             {activePage === 'create' && !studio && <CreateHub onOpenStudio={openStudio} />}
             {studio === 'graphic' && <GraphicStudioPage onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null) }} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {studio && studio !== 'graphic' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {activePage !== 'home' && activePage !== 'create' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} />}
+            {studio && studio !== 'graphic' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
+            {activePage !== 'home' && activePage !== 'create' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onUsePrompt={usePrompt} />}
           </ErrorBoundary>
         </main>
       </div>

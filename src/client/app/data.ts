@@ -8,6 +8,7 @@ import {
   ImageSquare,
   Lightbulb,
   PaperPlaneTilt,
+  Quotes,
   Sparkle,
   TextAa,
   VideoCamera,
@@ -23,6 +24,7 @@ export type PageId =
   | 'analytics'
   | 'publish'
   | 'inspiration'
+  | 'prompts'
   | 'history'
   | 'settings'
 
@@ -59,6 +61,7 @@ export const navigation: NavItem[] = [
   { id: 'analytics', label: '数据分析', icon: ChartBar },
   { id: 'publish', label: '发布管理', icon: PaperPlaneTilt },
   { id: 'inspiration', label: '灵感中心', icon: Lightbulb },
+  { id: 'prompts', label: '提示词库', icon: Quotes },
   { id: 'history', label: '创作记录', icon: ClockCounterClockwise },
 ]
 
@@ -152,6 +155,7 @@ export const pageMeta: Record<PageId, { title: string; description: string }> = 
   analytics: { title: '数据分析', description: '查看本地创作趋势与类型分布' },
   publish: { title: '发布管理', description: '整理待发布内容与本地导出记录' },
   inspiration: { title: '灵感中心', description: '从主题池快速进入创作' },
+  prompts: { title: '提示词库', description: '浏览精选图片提示词，复制或带入图像工作台' },
   history: { title: '创作记录', description: '搜索、恢复与继续编辑本地内容' },
   settings: { title: '设置中心', description: '配置模型、存储、主题与模板' },
 }

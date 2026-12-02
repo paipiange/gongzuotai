@@ -29,10 +29,12 @@ interface Toast {
  * 后端来自「后端管理」里配置的图片后端（图片 API / 本机 ComfyUI），
  * 生成时按所选后端 id 调用。
  */
-export function ImageGenPanel({ onToast, creationId, resumeTask = null, onResumeConsumed, onOpenSettings }: {
+export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialPrompt, onResumeConsumed, onOpenSettings }: {
   onToast: Toast
   creationId?: string
   resumeTask?: TaskRecord | null
+  /** 打开面板时的提示词预设（如从提示词库带入图像工作台）。 */
+  initialPrompt?: string
   onResumeConsumed?: () => void
   onOpenSettings?: () => void
 }) {
@@ -82,6 +84,10 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, onResume
     setResults(taskResultImages(resumeTask))
     onResumeConsumed?.()
   }, [onResumeConsumed, resumeTask])
+
+  useEffect(() => {
+    if (initialPrompt) setTopic(initialPrompt)
+  }, [initialPrompt])
 
   useEffect(() => {
     let cancelled = false

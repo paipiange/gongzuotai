@@ -28,10 +28,12 @@ import { storedTaskOrigin } from './taskResume'
 /** 视频生成已下线，推荐跳转的 Merziller 开源视频工作台。 */
 const VIDEO_REDIRECT_URL = 'https://github.com/Merziller/dsh-video-workbench'
 
-export function StudioPage({ studio, initialCreation, resumeTask = null, onResumeConsumed, onBack, onSave, onToast, onOpenSettings }: {
+export function StudioPage({ studio, initialCreation, resumeTask = null, initialPrompt, onResumeConsumed, onBack, onSave, onToast, onOpenSettings }: {
   studio: StudioId
   initialCreation: CreationRecord | null
   resumeTask?: TaskRecord | null
+  /** 打开图像工作台时的提示词预设（如从提示词库带入）。 */
+  initialPrompt?: string
   onResumeConsumed?: () => void
   onBack: () => void
   onSave: (draft: CreationDraft) => Promise<CreationRecord | null>
@@ -652,7 +654,7 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, onResum
               {creationId && <span className="pa-form-notice">已关联草稿，生成图可一键设为封面。</span>}
             </div>
           </form> */}
-          <ImageGenPanel onToast={onToast} creationId={creationId} resumeTask={resumeTask} onResumeConsumed={onResumeConsumed} onOpenSettings={onOpenSettings} />
+          <ImageGenPanel onToast={onToast} creationId={creationId} resumeTask={resumeTask} initialPrompt={initialPrompt} onResumeConsumed={onResumeConsumed} onOpenSettings={onOpenSettings} />
         </div>
       ) : (
       <div className="pa-studio-layout">

@@ -57,6 +57,7 @@
     "build:plugin": "tsdown",
     "build": "pnpm typecheck && pnpm build:preview && pnpm build:plugin",
     "test": "vitest run",
+    "sync:prompts": "node scripts/sync-prompt-library.mjs",
     "prepack": "pnpm build:plugin",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build:plugin",
     "release": "pnpm typecheck && pnpm test && pnpm build:plugin && npm pack --pack-destination .artifacts"
