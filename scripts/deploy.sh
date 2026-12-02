@@ -13,7 +13,7 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARTIFACTS_DIR="$PROJECT_ROOT/.artifacts"
 PKG_NAME="dsh-paipiange"
-TARBALL="$ARTIFACTS_DIR/${PKG_NAME}-0.1.0.tgz"
+TARBALL=""
 
 # 实机 dsh 相关路径
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
@@ -39,13 +39,23 @@ done
 
 if [ -n "$DSH_MAIN_EXE" ]; then
   log "   找到 dsh 主程序: $DSH_MAIN_EXE"
-  # 用主程序实际运行探测 electron 版本与 ABI（最可靠）
+  # 用主程序以 Node 模式运行探测 electron 版本与 ABI（最可靠）。
+  # 必须加 ELECTRON_RUN_AS_NODE=1：否则 exe 会启动完整 dsh 应用（或被单实例锁
+  # 转发参数），探针脚本不会执行、拿不到任何输出。
   cat > /tmp/dsh-probe.cjs <<'EOF'
 console.log(process.versions.electron + '|' + process.versions.modules);
 EOF
-  PROBE_OUT="$("$DSH_MAIN_EXE" /tmp/dsh-probe.cjs 2>/dev/null | tail -1)"
+  PROBE_OUT="$(ELECTRON_RUN_AS_NODE=1 "$DSH_MAIN_EXE" /tmp/dsh-probe.cjs 2>/dev/null | tail -1)"
   ELECTRON_VER="$(echo "$PROBE_OUT" | cut -d'|' -f1 | tr -d '\r\n ')"
   ELECTRON_ABI="$(echo "$PROBE_OUT" | cut -d'|' -f2 | tr -d '\r\n ')"
+  if [ -z "$ELECTRON_VER" ] || [ "$ELECTRON_VER" = "undefined" ]; then
+    # 回退：读安装目录 version 文件（如单实例锁仍挡住探针时）
+    VERSION_FILE="$(dirname "$DSH_MAIN_EXE")/version"
+    if [ -f "$VERSION_FILE" ]; then
+      ELECTRON_VER="$(cat "$VERSION_FILE" | tr -d '\r\n ')"
+      log "   探针无输出（输出: $PROBE_OUT），回退 version 文件: $ELECTRON_VER"
+    fi
+  fi
   if [ -z "$ELECTRON_VER" ] || [ "$ELECTRON_VER" = "undefined" ]; then
     fail "无法从主程序探测 Electron 版本，输出: $PROBE_OUT"
   fi
@@ -66,6 +76,9 @@ cd "$PROJECT_ROOT"
 pnpm build >/dev/null 2>&1 || fail "pnpm build 失败"
 pnpm pack --pack-destination "$ARTIFACTS_DIR" >/dev/null 2>&1 \
   || fail "pnpm pack 失败"
+# 版本号会随发布变化，不能硬编码 tarball 名，取 pack 刚生成的最新一个
+TARBALL="$(ls -t "$ARTIFACTS_DIR"/${PKG_NAME}-*.tgz 2>/dev/null | head -1)"
+[ -n "$TARBALL" ] || fail "pnpm pack 未在 $ARTIFACTS_DIR 生成 tarball"
 ok "tarball 已生成: $TARBALL"
 
 # ---- 2. 本地针对实机 Electron 重编译 better-sqlite3 ----
@@ -135,7 +148,7 @@ log "5/7 同步插件产物到实机..."
 TARGET_PKG="$PROFILE_NM/dsh-paipiange"
 if [ -d "$TARGET_PKG" ]; then
   tar -xzf "$TARBALL" -C "$TARGET_PKG" --strip-components=1 \
-    package/lib package/package.json package/cordis.patch.yml 2>/dev/null \
+    package/lib package/package.json package/cordis.patch.yml \
     || fail "解压 tarball 到实机失败"
   ok "产物已覆盖到 $TARGET_PKG"
 else
@@ -165,7 +178,7 @@ fi
 if [ ! -f "$ELECTRON_BIN" ]; then
   fail "找不到可用的 Electron 运行时用于自校验"
 fi
-DSH_NM="$PROFILE_NM" "$ELECTRON_BIN" /tmp/dsh-paipiange-verify.cjs \
+DSH_NM="$PROFILE_NM" ELECTRON_RUN_AS_NODE=1 "$ELECTRON_BIN" /tmp/dsh-paipiange-verify.cjs \
   | grep -E "\[verify\]" || fail "实机 Electron 加载校验失败"
 
 # ---- 7. 恢复本地 better-sqlite3 到标准 Node ABI（供本地测试/开发用）----
