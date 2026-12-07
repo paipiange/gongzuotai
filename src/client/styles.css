@@ -3436,6 +3436,16 @@
   grid-column: 1 / -1;
 }
 
+/* 画面主题可整段粘贴长提示词：留出字数计数的位置，并保证长文可滚动阅读。 */
+.pa-root .pa-imagegen-panel__topic {
+  min-height: 148px;
+  max-height: 46vh;
+  padding-bottom: 26px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-y: auto;
+}
+
 .pa-root .pa-imagegen-panel__size-inputs {
   display: flex;
   align-items: center;

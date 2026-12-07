@@ -7,6 +7,7 @@ import { LayoutPicker } from './LayoutPicker'
 import { ColorPicker } from './ColorPicker'
 import { Lightbox, absoluteAssetUrl } from './Lightbox'
 import { extractImageFilesFromClipboard, readImageAsDataUrl } from './pasteImages'
+import { IMAGE_PROMPT_MAX_LENGTH, clampImagePrompt, pastedPromptLength } from './imagePromptLimit'
 import { GroupedModelPicker, backendToGroup, decodePick, type ModelGroup } from './GroupedModelPicker'
 import { listCharacterRoles, removeCharacterRole, saveCharacterRole, type CharacterRole } from './characterRoles'
 import {
@@ -70,7 +71,7 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
     if (!resumeTask || handledResumeTaskRef.current === resumeTask.id) return
     handledResumeTaskRef.current = resumeTask.id
     const state = storedTaskOrigin(resumeTask)?.state ?? {}
-    setTopic(String(state.topic ?? resumeTask.input.prompt ?? ''))
+    setTopic(clampImagePrompt(String(state.topic ?? resumeTask.input.prompt ?? '')))
     if (typeof state.styleId === 'string') setStyleId(state.styleId)
     if (typeof state.layoutId === 'string') setLayoutId(state.layoutId)
     if (typeof state.colorId === 'string') setColorId(state.colorId)
@@ -86,7 +87,7 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
   }, [onResumeConsumed, resumeTask])
 
   useEffect(() => {
-    if (initialPrompt) setTopic(initialPrompt)
+    if (initialPrompt) setTopic(clampImagePrompt(initialPrompt))
   }, [initialPrompt])
 
   useEffect(() => {
@@ -200,6 +201,19 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
   }
 
   const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = event.clipboardData?.getData('text') ?? ''
+    if (pastedText) {
+      // 先算「粘贴后总长度」，超限时明确告知，避免用户以为提示词丢了半截。
+      const el = event.currentTarget
+      const selectedLength = Math.max(0, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0))
+      const nextLength = pastedPromptLength({ currentLength: topic.length, selectedLength, pastedLength: pastedText.length })
+      if (nextLength > IMAGE_PROMPT_MAX_LENGTH) {
+        onToast(
+          `提示词超出 ${IMAGE_PROMPT_MAX_LENGTH.toLocaleString()} 字上限，末尾 ${(nextLength - IMAGE_PROMPT_MAX_LENGTH).toLocaleString()} 字未粘贴`,
+          'warning',
+        )
+      }
+    }
     const files = extractImageFilesFromClipboard(event.clipboardData)
     if (files.length === 0) return
     const hasText = Array.from(event.clipboardData?.items ?? []).some((item) => item.kind === 'string')
@@ -318,7 +332,16 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
       <form onSubmit={handleSubmit} className="pa-imagegen-panel__form">
         <label className="pa-field pa-field--full">
           <span>画面主题 <b aria-hidden="true">*</b></span>
-          <textarea value={topic} onChange={(event) => setTopic(event.target.value)} onPaste={handlePaste} maxLength={500} placeholder="例如：一只橘猫在窗台晒太阳的治愈插画，也可直接 Ctrl+V 粘贴参考图" />
+          <textarea
+            className="pa-imagegen-panel__topic"
+            value={topic}
+            onChange={(event) => setTopic(clampImagePrompt(event.target.value))}
+            onPaste={handlePaste}
+            maxLength={IMAGE_PROMPT_MAX_LENGTH}
+            rows={6}
+            placeholder="例如：一只橘猫在窗台晒太阳的治愈插画，也可直接 Ctrl+V 粘贴参考图；长提示词可整段粘贴"
+          />
+          <small>{topic.length.toLocaleString()} 字 / 上限 {IMAGE_PROMPT_MAX_LENGTH.toLocaleString()}</small>
         </label>
 
         <label className="pa-field">
