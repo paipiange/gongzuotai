@@ -3436,8 +3436,8 @@
   grid-column: 1 / -1;
 }
 
-/* 画面主题可整段粘贴长提示词：留出字数计数的位置，并保证长文可滚动阅读。 */
-.pa-root .pa-imagegen-panel__topic {
+/* 可整段粘贴长文本的输入框：留出字数计数的位置，并保证长文可滚动阅读。 */
+.pa-root .pa-longtext {
   min-height: 148px;
   max-height: 46vh;
   padding-bottom: 26px;

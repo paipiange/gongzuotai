@@ -17,6 +17,14 @@ import {
   type TemplateRecord,
 } from './hostClient'
 import { extractImageFilesFromClipboard, readImageAsDataUrl } from './pasteImages'
+import {
+  CARD_TEXT_MAX_LENGTH,
+  PROMPT_TEXT_MAX_LENGTH,
+  clampCardText,
+  clampPromptText,
+  overflowPasteMessage,
+  pastedTextLength,
+} from './textInputLimits'
 import { GroupedModelPicker, backendToGroup, decodePick, type ModelGroup } from './GroupedModelPicker'
 import { Lightbox } from './Lightbox'
 import {
@@ -307,6 +315,17 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
   }
 
   const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = event.clipboardData?.getData('text') ?? ''
+    if (pastedText) {
+      // 长提示词 / 长文案粘贴前先算总长度，超限时明确告知，避免静默截断。
+      const el = event.currentTarget
+      const selectedLength = Math.max(0, (el.selectionEnd ?? 0) - (el.selectionStart ?? 0))
+      const declaredMax = Number(el.getAttribute('maxlength'))
+      const max = Number.isFinite(declaredMax) && declaredMax > 0 ? declaredMax : PROMPT_TEXT_MAX_LENGTH
+      const nextLength = pastedTextLength({ currentLength: el.value.length, selectedLength, pastedLength: pastedText.length })
+      const warning = overflowPasteMessage({ max, nextLength })
+      if (warning) onToast(warning, 'warning')
+    }
     const files = extractImageFilesFromClipboard(event.clipboardData)
     if (files.length === 0) return
     event.preventDefault()
@@ -545,6 +564,11 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
 
   // ===== 详情页：左右双栏 =====
   if (active) {
+    const comicTheme = values['主题/文案'] ?? values['主题'] ?? ''
+    const updateComicTheme = (next: string) => {
+      const value = clampPromptText(next)
+      setValues((prev) => ({ ...prev, '主题/文案': value, '主题': value }))
+    }
     return (
       <>
       <section className="pa-template-center">
@@ -571,12 +595,14 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
                   <label className="pa-field pa-field--full">
                     <span>文案 / 主题 <b aria-hidden="true">*</b></span>
                     <textarea
-                      value={values['主题/文案'] ?? values['主题'] ?? ''}
-                      placeholder="输入你的故事或主题…"
-                      maxLength={2000}
+                      className="pa-longtext"
+                      value={comicTheme}
+                      placeholder="输入你的故事或主题…，长文案可整段粘贴"
+                      maxLength={PROMPT_TEXT_MAX_LENGTH}
                       onPaste={handlePaste}
-                      onChange={(event) => setValues((prev) => ({ ...prev, '主题/文案': event.target.value, '主题': event.target.value }))}
+                      onChange={(event) => updateComicTheme(event.target.value)}
                     />
+                    <small>{comicTheme.length.toLocaleString()} 字 / 上限 {PROMPT_TEXT_MAX_LENGTH.toLocaleString()}</small>
                   </label>
 
                   <div className="pa-field pa-field--full">
@@ -615,10 +641,11 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
                     <textarea
                       value={comicImageText}
                       placeholder={'例如：做人最重要的是开心\n多张图可每行填写一张的文字'}
-                      maxLength={720}
-                      onChange={(event) => setComicImageText(event.target.value)}
+                      maxLength={CARD_TEXT_MAX_LENGTH}
+                      onPaste={handlePaste}
+                      onChange={(event) => setComicImageText(clampCardText(event.target.value))}
                     />
-                    <span className="pa-template-center__hint">只写一行会用于全部图片；每行可对应一张；留空则使用上方主题。</span>
+                    <span className="pa-template-center__hint">只写一行会用于全部图片；每行可对应一张；留空则使用上方主题。已填 {comicImageText.length.toLocaleString()} 字 / 上限 {CARD_TEXT_MAX_LENGTH.toLocaleString()}。</span>
                   </label>
 
                   <div className="pa-field pa-field--full">
