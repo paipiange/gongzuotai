@@ -60,4 +60,13 @@ if ($lnkPath) {
     Start-Process -FilePath $fallbackExe -WorkingDirectory (Split-Path -Parent $fallbackExe)
 }
 
-Write-Host "[restart-dsh] done."
+Write-Host "[restart-dsh] waiting for dsh to come up ..."
+for ($i = 0; $i -lt 40; $i++) {
+    Start-Sleep -Seconds 1
+    $alive = @(Get-CimInstance Win32_Process -Filter "name='$processName'" -ErrorAction SilentlyContinue)
+    if ($alive.Count -gt 0) {
+        Write-Host "[restart-dsh] done. dsh is up with $($alive.Count) process(es)."
+        exit 0
+    }
+}
+Write-Host "[restart-dsh] WARNING: dsh did not start within 40s. Please launch it manually."

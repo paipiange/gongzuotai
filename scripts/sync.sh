@@ -64,7 +64,8 @@ if [ -d "$PROJECT_ROOT/lib/videoEngine" ]; then
 fi
 # 同步内置原生二进制目录（better-sqlite3 的 Electron ABI 预编译 .node）
 if [ -d "$PROJECT_ROOT/lib/native" ]; then
-  cp -rf "$PROJECT_ROOT/lib/native" "$TARGET/lib/" || fail "复制 lib/native 失败"
+  cp -rf "$PROJECT_ROOT/lib/native" "$TARGET/lib/" \
+    || fail "复制 lib/native 失败：dsh 运行中会锁定 better_sqlite3.node，请先关闭 dsh 再同步"
 fi
 # 同步 vendored better-sqlite3 JS wrapper（nativeBinding 运行时 createRequire 加载）
 if [ -d "$PROJECT_ROOT/lib/vendor" ]; then
@@ -93,7 +94,8 @@ if [ -n "$PNPM_COPIES" ]; then
       cp -rf "$PROJECT_ROOT/lib/videoEngine" "$pkg/lib/" || fail "复制 lib/videoEngine 到 $pkg 失败"
     fi
     if [ -d "$PROJECT_ROOT/lib/native" ]; then
-      cp -rf "$PROJECT_ROOT/lib/native" "$pkg/lib/" || fail "复制 lib/native 到 $pkg 失败"
+      cp -rf "$PROJECT_ROOT/lib/native" "$pkg/lib/" \
+        || fail "复制 lib/native 到 $pkg 失败：dsh 运行中会锁定 better_sqlite3.node，请先关闭 dsh 再同步"
     fi
     if [ -d "$PROJECT_ROOT/lib/vendor" ]; then
       cp -rf "$PROJECT_ROOT/lib/vendor" "$pkg/lib/" || fail "复制 lib/vendor 到 $pkg 失败"
