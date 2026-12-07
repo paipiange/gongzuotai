@@ -8,20 +8,28 @@
 
 $ErrorActionPreference = 'Stop'
 
-$lnkPath = Join-Path $env:USERPROFILE 'Desktop\DeepSeek Harness.lnk'
+# 快捷方式可能被整理到桌面子目录（例如「C-快捷方式」），按顺序查找。
+$lnkCandidates = @(
+    (Join-Path $env:USERPROFILE 'Desktop\DeepSeek Harness.lnk'),
+    (Join-Path $env:USERPROFILE 'Desktop\C-快捷方式\DeepSeek Harness.lnk'),
+    (Join-Path $env:USERPROFILE 'Desktop\快捷方式\DeepSeek Harness.lnk'),
+    (Join-Path $env:PUBLIC 'Desktop\DeepSeek Harness.lnk')
+)
+$lnkPath = $lnkCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
-if (-not (Test-Path -LiteralPath $lnkPath)) {
-    Write-Error "[restart-dsh] desktop shortcut not found: $lnkPath"
-    exit 1
+if (-not $lnkPath) {
+    Write-Host "[restart-dsh] desktop shortcut not found in known locations, falling back to exe direct launch."
+    $lnkPath = $null
 }
 
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnkPath)
-$exePath = $shortcut.TargetPath
-if (-not $exePath -or -not (Test-Path -LiteralPath $exePath)) {
-    Write-Error "[restart-dsh] shortcut target is unavailable"
+# 不通过 WScript.Shell COM 读取快捷方式目标（部分环境会拦截 COM 实例化），
+# 直接使用已知安装路径作为兜底。
+$fallbackExe = 'D:\software\dsh\DeepSeek Harness.exe'
+$processName = 'DeepSeek Harness.exe'
+if (-not (Test-Path -LiteralPath $fallbackExe)) {
+    Write-Error "[restart-dsh] dsh executable not found: $fallbackExe"
     exit 1
 }
-$processName = [System.IO.Path]::GetFileName($exePath)
 
 Write-Host "[restart-dsh] locating Electron browser (main) process ..."
 
@@ -44,7 +52,12 @@ if (-not $mains) {
     }
 }
 
-Write-Host "[restart-dsh] relaunching dsh via desktop shortcut ..."
-Start-Process -FilePath "explorer.exe" -ArgumentList "`"$lnkPath`""
+if ($lnkPath) {
+    Write-Host "[restart-dsh] relaunching dsh via desktop shortcut: $lnkPath"
+    Start-Process -FilePath "explorer.exe" -ArgumentList "`"$lnkPath`""
+} else {
+    Write-Host "[restart-dsh] relaunching dsh directly: $fallbackExe"
+    Start-Process -FilePath $fallbackExe -WorkingDirectory (Split-Path -Parent $fallbackExe)
+}
 
 Write-Host "[restart-dsh] done."
