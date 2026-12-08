@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowLeft, ArrowUp, BookOpen, BookOpenText, CaretLeft, CaretRight,
-  CheckCircle, ClockCounterClockwise, Export, FloppyDisk, Plus, Sparkle, SpeakerHigh, Translate, Trash,
+  CheckCircle, ClockCounterClockwise, Export, FloppyDisk, MagnifyingGlassPlus, Plus, Sparkle, SpeakerHigh, Translate, Trash,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { buildSpreadPairs, computePageTypography, resolveLayoutSpec, STORYBOOK_LAYOUTS } from '../../../shared/storybook/layout'
@@ -13,6 +13,7 @@ import * as api from '../hostClient/storybook'
 import { formatLocalTime } from '../primitives'
 import { StorybookSetup } from './StorybookSetup'
 import { StorybookExportDialog } from './StorybookExportDialog'
+import { StorybookLightbox, type StorybookLightboxItem } from './StorybookLightbox'
 import { StorybookReader } from './StorybookReader'
 import {
   activeTask, derivedStatusLabels, deriveWizardStep, estimateImages, generationBlock,
@@ -67,6 +68,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
   const [showRevisions, setShowRevisions] = useState(false)
   const [showExport, setShowExport] = useState(false)
   const [showReader, setShowReader] = useState(false)
+  const [lightboxState, setLightboxState] = useState<{ items: StorybookLightboxItem[]; index: number } | null>(null)
   const [ttsEngines, setTtsEngines] = useState<StorybookTtsEngineStatus[]>([])
   const [ttsLang, setTtsLang] = useState<StorybookLanguage>('zh-CN')
   const [ttsVoiceKey, setTtsVoiceKey] = useState('')
@@ -398,6 +400,18 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
   const typoCheck = page ? computePageTypography({ ...page, title: activeTitle, text: activeText }, settings.ageBand, layoutId) : null
   const spreads = buildSpreadPairs(ordered)
   const currentSpread = page ? spreads.find((s) => s.left?.id === page.id || s.right?.id === page.id) ?? spreads[0] : null
+  const pageLightboxItems: StorybookLightboxItem[] = ordered
+    .filter((p) => Boolean(p.imageAssetId))
+    .map((p) => ({
+      id: p.id,
+      src: api.storybookAssetUrl(bookId, p.imageAssetId!),
+      label: p.pageNo === 0 ? `封面 · ${p.title}` : `第 ${p.pageNo} 页 · ${p.title}`,
+      caption: p.text,
+    }))
+  const openPageLightbox = (targetPageId: string) => {
+    const idx = pageLightboxItems.findIndex((item) => item.id === targetPageId)
+    if (idx >= 0) setLightboxState({ items: pageLightboxItems, index: idx })
+  }
 
   const renderPaper = (p: StorybookPageRecord, isCurrent: boolean) => {
     const t = isCurrent ? activeTitle : p.title
@@ -412,7 +426,17 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
       >
         <div className="pa-sb-illustration">
           {p.imageAssetId ? (
-            <PrivateImage key={p.imageAssetId} bookId={bookId} assetId={p.imageAssetId} alt={p.visualBrief || t} />
+            <button
+              type="button"
+              className="pa-sb-zoom-wrap"
+              aria-label={`查看大图：${p.pageNo === 0 ? '封面' : `第 ${p.pageNo} 页`}`}
+              onClick={(e) => { e.stopPropagation(); openPageLightbox(p.id) }}
+            >
+              <PrivateImage key={p.imageAssetId} bookId={bookId} assetId={p.imageAssetId} alt={p.visualBrief || t} />
+              <span className="pa-sb-zoom-badge">
+                <MagnifyingGlassPlus size={14} aria-hidden="true" />查看大图
+              </span>
+            </button>
           ) : (
             <div className="pa-sb-placeholder">
               <BookOpen aria-hidden="true" size={42} />
@@ -636,7 +660,24 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
 
           <section className="pa-sb-section" aria-label="角色确认">
             <h3>02 确认角色 {character.lockedAt ? '· 已锁定' : '· 待确认'}</h3>
-            {character.referenceAssetId ? <div className="pa-sb-character"><PrivateImage bookId={bookId} assetId={character.referenceAssetId} alt="待确认的绘本角色图" /></div> : <p className="pa-sb-empty-small">还没有角色图。可用文字生成，也可手动上传。</p>}
+            {character.referenceAssetId ? (
+              <div className="pa-sb-character">
+                <button
+                  type="button"
+                  className="pa-sb-zoom-wrap"
+                  aria-label="查看大图：角色定妆图"
+                  onClick={() => setLightboxState({
+                    items: [{ id: character.referenceAssetId!, src: api.storybookAssetUrl(bookId, character.referenceAssetId!), label: `${settings.protagonistName} · 角色定妆图` }],
+                    index: 0,
+                  })}
+                >
+                  <PrivateImage bookId={bookId} assetId={character.referenceAssetId} alt="待确认的绘本角色图" />
+                  <span className="pa-sb-zoom-badge">
+                    <MagnifyingGlassPlus size={14} aria-hidden="true" />查看大图
+                  </span>
+                </button>
+              </div>
+            ) : <p className="pa-sb-empty-small">还没有角色图。可用文字生成，也可手动上传。</p>}
             {character.sourceAssetId && (
               <details>
                 <summary>查看已上传原照（仅角色图使用）</summary>
@@ -775,6 +816,15 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
                 >
                   {viewMode === 'spread' ? '切回单页' : '双页对页预览'}
                 </button>
+                {page?.imageAssetId && (
+                  <button
+                    type="button"
+                    className="pa-secondary-button"
+                    onClick={() => openPageLightbox(page.id)}
+                  >
+                    <MagnifyingGlassPlus size={16} aria-hidden="true" />查看大图
+                  </button>
+                )}
               </div>
             )}
           </header>
@@ -1146,6 +1196,13 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         <StorybookReader
           detail={detail}
           onClose={() => { setShowReader(false); void refresh() }}
+        />
+      )}
+      {lightboxState && (
+        <StorybookLightbox
+          items={lightboxState.items}
+          initialIndex={lightboxState.index}
+          onClose={() => setLightboxState(null)}
         />
       )}
     </section>

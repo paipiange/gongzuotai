@@ -4,6 +4,7 @@ import type { StorybookDetail, StorybookPageRecord } from '../../../shared/story
 import type { Backend } from '../hostClient'
 import { HostError } from '../hostClient/client'
 import { activeTask, deriveWizardStep, estimateImages, generationBlock, resolveDefaultModels, saveLastModelPicks, selectedPage, settingsEqual, storybookError, validateUploadMeta } from './storybookState'
+import { stepLightboxIndex } from './StorybookLightbox'
 
 // Synthetic unit-test records only; no generated content or real personal data.
 function fixture(): StorybookDetail {
@@ -163,5 +164,13 @@ describe('storybook client state', () => {
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: original })
     }
+  })
+  it('wraps lightbox prev/next indices cleanly for keyboard and button navigation', () => {
+    expect(stepLightboxIndex(0, -1, 6)).toBe(5)
+    expect(stepLightboxIndex(5, 1, 6)).toBe(0)
+    expect(stepLightboxIndex(2, 1, 6)).toBe(3)
+    expect(stepLightboxIndex(2, -1, 6)).toBe(1)
+    expect(stepLightboxIndex(0, 1, 1)).toBe(0)
+    expect(stepLightboxIndex(0, 1, 0)).toBe(0)
   })
 })

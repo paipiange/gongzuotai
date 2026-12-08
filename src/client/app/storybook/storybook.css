@@ -141,6 +141,29 @@
 .pa-root .pa-sb-reader-en h4 { margin: 0 0 4px; font-size: 15px; color: var(--pa-text); text-align: center; }
 .pa-root .pa-sb-reader-audio { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pa-root .pa-sb-reader-audio audio { max-width: 240px; height: 36px; }
+.pa-root .pa-sb-zoom-wrap { position: relative; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; display: grid; place-items: center; }
+.pa-root .pa-sb-zoom-wrap:hover .pa-sb-zoom-badge, .pa-root .pa-sb-zoom-wrap:focus-visible .pa-sb-zoom-badge { opacity: 1; }
+.pa-root .pa-sb-zoom-badge { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; font-size: 12px; color: var(--pa-text); background: color-mix(in srgb, var(--pa-bg) 86%, transparent); border: 1px solid var(--pa-border); opacity: .88; pointer-events: none; }
+.pa-root .pa-sb-export-gallery { display: grid; gap: 8px; }
+.pa-root .pa-sb-export-thumbs { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+.pa-root .pa-sb-export-thumb { flex: 0 0 96px; min-height: 44px; padding: 4px; border: 1px solid var(--pa-border); border-radius: var(--pa-radius-sm); background: var(--pa-bg-soft); color: var(--pa-text); display: grid; gap: 4px; text-align: center; cursor: zoom-in; }
+.pa-root .pa-sb-export-thumb:hover { border-color: var(--pa-accent); }
+.pa-root .pa-sb-export-thumb img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 4px; display: block; }
+.pa-root .pa-sb-export-thumb span { font-size: 11px; color: var(--pa-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-root .pa-sb-lightbox { position: fixed; inset: 0; z-index: 90; background: rgba(12, 8, 5, 0.92); color: var(--pa-text); display: grid; grid-template-rows: auto 1fr auto; padding: 14px 18px; gap: 12px; }
+.pa-root .pa-sb-lightbox-bar, .pa-root .pa-sb-lightbox-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.pa-root .pa-sb-lightbox-footer { justify-content: center; }
+.pa-root .pa-sb-lightbox-meta { display: flex; align-items: baseline; gap: 10px; }
+.pa-root .pa-sb-lightbox-meta strong { font-size: 16px; color: var(--pa-accent-strong); }
+.pa-root .pa-sb-lightbox-meta span { font-size: 13px; color: var(--pa-muted); }
+.pa-root .pa-sb-lightbox-stage { position: relative; min-height: 0; display: grid; place-items: center; padding: 0 56px; }
+.pa-root .pa-sb-lightbox-figure { margin: 0; max-width: 100%; max-height: 100%; display: grid; justify-items: center; gap: 10px; }
+.pa-root .pa-sb-lightbox-figure img { max-width: min(1080px, calc(100vw - 140px)); max-height: calc(100dvh - 190px); object-fit: contain; border-radius: var(--pa-radius-md); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55); display: block; }
+.pa-root .pa-sb-lightbox-figure figcaption { max-width: 720px; text-align: center; font-size: 13px; color: var(--pa-muted); line-height: 1.6; }
+.pa-root .pa-sb-lightbox-arrow { position: absolute; top: 50%; transform: translateY(-50%); min-width: 48px; min-height: 48px; border-radius: 999px; border: 1px solid var(--pa-border); background: color-mix(in srgb, var(--pa-panel) 90%, transparent); color: var(--pa-text); display: grid; place-items: center; cursor: pointer; }
+.pa-root .pa-sb-lightbox-arrow:hover { border-color: var(--pa-accent); color: var(--pa-accent-strong); }
+.pa-root .pa-sb-lightbox-prev { left: 4px; }
+.pa-root .pa-sb-lightbox-next { right: 4px; }
 @keyframes pa-sb-fade { from { opacity: 0.4; transform: translateX(8px); } to { opacity: 1; transform: translateX(0); } }
 .pa-root .pa-sb-search select { max-width: 160px; }
 .pa-root .pa-sb-new { max-width: 700px; padding: 22px; }
@@ -170,6 +193,8 @@
   .pa-root .pa-sb-search { flex-wrap: wrap; }
   .pa-root .pa-sb-search input, .pa-root .pa-sb-search select { flex: 1 1 100%; max-width: none; }
   .pa-root .pa-sb-progress .pa-sb-actions button { flex: 1 1 auto; }
+  .pa-root .pa-sb-lightbox-stage { padding: 0 8px; }
+  .pa-root .pa-sb-lightbox-figure img { max-width: calc(100vw - 36px); max-height: calc(100dvh - 210px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pa-root .pa-sb *, .pa-root .pa-sb *::before, .pa-root .pa-sb *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

@@ -1,5 +1,5 @@
-import { DownloadSimple, Export, Warning, X } from '@phosphor-icons/react'
-import { useState } from 'react'
+import { DownloadSimple, Export, MagnifyingGlassPlus, Warning, X } from '@phosphor-icons/react'
+import { useMemo, useState } from 'react'
 import { computePageTypography, STORYBOOK_LAYOUTS } from '../../../shared/storybook/layout'
 import type {
   StorybookDetail, StorybookExportFormat, StorybookExportRecord,
@@ -7,6 +7,7 @@ import type {
 } from '../../../shared/storybook/types'
 import * as api from '../hostClient/storybook'
 import { formatLocalTime } from '../primitives'
+import { StorybookLightbox, type StorybookLightboxItem } from './StorybookLightbox'
 import { storybookError } from './storybookState'
 
 function formatBytes(bytes: number): string {
@@ -29,8 +30,17 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
   const [latest, setLatest] = useState<StorybookExportRecord | null>(null)
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
-  const ordered = [...detail.pages].sort((a, b) => a.pageNo - b.pageNo)
+  const ordered = useMemo(() => [...detail.pages].sort((a, b) => a.pageNo - b.pageNo), [detail.pages])
+  const lightboxItems = useMemo<StorybookLightboxItem[]>(() => ordered
+    .filter((p) => Boolean(p.imageAssetId))
+    .map((p) => ({
+      id: p.id,
+      src: api.storybookAssetUrl(detail.book.id, p.imageAssetId!),
+      label: p.pageNo === 0 ? `封面 · ${p.title}` : `第 ${p.pageNo} 页 · ${p.title}`,
+      caption: p.text,
+    })), [detail.book.id, ordered])
   const translations = detail.translations ?? []
   const missingPages = ordered.filter((p) => !p.imageAssetId || p.imageStatus !== 'success').map((p) => p.pageNo)
   const overflowChecks = ordered
@@ -77,6 +87,31 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
             <X size={18} aria-hidden="true" />关闭
           </button>
         </header>
+
+        {lightboxItems.length > 0 && (
+          <section className="pa-sb-export-gallery" aria-label="插画大图预览">
+            <div className="pa-sb-heading">
+              <span className="pa-sb-hint">已生成插画（{lightboxItems.length} 张，点击任意缩略图查看大图，支持 ← / → 切换）</span>
+              <button type="button" className="pa-secondary-button" onClick={() => setLightboxIndex(0)}>
+                <MagnifyingGlassPlus size={15} aria-hidden="true" />查看大图预览
+              </button>
+            </div>
+            <div className="pa-sb-export-thumbs">
+              {lightboxItems.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="pa-sb-export-thumb"
+                  aria-label={`查看大图：${item.label}`}
+                  onClick={() => setLightboxIndex(idx)}
+                >
+                  <img src={item.src} alt={item.label} loading="lazy" />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         <div className="pa-sb-fields">
           <label>
@@ -197,6 +232,13 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
           )}
         </section>
       </div>
+      {lightboxIndex !== null && lightboxItems.length > 0 && (
+        <StorybookLightbox
+          items={lightboxItems}
+          initialIndex={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
     </div>
   )
 }

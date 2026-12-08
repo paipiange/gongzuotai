@@ -1,6 +1,6 @@
 import {
   ArrowsIn, ArrowsOut, BookOpen, CaretLeft, CaretRight,
-  Pause, Play, SpeakerHigh, X,
+  MagnifyingGlassPlus, Pause, Play, SpeakerHigh, X,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSpreadPairs } from '../../../shared/storybook/layout'
@@ -9,6 +9,7 @@ import type {
   StorybookPageAudio, StorybookPageRecord, StorybookViewMode,
 } from '../../../shared/storybook/types'
 import * as api from '../hostClient/storybook'
+import { StorybookLightbox, type StorybookLightboxItem } from './StorybookLightbox'
 
 export function StorybookReader({ detail, onClose }: {
   detail: StorybookDetail
@@ -28,6 +29,21 @@ export function StorybookReader({ detail, onClose }: {
   const [playing, setPlaying] = useState(false)
   const [audioError, setAudioError] = useState('')
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+
+  const lightboxItems = useMemo<StorybookLightboxItem[]>(() => ordered
+    .filter((p) => Boolean(p.imageAssetId))
+    .map((p) => ({
+      id: p.id,
+      src: api.storybookAssetUrl(detail.book.id, p.imageAssetId!),
+      label: p.pageNo === 0 ? `封面 · ${p.title}` : `第 ${p.pageNo} 页 · ${p.title}`,
+      caption: p.text,
+    })), [detail.book.id, ordered])
+
+  const openLightboxForPage = (pageId: string) => {
+    const idx = lightboxItems.findIndex((item) => item.id === pageId)
+    if (idx >= 0) setLightboxIndex(idx)
+  }
 
   const containerRef = useRef<HTMLDivElement>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -190,7 +206,17 @@ export function StorybookReader({ detail, onClose }: {
       <article key={p.id} className="pa-sb-reader-page" aria-label={p.pageNo === 0 ? '封面' : `第 ${p.pageNo} 页`}>
         <div className="pa-sb-reader-art">
           {p.imageAssetId ? (
-            <img src={api.storybookAssetUrl(detail.book.id, p.imageAssetId)} alt={p.title} />
+            <button
+              type="button"
+              className="pa-sb-zoom-wrap"
+              aria-label={`查看大图：${p.pageNo === 0 ? '封面' : `第 ${p.pageNo} 页`}`}
+              onClick={() => openLightboxForPage(p.id)}
+            >
+              <img src={api.storybookAssetUrl(detail.book.id, p.imageAssetId)} alt={p.title} />
+              <span className="pa-sb-zoom-badge">
+                <MagnifyingGlassPlus size={14} aria-hidden="true" />查看大图
+              </span>
+            </button>
           ) : (
             <div className="pa-sb-placeholder"><BookOpen size={44} aria-hidden="true" /><span>本页插画尚未生成</span></div>
           )}
@@ -348,6 +374,13 @@ export function StorybookReader({ detail, onClose }: {
           {audioError && <span className="pa-sb-error" role="alert">{audioError}</span>}
         </div>
       </footer>
+      {lightboxIndex !== null && lightboxItems.length > 0 && (
+        <StorybookLightbox
+          items={lightboxItems}
+          initialIndex={lightboxIndex}
+          onClose={() => setLightboxIndex(null)}
+        />
+      )}
     </div>
   )
 }
