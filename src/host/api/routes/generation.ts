@@ -2,8 +2,23 @@ import type { ProviderId } from '../../imagegen/ImageGenService'
 import type { ImageGenRequest } from '../../imagegen/types'
 import type { TextGenRequest } from '../../textgen/textGenService'
 import type { ImageQueuePayload, QueuedImageRequest, TextQueuePayload, VideoQueuePayload } from '../../queue/generationHandlers'
-import { normalizeTaskOrigin } from '../../taskOrigin'
-import { error, json, type ApiDeps, type RegisterRoute } from './shared'
+import { isStorybookRequest, normalizeTaskOrigin } from '../../taskOrigin'
+import { error, json as rawJson, type ApiDeps, type RegisterRoute } from './shared'
+import type { TaskRecord } from '../../storage/taskRepository'
+
+export function publicGenerationTask(task: TaskRecord | null) {
+  if (!task || (task.input.origin as { kind?: string } | undefined)?.kind !== 'storybook') return task
+  return { ...task, queuePayload: null, result: { count: task.result.count, elapsedMs: task.result.elapsedMs } }
+}
+
+function json(value: unknown, status = 200) {
+  const data = value as { task?: TaskRecord | null; tasks?: TaskRecord[] }
+  if (data && typeof data === 'object') {
+    if ('task' in data) return rawJson({ ...data, task: publicGenerationTask(data.task ?? null) }, status)
+    if (Array.isArray(data.tasks)) return rawJson({ ...data, tasks: data.tasks.map(publicGenerationTask) }, status)
+  }
+  return rawJson(value, status)
+}
 
 /** 解析 data URL 为 { buffer, mimeType, ext }；非法返回 null。 */
 function parseDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string; ext: string } | null {
@@ -26,7 +41,7 @@ function normalizeElapsedMs(value: unknown): number {
 }
 
 function imageResultFromAsset(asset: ReturnType<ApiDeps['assets']['getById']>) {
-  if (!asset || asset.kind !== 'image') return null
+  if (!asset || asset.kind !== 'image' || asset.deletedAt || asset.privateBookId) return null
   return { id: asset.id, mimeType: asset.mimeType, sizeBytes: asset.sizeBytes }
 }
 
@@ -83,11 +98,12 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         sessionId?: string
       } | null
       if (!body || !body.request?.prompt) return error('缺少 prompt')
+      if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
       const startedAt = Date.now()
       const shouldRecordTask = body.recordTask !== false
       if (!shouldRecordTask) {
         const batchTask = body.batchTaskId ? tasks.getById(body.batchTaskId) : null
-        if (!batchTask || batchTask.kind !== 'image' || batchTask.status !== 'running') {
+        if (!batchTask || batchTask.kind !== 'image' || batchTask.status !== 'running' || batchTask.queuePayload) {
           return error('缺少有效的图片批次任务', 409)
         }
       }
@@ -212,6 +228,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       const requests = (Array.isArray(body?.requests) && body.requests.length > 0 ? body.requests : body?.request ? [body.request] : [])
         .slice(0, 20)
       if (!body || requests.length === 0 || requests.some((item) => !item?.prompt?.trim())) return error('缺少 prompt')
+      if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
       const backend = body.backendId ? settings.listBackends().find((item) => item.id === body.backendId) : undefined
       const effectiveModel = requests[0]?.model ?? backend?.llm?.model ?? null
       const backendLabel = backend?.name ?? body.backendId ?? body.provider ?? null
@@ -296,6 +313,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         maxAttempts?: number
       }) | null
       if (!body?.topic?.trim()) return error('缺少 topic')
+      if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
       if (body.baseUrl?.trim() && !body.backendId) return error('后台队列不保存临时 API 凭证，请先把文字后端保存到设置中心')
       const defaults = settings.getTextGenConfig()
       const backend = body.backendId ? settings.getBackend(body.backendId) : null
@@ -381,6 +399,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         maxAttempts?: number
       } | null
       if (!body?.topic?.trim()) return error('缺少主题文案 topic')
+      if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
       const defaults = settings.getTextGenConfig()
       const payload: VideoQueuePayload = {
         request: {
@@ -451,6 +470,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         clientRequestId?: string
       } | null
       if (!body?.prompt?.trim()) return error('缺少 prompt')
+      if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
       const requestedCount = Math.max(1, Math.min(20, Math.round(Number(body.requestedCount) || 1)))
       const backend = body.backendId
         ? settings.listBackends().find((item) => item.id === body.backendId)
@@ -504,6 +524,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (!body?.taskId) return error('缺少 taskId')
       const task = tasks.getById(body.taskId)
       if (!task || task.kind !== 'image') return error('批次任务不存在', 404)
+      if (task.queuePayload) return error('持久化任务只能由队列写入结果', 409)
       if (task.status !== 'running') return error('批次任务已结束', 409)
       const images = (body.imageIds ?? [])
         .slice(0, 100)
@@ -532,6 +553,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (!body?.taskId) return error('缺少 taskId')
       const task = tasks.getById(body.taskId)
       if (!task || task.kind !== 'image') return error('批次任务不存在', 404)
+      if (task.queuePayload) return error('持久化任务只能由队列写入结果', 409)
       if (task.status !== 'running') return json({ ok: true })
       const images = (body.imageIds ?? [])
         .slice(0, 100)
@@ -556,6 +578,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         paused?: boolean
       } | null
       if (!body?.taskId) return error('缺少 taskId')
+      const task = tasks.getById(body.taskId)
+      if (!task || task.kind !== 'image') return error('批次任务不存在', 404)
+      if (task.queuePayload) return error('持久化任务只能由队列写入结果', 409)
       const images = (body.imageIds ?? [])
         .slice(0, 100)
         .map((id) => imageResultFromAsset(deps.assets.getById(id)))

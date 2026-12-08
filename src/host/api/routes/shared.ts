@@ -12,6 +12,7 @@ import type { ImageGenService } from '../../imagegen/ImageGenService'
 import type { LlmService } from '../../textgen/types'
 import type { WechatPublishService } from '../../publish/WechatPublishService'
 import type { GenerationQueue } from '../../queue/GenerationQueue'
+import type { StorybookService } from '../../storybook/StorybookService'
 
 /**
  * Shared types and helpers for the Host HTTP API route modules. Kept separate
@@ -29,6 +30,7 @@ export type ApiDeps = {
   tasks: TaskRepository
   queue: GenerationQueue
   graphicSessions: GraphicSessionRepository
+  storybooks: StorybookService
   analytics: AnalyticsRepository
   wechat: WechatPublishService
   /** Builds a fresh image-gen service so a newly saved backend takes effect without a restart. */

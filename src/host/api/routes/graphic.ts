@@ -1,4 +1,5 @@
 import { error, json, type ApiDeps, type RegisterRoute } from './shared'
+import { isPrivateAsset } from '../../storage/assetRepository'
 
 /** Graphic studio session persistence and storyboard ZIP export. */
 export function registerGraphicRoutes(deps: ApiDeps, register: RegisterRoute) {
@@ -44,6 +45,7 @@ export function registerGraphicRoutes(deps: ApiDeps, register: RegisterRoute) {
       for (let i = 0; i < body.assetIds.length; i++) {
         const asset = assets.getById(String(body.assetIds[i]))
         if (!asset) continue
+        if (isPrivateAsset(asset)) return error('童话书私有素材不能通过通用发布接口导出', 403)
         const buffer = readFileSync(assets.resolveAbsolutePath(asset))
         const mime = asset.mimeType?.toLowerCase() ?? ''
         const ext = mime.includes('png') ? '.png' : mime.includes('jpeg') || mime.includes('jpg') ? '.jpg' : mime.includes('webp') ? '.webp' : '.bin'

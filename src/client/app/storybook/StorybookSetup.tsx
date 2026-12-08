@@ -1,0 +1,35 @@
+import type { StorybookSettings } from '../../../shared/storybook/types'
+import { storybookAgeBands, storybookPageCounts, storybookStyles, storybookThemes } from '../../../shared/storybook/presets'
+import { GroupedModelPicker, backendToGroup, decodePick, encodePick } from '../GroupedModelPicker'
+import type { Backend } from '../hostClient'
+
+export function StorybookSetup({ settings, onChange, backends, disabled, onOpenSettings }: {
+  settings: StorybookSettings; onChange: (settings: StorybookSettings) => void
+  backends: Backend[]; disabled?: boolean; onOpenSettings: () => void
+}) {
+  const change = <K extends keyof StorybookSettings>(key: K, value: StorybookSettings[K]) => onChange({ ...settings, [key]: value })
+  const textGroups = backends.filter(b => b.kind === 'llm-text').map(backendToGroup)
+  const imageGroups = backends.filter(b => b.kind !== 'llm-text').map(backendToGroup)
+  return <fieldset className="pa-sb-fields" disabled={disabled}>
+    <legend className="pa-visually-hidden">主角及故事设置</legend>
+    <label>虚构昵称<input value={settings.protagonistName} maxLength={40} onChange={e => change('protagonistName', e.target.value)} placeholder="不用真实姓名" /></label>
+    <label>主角描述<textarea rows={3} value={settings.description} maxLength={2000} onChange={e => change('description', e.target.value)} placeholder="发型、服装、性格与兴趣；无需照片也能创作" /></label>
+    <p className="pa-sb-hint">请勿填写学校、住址、生日或联系方式。</p>
+    <div className="pa-sb-field-pair">
+      <label>读者年龄<select value={settings.ageBand} onChange={e => change('ageBand', e.target.value)}>{storybookAgeBands.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+      <label>正文页数<select value={settings.requestedPages} onChange={e => change('requestedPages', Number(e.target.value))}>{storybookPageCounts.map(n => <option key={n} value={n}>{n} 页 + 封面</option>)}</select></label>
+    </div>
+    <label>故事主题<select value={settings.theme} onChange={e => change('theme', e.target.value)}>{storybookThemes.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+    <p className="pa-sb-hint">{storybookThemes.find(x => x.id === settings.theme)?.description}</p>
+    {settings.theme === 'custom' && <label>自定义主题<textarea rows={3} value={settings.customTheme} maxLength={1000} onChange={e => change('customTheme', e.target.value)} /></label>}
+    <label>插画画风<select value={settings.style} onChange={e => change('style', e.target.value)}>{storybookStyles.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+    <div role="group" aria-label="文字模型"><span>文字模型</span><GroupedModelPicker groups={textGroups} value={settings.textBackendId ? encodePick(settings.textBackendId, settings.textModel) : ''} disabled={disabled} placeholder="选择文字模型" emptyHint="尚未配置文字模型" onAdd={onOpenSettings} onChange={value => { const pick = decodePick(value); if (pick) onChange({ ...settings, textBackendId: pick.groupId, textModel: pick.model }) }} /></div>
+    <div role="group" aria-label="图片模型"><span>图片模型</span><GroupedModelPicker groups={imageGroups} value={settings.imageBackendId ? encodePick(settings.imageBackendId, settings.imageModel) : ''} disabled={disabled} placeholder="选择图片模型" emptyHint="尚未配置图片模型" onAdd={onOpenSettings} onChange={value => { const pick = decodePick(value); if (pick) onChange({ ...settings, imageBackendId: pick.groupId, imageModel: pick.model }) }} /></div>
+    {(!textGroups.length || !imageGroups.length || !backends.some(b => b.id === settings.textBackendId) || !backends.some(b => b.id === settings.imageBackendId)) && <p className="pa-sb-hint">模型未选择或配置已失效；不会自动换用其他供应商。</p>}
+    <button type="button" className="pa-secondary-button" onClick={onOpenSettings}>管理模型配置</button>
+    <label>人物一致性<select value={settings.consistency} onChange={e => change('consistency', e.target.value as StorybookSettings['consistency'])}><option value="reference">锁定角色参考图（需真实验证）</option><option value="text-only">低一致性：仅文字描述，不发送参考图</option></select></label>
+    {settings.consistency === 'text-only' && <p className="pa-sb-warning">已选择低一致性模式，人物外观可能变化；仍须确认角色。</p>}
+    <label>图片单价（元，可留空）<input type="number" min="0" step="0.01" value={settings.imageUnitPrice ?? ''} onChange={e => change('imageUnitPrice', e.target.value === '' ? null : Number(e.target.value))} /></label>
+    <p className="pa-sb-hint">自填估价，不是供应商报价；不含文字费用及重试。单图一任务，图片最多 2 并发，并受全局队列限制。</p>
+  </fieldset>
+}

@@ -1,5 +1,5 @@
 import { CheckCircle, CloudArrowUp, X } from '@phosphor-icons/react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { inspirations, quickActions, type PageId, type StudioId } from './data'
 import {
   loadCreations,
@@ -16,6 +16,7 @@ import { HomePage } from './HomePage'
 import { StudioPage } from './StudioPage'
 import { CreateHub, WorkspacePage } from './WorkspacePage'
 import { GraphicStudioPage } from './graphicStudio/GraphicStudioPage'
+import { StorybookPage, type StorybookTarget } from './storybook/StorybookPage'
 import { ErrorBoundary } from './ErrorBoundary'
 import type { TaskRecord } from './hostClient'
 import type { ToastState } from './primitives'
@@ -47,6 +48,16 @@ export function PaipiangeRoot() {
   const [studioResumeTask, setStudioResumeTask] = useState<TaskRecord | null>(null)
   const [studioInitialPrompt, setStudioInitialPrompt] = useState<string | null>(null)
   const mainRef = useRef<HTMLElement>(null)
+  const [storybookTarget, setStorybookTarget] = useState<StorybookTarget | null>(null)
+  const [storybookVisit, setStorybookVisit] = useState(0)
+  const storybookDirty = useRef(false)
+  const markStorybookDirty = useCallback((dirty: boolean) => { storybookDirty.current = dirty }, [])
+  const canLeaveStorybook = () => {
+    if (!storybookDirty.current) return true
+    if (!window.confirm('童话书有未保存修改或正在提交的操作。确定离开？未保存编辑会丢失，后台任务仍会继续。')) return false
+    storybookDirty.current = false
+    return true
+  }
 
   const showToast = (message: string, tone: ToastState['tone'] = 'info') => setToast({ message, tone })
 
@@ -129,6 +140,16 @@ export function PaipiangeRoot() {
   }, [activePage, studio])
 
   const navigate = (page: PageId) => {
+    if (!canLeaveStorybook()) return
+    if (page === 'storybook') {
+      setStorybookVisit(n => n + 1)
+      setActivePage('storybook')
+      setStudio('storybook')
+      setStorybookTarget(null)
+      setSelectedCreation(null)
+      setMobileOpen(false)
+      return
+    }
     if (page === 'graphic') {
       // 公众号创作是独立工作台，直接打开 graphic studio。
       setActivePage('create')
@@ -144,7 +165,10 @@ export function PaipiangeRoot() {
   }
 
   const openStudio = (id: StudioId) => {
-    setActivePage('create')
+    if (!canLeaveStorybook()) return
+    setStorybookTarget(null)
+    if (id === 'storybook') setStorybookVisit(n => n + 1)
+    setActivePage(id === 'storybook' ? 'storybook' : 'create')
     setStudio(id)
     setSelectedCreation(null)
     setStudioResumeTask(null)
@@ -154,6 +178,7 @@ export function PaipiangeRoot() {
   }
 
   const openCreation = (creation: CreationRecord) => {
+    if (!canLeaveStorybook()) return
     setActivePage('create')
     setStudio(creation.studio)
     setSelectedCreation(creation)
@@ -165,7 +190,19 @@ export function PaipiangeRoot() {
 
   /** Resume a generation task: re-fill the matching studio form and open it. */
   const resumeTask = (task: TaskRecord) => {
+    if (!canLeaveStorybook()) return
     const destination = resolveTaskResume(task)
+    if (destination.kind === 'storybook') {
+      setStorybookTarget({ bookId: destination.bookId, pageId: destination.pageId, key: task.id })
+      setSelectedCreation(null)
+      setStudioResumeTask(null)
+      setTemplateResumeTask(null)
+      setStudio('storybook')
+      setActivePage('storybook')
+      setMobileOpen(false)
+      showToast('正在打开任务所属童话书与页面', 'info')
+      return
+    }
     const resumeState = storedTaskOrigin(task)?.state ?? {}
     if (destination.kind === 'template') {
       setSelectedCreation(null)
@@ -207,6 +244,7 @@ export function PaipiangeRoot() {
 
   /** 提示词库「去图像工作台创作」：带提示词预设打开图像工作台。 */
   const usePrompt = (preset: PromptPreset) => {
+    if (!canLeaveStorybook()) return
     setSelectedCreation(null)
     setTemplateResumeTask(null)
     setStudioResumeTask(null)
@@ -280,6 +318,13 @@ export function PaipiangeRoot() {
   }
 
   const goBack = () => {
+    if (!canLeaveStorybook()) return
+    if (studio === 'storybook') {
+      setStudio(null)
+      setStorybookTarget(null)
+      setActivePage('home')
+      return
+    }
     if (studio) {
       setStudio(null)
       setSelectedCreation(null)
@@ -302,7 +347,7 @@ export function PaipiangeRoot() {
       <Sidebar activePage={studio === 'graphic' ? 'graphic' : activePage} collapsed={collapsed} mobileOpen={mobileOpen} recentCreations={creations.filter((item) => item.status !== 'archived')} onNavigate={navigate} onOpenCreation={openCreation} onCollapse={() => setCollapsed((value) => !value)} onCloseMobile={() => setMobileOpen(false)} />
       <div className="pa-main-shell">
         <Topbar activePage={activePage} studio={studio} onBack={goBack} onHome={() => navigate('home')} onOpenMobile={() => setMobileOpen(true)} onSearch={search} onToast={showToast} />
-        {storageSource === 'local' && (
+        {storageSource === 'local' && studio !== 'storybook' && (
           <div className="pa-offline-banner" role="status" aria-live="polite">
             <CloudArrowUp aria-hidden="true" size={17} />
             <span>本地服务未连接，当前为离线模式：草稿保存在浏览器本地，恢复连接后将自动合并。</span>
@@ -314,8 +359,9 @@ export function PaipiangeRoot() {
             {activePage === 'home' && !studio && <HomePage inspirationIndex={inspirationIndex} activeCategory={activeCategory} creations={creations} carouselImages={carouselImages} carouselIntervalMs={carouselIntervalMs} homeTemplates={homeTemplates} onCategory={setActiveCategory} onShuffle={shuffleInspiration} onOpenStudio={openStudio} onOpenCreation={openCreation} onNavigate={navigate} onToast={showToast} />}
             {activePage === 'create' && !studio && <CreateHub onOpenStudio={openStudio} />}
             {studio === 'graphic' && <GraphicStudioPage onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null) }} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {studio && studio !== 'graphic' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {activePage !== 'home' && activePage !== 'create' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onUsePrompt={usePrompt} />}
+            {studio === 'storybook' && <StorybookPage key={`${storybookTarget?.key ?? 'library'}:${storybookVisit}`} target={storybookTarget} onOpenSettings={() => navigate('settings')} onDirtyChange={markStorybookDirty} />}
+            {studio && studio !== 'graphic' && studio !== 'storybook' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
+            {activePage !== 'home' && activePage !== 'create' && activePage !== 'storybook' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onUsePrompt={usePrompt} />}
           </ErrorBoundary>
         </main>
       </div>

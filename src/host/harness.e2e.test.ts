@@ -8,6 +8,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { apply } from './index'
 import type { LlmService, StreamChunk } from './textgen/types'
+import { defaultStorybookSettings } from '../shared/storybook/presets'
+import type { StorybookDetail, StorybookRecord } from '../shared/storybook/types'
+import { PaipiangeDatabase } from './storage/database'
+import { StorybookRepository } from './storage/StorybookRepository'
+import { TaskRepository } from './storage/taskRepository'
+import { AssetRepository } from './storage/assetRepository'
 
 type RouteHandler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 
@@ -105,6 +111,56 @@ async function waitForTask(base: string, id: string, status: string, timeoutMs =
 }
 
 describe('DeepSeek Harness plugin end-to-end', () => {
+  it('authenticates storybooks, isolates private assets/tasks and reopens independent books', async () => {
+    const dataRoot = join(tmpdir(), `paipiange-storybook-e2e-${randomUUID()}`)
+    roots.push(dataRoot)
+    const storage = await PaipiangeDatabase.open({ dataRoot, seedBuiltin: false })
+    const books = new StorybookRepository(storage.db)
+    const a = books.createBook(defaultStorybookSettings)
+    const b = books.createBook({ ...defaultStorybookSettings, protagonistName: '小云' })
+    const asset = new AssetRepository(storage.db, storage.paths).save({ kind: 'image', name: 'synthetic.png', mimeType: 'image/png', data: Buffer.from('synthetic-test-bytes'), privateBookId: a.id, privatePurpose: 'source' })
+    const tasks = new TaskRepository(storage.db)
+    const task = tasks.enqueue({ kind: 'image', clientRequestId: `storybook:${a.id}:character:test:main`, input: { origin: { kind: 'storybook', id: a.id } }, queuePayload: { mode: 'storybook-image', prompt: 'private-test-prompt', references: [asset.id] } })
+    tasks.pause(task.id)
+    storage.close()
+    const first = createHarness({ holdRestartTask: false })
+    cleanups.push(first.cleanup)
+    await apply(first.context, { dataRoot })
+    const base = await startHarnessServer(first.routes)
+    expect((await fetch(`${base}/api/paipiange.storybook.list`)).status).toBe(401)
+    expect((await fetch(`${base}/api/paipiange.storybook.asset?bookId=${a.id}&id=${asset.id}`)).status).toBe(401)
+    expect((await api(base, `.storybook.asset?bookId=${b.id}&id=${asset.id}`)).status).toBe(422)
+    const privateImage = await fetch(`${base}/api/paipiange.storybook.asset?bookId=${a.id}&id=${asset.id}`, { headers: { 'x-harness-auth': 'ok' } })
+    expect(privateImage.status).toBe(200)
+    expect(privateImage.headers.get('cache-control')).toBe('no-store')
+    expect((await api(base, `.asset?id=${asset.id}`)).status).toBe(403)
+    const creation = await api<{ creation: { id: string } }>(base, '.creations', { method: 'POST', body: JSON.stringify({ studio: 'article', title: '匿名测试草稿' }) })
+    expect((await api(base, `.creation.cover?id=${creation.data.creation.id}`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) })).status).toBe(403)
+    const publicTask = await api<{ task: { queuePayload: unknown; result: unknown } }>(base, `.task?id=${task.id}`)
+    expect(publicTask.data.task.queuePayload).toBeNull()
+    expect(JSON.stringify(publicTask.data)).not.toContain('private-test-prompt')
+    for (const action of ['finish', 'fail', 'progress']) {
+      expect((await api(base, `.imagegen.batch.${action}`, { method: 'POST', body: JSON.stringify({ taskId: task.id, imageIds: [asset.id] }) })).status).toBe(409)
+    }
+    for (const endpoint of ['.imagegen.generate', '.imagegen.enqueue', '.imagegen.batch.start', '.textgen.enqueue', '.video.enqueue']) {
+      expect((await api(base, endpoint, { method: 'POST', body: JSON.stringify({ clientRequestId: task.clientRequestId, prompt: 'fiction', topic: 'fiction', request: { prompt: 'fiction' } }) })).status).toBe(409)
+    }
+    const update = await api<StorybookRecord>(base, '.storybook.update', { method: 'PATCH', body: JSON.stringify({ bookId: a.id, expectedRevision: a.revision, settings: { ...a.settings, protagonistName: '小月' } }) })
+    expect(update.status).toBe(200)
+    expect((await api(base, '.storybook.update', { method: 'PATCH', body: JSON.stringify({ bookId: a.id, expectedRevision: a.revision, settings: a.settings }) })).status).toBe(409)
+    expect((await api(base, '.storybook.character.generate', { method: 'POST', body: JSON.stringify({ bookId: b.id, expectedRevision: b.revision, clientRequestId: 'no-consent' }) })).status).toBe(422)
+    first.cleanup()
+    const second = createHarness({ holdRestartTask: false }, first.routes)
+    cleanups.push(second.cleanup)
+    await apply(second.context, { dataRoot })
+    const reopenedA = await api<StorybookDetail>(base, `.storybook.detail?id=${a.id}`)
+    const reopenedB = await api<StorybookDetail>(base, `.storybook.detail?id=${b.id}`)
+    expect(reopenedA.data.book.settings.protagonistName).toBe('小月')
+    expect(reopenedB.data.book.settings.protagonistName).toBe('小云')
+    expect((await api(base, '.storybook.delete', { method: 'DELETE', body: JSON.stringify({ bookId: a.id, expectedRevision: update.data.revision }) })).status).toBe(200)
+    expect((await api(base, `.storybook.asset?bookId=${a.id}&id=${asset.id}`)).status).toBe(404)
+  })
+
   it('registers trusted routes, persists generation, and resumes queue work after plugin restart', async () => {
     const dataRoot = join(tmpdir(), `paipiange-harness-e2e-${randomUUID()}`)
     roots.push(dataRoot)

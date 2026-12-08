@@ -1,4 +1,5 @@
 import { error, json, normalizeTags, type ApiDeps, type RegisterRoute } from './shared'
+import { isPrivateAsset } from '../../storage/assetRepository'
 
 /** Asset metadata/binary retrieval, upload, delete, tags, storage cleanup. */
 export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
@@ -7,6 +8,7 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.asset', ['GET'], async (request) => {
       const id = new URL(request.url).searchParams.get('id') ?? ''
       if (!id) return error('缺少 id')
+      if (isPrivateAsset(assets.getById(id))) return error('私有素材请通过所属童话书访问', 403)
       const asset = assets.getById(id)
       if (!asset) return error('素材不存在', 404)
       const { readFileSync } = await import('node:fs')
@@ -21,6 +23,7 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.asset.delete', ['POST'], async (request) => {
       const id = new URL(request.url).searchParams.get('id') ?? ''
       if (!id) return error('缺少 id')
+      if (isPrivateAsset(assets.getById(id))) return error('私有素材请通过所属童话书访问', 403)
       const ok = assets.softDelete(id)
       return ok ? json({ ok: true }) : error('素材不存在', 404)
   })
@@ -28,6 +31,7 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.asset.restore', ['POST'], async (request) => {
       const id = new URL(request.url).searchParams.get('id') ?? ''
       if (!id) return error('缺少 id')
+      if (isPrivateAsset(assets.getById(id))) return error('私有素材请通过所属童话书访问', 403)
       const ok = assets.restore(id)
       return ok ? json({ ok: true }) : error('回收站中不存在该素材', 404)
   })
@@ -35,6 +39,7 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.asset.tags', ['PATCH'], async (request) => {
       const id = new URL(request.url).searchParams.get('id') ?? ''
       if (!id) return error('缺少 id')
+      if (isPrivateAsset(assets.getById(id))) return error('私有素材请通过所属童话书访问', 403)
       const body = await request.json().catch(() => null) as { tags?: unknown } | null
       if (!body || !Array.isArray(body.tags)) return error('缺少 tags 字段')
       const ok = assets.updateTags(id, normalizeTags(body.tags) ?? [])
@@ -45,6 +50,7 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
       const body = await request.json().catch(() => null) as { ids?: string[] } | null
       if (!body || !Array.isArray(body.ids) || !body.ids.length) return error('缺少 ids')
       if (body.ids.length > 100) return error('单次批量最多 100 条')
+      if (body.ids.some((id) => typeof id === 'string' && isPrivateAsset(assets.getById(id)))) return error('不能批量修改童话书私有素材', 403)
       let done = 0
       for (const id of body.ids) {
         if (typeof id === 'string' && assets.softDelete(id)) done += 1
@@ -56,6 +62,7 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
       const body = await request.json().catch(() => null) as { ids?: string[] } | null
       if (!body || !Array.isArray(body.ids) || !body.ids.length) return error('缺少 ids')
       if (body.ids.length > 100) return error('单次批量最多 100 条')
+      if (body.ids.some((id) => typeof id === 'string' && isPrivateAsset(assets.getById(id)))) return error('不能批量修改童话书私有素材', 403)
       let done = 0
       for (const id of body.ids) {
         if (typeof id === 'string' && assets.restore(id)) done += 1
@@ -66,8 +73,11 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.asset.purge', ['POST'], async (request) => {
       const id = new URL(request.url).searchParams.get('id') ?? ''
       if (!id) return error('缺少 id')
+      if (isPrivateAsset(assets.getById(id))) return error('私有素材请通过所属童话书访问', 403)
       const ok = assets.hardDelete(id)
-      return ok ? json({ ok: true }) : error('素材不存在', 404)
+      return ok ? json({ ok: true }) : assets.getById(id)
+        ? error('素材仍被作品或任务引用，或文件暂时无法删除', 409)
+        : error('素材不存在', 404)
   })
 
   register('/api/paipiange.assets.storage', ['GET'], async () => {
@@ -100,10 +110,15 @@ export function registerAssetRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.assets.purgeorphans', ['POST'], async () => {
       const orphans = assets.listOrphans()
       let count = 0
+      let freedBytes = 0
       for (const id of orphans.ids) {
-        if (assets.hardDelete(id)) count += 1
+        const asset = assets.getById(id)
+        if (asset && !isPrivateAsset(asset) && assets.hardDelete(id)) {
+          count += 1
+          freedBytes += asset.sizeBytes
+        }
       }
-      return json({ ok: true, count, freedBytes: orphans.freedBytes })
+      return json({ ok: true, count, freedBytes })
   })
 
   register('/api/paipiange.assets', ['GET'], async (request) => {

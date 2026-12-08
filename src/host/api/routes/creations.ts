@@ -1,3 +1,4 @@
+import { isPrivateAsset } from '../../storage/assetRepository'
 import type { CreateCreationInput } from '../../storage/creationRepository'
 import { error, json, normalizeTags, studioToType, toClientCreation, type ApiDeps, type ClientDraft, type RegisterRoute } from './shared'
 
@@ -92,7 +93,11 @@ export function registerCreationRoutes(deps: ApiDeps, register: RegisterRoute) {
       const body = await request.json().catch(() => null) as { assetId?: string | null } | null
       if (!body || body.assetId === undefined) return error('缺少 assetId 字段')
       // Setting a cover references an existing asset; clearing (null) is always allowed.
-      if (body.assetId !== null && !assets.getById(body.assetId)) return error('素材不存在', 404)
+      if (body.assetId !== null) {
+        const asset = assets.getById(body.assetId)
+        if (!asset || asset.deletedAt) return error('素材不存在', 404)
+        if (isPrivateAsset(asset)) return error('童话书私有素材不能设置为通用创作封面', 403)
+      }
       const updated = creations.update(id, { coverAssetId: body.assetId })
       return updated ? json({ creation: toClientCreation(updated) }) : error('记录不存在', 404)
   })

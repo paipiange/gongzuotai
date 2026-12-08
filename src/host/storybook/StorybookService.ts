@@ -1,0 +1,426 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import type Database from 'better-sqlite3'
+import { StorybookError, type StorybookDetail, type StorybookRecord, type StorybookOperation, type StorybookTaskLink } from '../../shared/storybook/types'
+import { validateStorybookSettings, parseStoryPlan } from '../../shared/storybook/validation'
+import type { StorybookRepository } from '../storage/StorybookRepository'
+import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
+import type { AssetRepository } from '../storage/assetRepository'
+import type { SettingsRepository } from '../storage/SettingsRepository'
+import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from '../queue/GenerationQueue'
+import type { ImageQueuePayload } from '../queue/generationHandlers'
+import type { Backend } from '../imagegen/types'
+import { imageReferenceCapability } from '../imagegen/referenceCapability'
+import type { LlmService } from '../textgen/types'
+import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
+import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
+import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
+
+export interface StorybookPlanPayload {
+  mode: 'storybook-plan'
+  bookId: string
+  configKey: string
+}
+
+export interface StorybookImagePayload extends ImageQueuePayload {
+  mode: 'storybook-image'
+  bookId: string
+  configKey: string
+  referenceRequired: boolean
+  referencePurpose: 'source' | 'reference' | null
+  privatePurpose: 'reference' | 'illustration'
+}
+
+interface StorybookServiceDeps {
+  db: Database.Database
+  books: StorybookRepository
+  tasks: TaskRepository
+  queue: GenerationQueue
+  assets: AssetRepository
+  settings: SettingsRepository
+  llm?: LlmService
+  decodeImage?: ImageDecoder
+}
+
+export class StorybookService {
+  constructor(private readonly deps: StorybookServiceDeps) {}
+
+  list(limit: number, offset: number, query: string) {
+    return this.deps.books.listBooks(limit, offset, query)
+  }
+
+  create(settings: unknown) {
+    return this.deps.books.createBook(validateStorybookSettings(settings))
+  }
+
+  book(id: string, revision?: number): StorybookRecord {
+    const book = this.deps.books.getBook(id)
+    if (!book) throw new StorybookError('童话书不存在或已删除', 404)
+    if (revision !== undefined && book.revision !== revision) throw new StorybookError('作品已发生变化，请刷新后重试', 409, 'storybook_conflict')
+    return book
+  }
+
+  detail(id: string): StorybookDetail {
+    this.reconcile()
+    const book = this.book(id)
+    const pages = this.deps.books.getPages(id).map((page) => {
+      if (page.imageAssetId && !this.readableAsset(id, page.imageAssetId)) return { ...page, imageStatus: 'failed' as const, lastError: '图片素材已丢失，请重新生成' }
+      return page
+    })
+    const tasks = this.deps.books.listTaskLinks(id).flatMap((link) => {
+      const task = this.deps.tasks.getById(link.taskId)
+      return task ? [{ id: task.id, operation: link.operation, pageId: link.pageId, status: task.status, attempt: task.attempt, retryCount: task.retryCount, errorMessage: task.errorMessage, createdAt: task.createdAt }] : []
+    })
+    return {
+      book, character: this.deps.books.getCharacter(id), pages, tasks,
+      progress: {
+        total: book.settings.requestedPages + 1,
+        success: pages.filter((page) => page.imageStatus === 'success' && page.imageAssetId).length,
+        failed: pages.filter((page) => page.imageStatus === 'failed').length,
+        active: tasks.filter((task) => ['queued', 'running', 'paused'].includes(task.status)).length,
+        stale: pages.filter((page) => page.imageStatus === 'stale').length,
+      },
+      imageCapability: this.capability(book),
+    }
+  }
+
+  update(id: string, revision: number, settings: unknown) {
+    const book = this.deps.books.updateBook(id, revision, validateStorybookSettings(settings))
+    this.cancelObsolete(id)
+    return book
+  }
+
+  consent(id: string, revision: number, input: { guardian: boolean; text: boolean; image: boolean; photo: boolean }) {
+    const book = this.book(id, revision)
+    const updated = this.deps.books.saveConsent(id, revision, {
+      ...input,
+      textConfigKey: input.text ? this.configKey(book, 'text') : '',
+      imageConfigKey: input.image ? this.configKey(book, 'image') : '',
+    })
+    for (const link of this.deps.books.listTaskLinks(id)) {
+      if ((link.operation === 'plan' && !input.text) || (link.operation !== 'plan' && !input.image) || (!input.photo && (this.deps.tasks.getById(link.taskId)?.queuePayload as unknown as StorybookImagePayload)?.referencePurpose === 'source')) this.deps.queue.cancel(link.taskId)
+    }
+    this.cancelObsolete(id)
+    return updated
+  }
+
+  upload(id: string, revision: number, purpose: 'source' | 'reference', dataUrl: unknown, guardian: boolean) {
+    this.book(id, revision)
+    if (!guardian) throw new StorybookError('请先确认监护人身份或合法使用授权', 403)
+    if (this.deps.books.getCharacter(id).lockedAt) throw new StorybookError('请先解锁角色后再更换图片', 409)
+    const image = sanitizeStorybookImage(dataUrl, this.deps.decodeImage)
+    const asset = this.deps.assets.save({ ...image, kind: 'image', name: `storybook-${purpose}.png`, privateBookId: id, privatePurpose: purpose })
+    try {
+      const book = this.deps.books.saveCharacter(id, revision, purpose === 'source' ? { sourceAssetId: asset.id } : { referenceAssetId: asset.id })
+      this.cancelObsolete(id)
+      return book
+    } catch (error) {
+      this.deps.assets.hardDelete(asset.id)
+      throw error
+    }
+  }
+
+  removeSource(id: string, revision: number) {
+    this.book(id, revision)
+    const source = this.deps.books.getCharacter(id).sourceAssetId
+    const dependent = this.deps.books.listTaskLinks(id).some((link) => {
+      const task = this.deps.tasks.getById(link.taskId)
+      return task && (['queued', 'running', 'paused'].includes(task.status) || this.deps.queue.isExecuting(task.id)) && JSON.stringify(task.queuePayload).includes(source ?? '\u0000')
+    })
+    if (dependent) throw new StorybookError('仍有任务使用原照，请先取消并等待任务结束', 409)
+    return this.deps.books.transaction(() => {
+      const book = this.deps.books.saveCharacter(id, revision, { sourceAssetId: null })
+      if (source) {
+        for (const link of this.deps.books.listTaskLinks(id)) {
+          const task = this.deps.tasks.getById(link.taskId)
+          if (task && JSON.stringify(task.queuePayload).includes(source)) this.deps.db.prepare('UPDATE tasks SET queue_payload_json = NULL WHERE id = ?').run(task.id)
+        }
+        if (!this.deps.assets.hardDelete(source)) throw new StorybookError('原照仍被引用或文件删除失败，请解除引用后重试', 409)
+      }
+      return book
+    })
+  }
+
+  lock(id: string, revision: number, assetId: string) {
+    this.requireAsset(id, assetId, 'reference')
+    const book = this.deps.books.lockCharacter(id, revision, assetId)
+    this.cancelObsolete(id)
+    return book
+  }
+
+  unlock(id: string, revision: number) {
+    const book = this.deps.books.unlockCharacter(id, revision)
+    this.cancelObsolete(id)
+    return book
+  }
+
+  generateCharacter(id: string, revision: number, requestId: string, verify = false) {
+    const existing = this.existing(id, 'character', requestId)
+    if (existing.length) return { taskIds: existing }
+    const book = this.book(id, revision)
+    const character = this.deps.books.getCharacter(id)
+    if (character.lockedAt) throw new StorybookError('请先解锁角色再生成或验证', 409)
+    this.requireConsent(book, 'image')
+    const reference = verify ? character.referenceAssetId : character.sourceAssetId
+    const purpose = verify ? 'reference' : 'source'
+    if (verify && !reference) throw new StorybookError('请先生成或上传角色图', 409)
+    if (reference) {
+      this.requireAsset(id, reference, purpose)
+      if (!this.capability(book).supported) throw new StorybookError('所选配置不支持参考图，请更换模型或工作流', 422)
+      if (purpose === 'source' && (!book.consent?.guardian || !book.consent.photo)) throw new StorybookError('未同意向当前图片供应商发送原照', 403)
+    }
+    const result = this.enqueue(book, 'character', requestId, undefined, {
+      mode: 'storybook-image', bookId: id, backendId: book.settings.imageBackendId,
+      configKey: this.configKey(book, 'image'), referenceRequired: Boolean(reference), referencePurpose: reference ? purpose : null,
+      privatePurpose: 'reference', requests: [{ prompt: characterPrompt(book), count: 1, model: this.imageModel(book), referenceAssetIds: reference ? [reference] : [] }],
+    })
+    this.deps.queue.notify()
+    return { taskIds: [result] }
+  }
+
+  plan(id: string, revision: number, requestId: string, replaceExisting: boolean) {
+    const existing = this.existing(id, 'plan', requestId)
+    if (existing.length) return { taskIds: existing }
+    const book = this.book(id, revision)
+    this.requireConsent(book, 'text')
+    const character = this.deps.books.getCharacter(id)
+    if (character.referenceAssetId) this.requireAsset(id, character.referenceAssetId, 'reference')
+    if (book.planRevision && !replaceExisting) throw new StorybookError('重新规划将替换现有分镜，请明确确认覆盖', 409)
+    const taskId = this.enqueue(book, 'plan', requestId, undefined, { mode: 'storybook-plan', bookId: id, configKey: this.configKey(book, 'text') })
+    this.cancelObsolete(id)
+    this.deps.queue.notify()
+    return { taskIds: [taskId] }
+  }
+
+  confirmPlan(id: string, revision: number, planRevision: number) {
+    return this.deps.books.confirmPlan(id, revision, planRevision)
+  }
+
+  prompt(id: string, pageId: string, revision: number, prompt: string) {
+    const book = this.deps.books.updatePagePrompt(id, pageId, revision, prompt)
+    this.cancelObsolete(id)
+    return book
+  }
+
+  generate(id: string, planRevision: number, requestId: string, pageIds?: string[], force = false) {
+    const existing = this.existing(id, 'illustration', requestId)
+    if (existing.length) return { taskIds: existing, accepted: existing.length, skipped: 0 }
+    const book = this.book(id)
+    if (!planRevision || planRevision !== book.planRevision || planRevision !== book.confirmedPlanRevision) throw new StorybookError('请先审核并确认当前分镜', 409)
+    this.requireConsent(book, 'image')
+    const character = this.deps.books.getCharacter(id)
+    if (!character.lockedAt || !character.referenceAssetId) throw new StorybookError('请先确认锁定角色', 409)
+    this.requireAsset(id, character.referenceAssetId, 'reference')
+    const reference = book.settings.consistency === 'reference' ? character.referenceAssetId : null
+    if (reference) {
+      this.requireAsset(id, reference, 'reference')
+      const capability = this.capability(book)
+      if (!capability.supported || !capability.verified) throw new StorybookError('当前配置尚未通过图生图验证，请先解锁角色并验证参考图，或明确选择低一致性模式', 422)
+    }
+    const pages = pageIds ? [...new Set(pageIds)].map((pageId) => this.deps.books.getPage(id, pageId)) : this.deps.books.getPages(id)
+    if (!pages.length || pages.length > 21) throw new StorybookError('单批须为 1–21 页')
+    let skipped = 0
+    const taskIds = this.deps.books.transaction(() => pages.flatMap((page) => {
+      const active = this.activeLink(id, 'illustration', page.id)
+      if (active || (!force && page.imageStatus === 'success' && page.imageAssetId && this.readableAsset(id, page.imageAssetId))) { skipped++; return [] }
+      return [this.enqueue(book, 'illustration', requestId, page.id, {
+        mode: 'storybook-image', bookId: id, backendId: book.settings.imageBackendId,
+        configKey: this.configKey(book, 'image'), referenceRequired: Boolean(reference), referencePurpose: reference ? 'reference' : null,
+        privatePurpose: 'illustration', requests: [{ prompt: illustrationPrompt(book, character, page), count: 1, model: this.imageModel(book), referenceAssetIds: reference ? [reference] : [] }],
+      })]
+    }))
+    this.deps.queue.notify()
+    return { taskIds, accepted: taskIds.length, skipped }
+  }
+
+  regenerate(id: string, pageId: string, revision: number, requestId: string) {
+    const existing = this.existing(id, 'illustration', requestId)
+    if (existing.length) return { taskIds: existing }
+    const book = this.book(id, revision)
+    return this.generate(id, book.planRevision, requestId, [pageId], true)
+  }
+
+  control(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry', pageId?: string) {
+    this.book(id)
+    if (pageId) this.deps.books.getPage(id, pageId)
+    let changed = 0
+    for (const link of this.deps.books.listTaskLinks(id)) {
+      if (pageId && link.pageId !== pageId) continue
+      if (action !== 'cancel' && !this.deps.books.isTaskCurrent(link)) continue
+      const task = this.deps.tasks.getById(link.taskId)
+      if (!task) continue
+      if (action === 'retry' && task.status === 'failed') {
+        this.requireConsent(this.book(id), link.operation === 'plan' ? 'text' : 'image')
+        this.deps.books.transaction(() => {
+          if (this.deps.tasks.retry(task.id)) {
+            this.deps.db.prepare('UPDATE storybook_task_links SET applied_at = NULL WHERE task_id = ?').run(task.id)
+            changed++
+          }
+        })
+      } else if (action !== 'retry' && this.deps.queue[action](task.id)) changed++
+    }
+    this.reconcile()
+    this.deps.queue.notify()
+    return { changed }
+  }
+
+  delete(id: string, revision: number) {
+    this.deps.books.softDelete(id, revision)
+    for (const link of this.deps.books.listTaskLinks(id)) this.deps.queue.cancel(link.taskId)
+    return { ok: true }
+  }
+
+  readAsset(id: string, assetId: string) {
+    this.book(id)
+    const asset = this.requireAsset(id, assetId)
+    return { data: readFileSync(this.deps.assets.resolveAbsolutePath(asset)), mimeType: asset.mimeType }
+  }
+
+  validateImageTask(task: TaskRecord): StorybookImagePayload {
+    const payload = task.queuePayload as unknown as StorybookImagePayload
+    const link = this.requireCurrentTask(task)
+    const book = this.book(link.bookId)
+    this.requireConsent(book, 'image')
+    if (payload.configKey !== this.configKey(book, 'image')) throw new StorybookError('图片供应商配置已变化，请重新确认后创建任务', 409)
+    if (payload.referencePurpose === 'source' && (!book.consent?.photo || !book.consent.guardian)) throw new StorybookError('原照外传尚未获授权', 403)
+    for (const request of payload.requests) {
+      if (payload.referenceRequired && request.referenceAssetIds?.length !== 1) throw new StorybookError('缺少必需参考图', 422)
+      for (const ref of request.referenceAssetIds ?? []) this.requireAsset(book.id, ref, payload.referencePurpose ?? undefined)
+    }
+    return payload
+  }
+
+  async executePlan(task: TaskRecord, context: QueueExecutionContext): Promise<Record<string, unknown>> {
+    try {
+      const link = this.requireCurrentTask(task)
+      const book = this.book(link.bookId)
+      this.requireConsent(book, 'text')
+      const payload = task.queuePayload as unknown as StorybookPlanPayload
+      if (payload.configKey !== this.configKey(book, 'text')) throw new StorybookError('文字供应商配置已变化，请重新确认', 409)
+      const character = this.deps.books.getCharacter(book.id)
+      if (!character.referenceAssetId) throw new StorybookError('锁定角色图已丢失，请重新确认角色', 422)
+      this.requireAsset(book.id, character.referenceAssetId, 'reference')
+      const backend = this.backend(book, 'text')
+      const model = book.settings.textModel || backend.text?.model || ''
+      if (!model) throw new StorybookError('请选择文字模型', 422)
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(180_000)])
+      const call = async (repair?: string) => {
+        const prompts = storybookPlanPrompt(book, character, repair)
+        if (backend.text?.baseUrl) return generateTextWithPromptDirect({ baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model }, prompts, { signal })
+        if (!this.deps.llm?.prepareCall || !backend.text?.provider) throw new StorybookError('Harness 文字模型尚未配置', 422)
+        return generateTextWithPrompt(this.deps.llm, { ...prompts, provider: backend.text.provider, model }, { signal })
+      }
+      let output = await call()
+      let plan
+      try { plan = parseStoryPlan(output.text, book.settings.requestedPages) } catch {
+        signal.throwIfAborted()
+        output = await call(output.text)
+        try { plan = parseStoryPlan(output.text, book.settings.requestedPages) } catch { throw new StorybookError('模型分镜格式不合法，已修复一次，原分镜未修改；请换模型或重试', 422) }
+      }
+      signal.throwIfAborted()
+      if (!plan) throw new StorybookError('模型未返回合法分镜，原分镜未修改', 422)
+      return { plan, usage: output.usage }
+    } catch (error) { throw storybookQueueError(error) }
+  }
+
+  reconcile() {
+    this.deps.books.reconcilePendingTasks()
+    this.deps.db.prepare(`UPDATE tasks SET result_json = json_remove(result_json, '$.plan'), queue_payload_json = NULL
+      WHERE id IN (SELECT task_id FROM storybook_task_links WHERE operation = 'plan' AND applied_at IS NOT NULL)
+      AND status = 'success'`).run()
+  }
+
+  private requireCurrentTask(task: TaskRecord) {
+    const link = this.deps.books.getTaskLink(task.id)
+    if (!link || !this.deps.books.isTaskCurrent(link)) throw new StorybookError('任务目标版本已失效，不再请求模型', 409, 'storybook_stale')
+    return link
+  }
+
+  private requireAsset(id: string, assetId: string, purpose?: 'source' | 'reference' | 'illustration') {
+    const asset = this.deps.assets.getById(assetId)
+    if (!asset || asset.deletedAt || asset.kind !== 'image' || asset.privateBookId !== id || (purpose && asset.privatePurpose !== purpose) || !this.readableAsset(id, assetId)) throw new StorybookError('参考素材丢失、不可读或不属于当前作品', 422, 'storybook_asset_missing')
+    return asset
+  }
+
+  private readableAsset(id: string, assetId: string) {
+    const asset = this.deps.assets.getById(assetId)
+    if (!asset || asset.deletedAt || asset.privateBookId !== id) return false
+    try { return existsSync(this.deps.assets.resolveAbsolutePath(asset)) } catch { return false }
+  }
+
+  private backend(book: StorybookRecord, kind: 'text' | 'image'): Backend {
+    const id = kind === 'text' ? book.settings.textBackendId : book.settings.imageBackendId
+    const backend = this.deps.settings.listBackendsWithSecrets().find((item) => item.id === id)
+    if (!backend || (kind === 'text' ? backend.kind !== 'llm-text' : !['llm-image', 'comfyui'].includes(backend.kind))) throw new StorybookError(`请在设置中心配置并选择${kind === 'text' ? '文字' : '图片'}后端`, 422)
+    return backend
+  }
+
+  private configKey(book: StorybookRecord, kind: 'text' | 'image') {
+    const backend = this.backend(book, kind)
+    return createHash('sha256').update(JSON.stringify({ backend: this.deps.settings.getBackend(backend.id), model: kind === 'text' ? book.settings.textModel : book.settings.imageModel })).digest('hex')
+  }
+
+  private imageModel(book: StorybookRecord) {
+    return this.backend(book, 'image').kind === 'comfyui' ? undefined : book.settings.imageModel || this.backend(book, 'image').llm?.model
+  }
+
+  private requireConsent(book: StorybookRecord, kind: 'text' | 'image') {
+    const key = this.configKey(book, kind)
+    if (!book.consent?.[kind] || book.consent[kind === 'text' ? 'textConfigKey' : 'imageConfigKey'] !== key) throw new StorybookError('请先确认当前供应商的数据处理范围；模型或配置变更后须重新确认', 403, 'storybook_consent_required')
+  }
+
+  private capability(book: StorybookRecord) {
+    try {
+      const capability = imageReferenceCapability(this.backend(book, 'image'))
+      const configKey = this.configKey(book, 'image')
+      const verified = this.deps.books.listTaskLinks(book.id).some((link) => {
+        const task = this.deps.tasks.getById(link.taskId)
+        return task?.status === 'success' && task.result.referenceVerified === configKey
+      })
+      return { ...capability, verified }
+    } catch { return { supported: false, verified: false, reason: '请先配置图片模型' } }
+  }
+
+  private activeLink(id: string, operation: StorybookOperation, pageId?: string) {
+    return this.deps.books.listTaskLinks(id).find((link) => link.operation === operation && link.pageId === (pageId ?? null) && this.deps.books.isTaskCurrent(link) && ['queued', 'running', 'paused'].includes(this.deps.tasks.getById(link.taskId)?.status ?? ''))
+  }
+
+  private existing(id: string, operation: StorybookOperation, requestId: string) {
+    if (!/^[a-zA-Z0-9-]{1,120}$/.test(requestId)) throw new StorybookError('clientRequestId 格式无效')
+    this.book(id)
+    const prefix = `storybook:${id}:${operation}:${requestId}:`
+    return this.deps.books.listTaskLinks(id).filter((link) => this.deps.tasks.getById(link.taskId)?.clientRequestId?.startsWith(prefix)).map((link) => link.taskId)
+  }
+
+  private enqueue(book: StorybookRecord, operation: StorybookOperation, requestId: string, pageId: string | undefined, payload: StorybookImagePayload | StorybookPlanPayload) {
+    return this.deps.books.transaction(() => {
+      if (this.activeLink(book.id, operation, pageId)) throw new StorybookError('当前目标已在生成，请勿重复提交', 409)
+      const reservation = this.deps.books.reserveTarget(book.id, operation, pageId)
+      const task = this.deps.tasks.enqueue({
+        kind: operation === 'plan' ? 'text' : 'image', maxAttempts: 3,
+        clientRequestId: `storybook:${book.id}:${operation}:${requestId}:${pageId ?? 'main'}`,
+        modelId: operation === 'plan' ? book.settings.textModel : book.settings.imageModel,
+        input: { origin: { kind: 'storybook', id: book.id, label: '专属童话书', state: { operation, pageId, planRevision: reservation.planRevision, characterVersion: reservation.characterVersion, targetVersion: reservation.targetVersion } } },
+        queuePayload: payload as unknown as Record<string, unknown>,
+      })
+      this.deps.books.linkTask({ ...reservation, taskId: task.id, bookId: book.id, operation, pageId: pageId ?? null })
+      return task.id
+    })
+  }
+
+  private cancelObsolete(id: string) {
+    for (const link of this.deps.books.listTaskLinks(id)) if (!this.deps.books.isTaskCurrent(link)) this.deps.queue.cancel(link.taskId)
+  }
+}
+
+export function storybookQueueError(error: unknown): QueueTaskError {
+  if (error instanceof QueueTaskError) return error
+  if (error instanceof StorybookError) return new QueueTaskError(error.message, error.code, false)
+  const cause = error as { status?: number; retryAfterMs?: number; retryable?: boolean; message?: string; name?: string }
+  const message = cause?.message ?? ''
+  const status = cause?.status ?? Number(/(?:HTTP|error)\s*(\d{3})/i.exec(message)?.[1] ?? 0)
+  const retryable = status ? status === 429 || (status >= 500 && status < 600)
+    : cause?.retryable ?? (/timeout|timed out|超时|fetch failed|network|ECONN|无法连接/i.test(message) || cause?.name === 'TimeoutError')
+  const safeMessage = status ? `供应商返回 HTTP ${status}，${retryable ? '将按队列重试上限重试' : '请检查授权、模型或参数'}` : retryable ? '供应商连接失败或超时，将按队列上限重试' : '生成失败，请检查模型配置和参考图能力后重试'
+  return new QueueTaskError(safeMessage, status ? `upstream_${status}` : 'storybook_generation', retryable, {}, Number.isFinite(cause?.retryAfterMs) ? Math.max(0, Math.min(cause.retryAfterMs!, 86_400_000)) : 0)
+}

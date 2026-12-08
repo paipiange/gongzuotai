@@ -20,7 +20,7 @@ export type { CreationRecord, CreationStatus }
 
 export interface CreationDraft {
   id?: string
-  studio: Exclude<StudioId, 'video'>
+  studio: Exclude<StudioId, 'video' | 'storybook'>
   title: string
   topic: string
   content: string
@@ -228,7 +228,7 @@ export interface StudioDraftCache {
 }
 
 /** Persist an in-progress studio form so switching pages never loses work. */
-export function saveStudioDraft(studio: StudioId, draft: StudioDraftCache): void {
+export function saveStudioDraft(studio: Exclude<StudioId, 'storybook'>, draft: StudioDraftCache): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(STUDIO_DRAFT_PREFIX + studio, JSON.stringify(draft))
@@ -238,7 +238,7 @@ export function saveStudioDraft(studio: StudioId, draft: StudioDraftCache): void
 }
 
 /** Restore the last in-progress studio form (or null if none). */
-export function loadStudioDraft(studio: StudioId): StudioDraftCache | null {
+export function loadStudioDraft(studio: Exclude<StudioId, 'storybook'>): StudioDraftCache | null {
   if (typeof window === 'undefined') return null
   try {
     const raw = window.localStorage.getItem(STUDIO_DRAFT_PREFIX + studio)
@@ -263,7 +263,7 @@ export function loadStudioDraft(studio: StudioId): StudioDraftCache | null {
 }
 
 /** Clear the cached in-progress form for a studio (after a successful save). */
-export function clearStudioDraft(studio: StudioId): void {
+export function clearStudioDraft(studio: Exclude<StudioId, 'storybook'>): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.removeItem(STUDIO_DRAFT_PREFIX + studio)

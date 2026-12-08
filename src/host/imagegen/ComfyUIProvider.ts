@@ -1,5 +1,6 @@
 import { COMFYUI_DEFAULT_MODELS, type ComfyUiConfig, type GeneratedImage, type ImageGenProvider, type ImageGenRequest } from './types'
 import { composeSideBySide } from './pngCompose'
+import { imageReferenceCapability } from './referenceCapability'
 
 /**
  * Local ComfyUI provider. Builds a minimal txt2img workflow, submits it to
@@ -27,12 +28,17 @@ export class ComfyUIProvider implements ImageGenProvider {
     // (e.g. the couple-comic female + male anchors), they are stitched side by
     // side into one reference so both characters stay locked in a single pass.
     const rawImages = request.images?.length ? request.images : (request.image ? [request.image] : [])
+    if (rawImages.length) {
+      const capability = imageReferenceCapability({ kind: 'comfyui', comfyui: this.config })
+      if (!capability.supported) throw new Error(capability.reason)
+    }
+    if (rawImages.length > 2) throw new Error('ComfyUI 当前最多支持两张可拼接的 PNG 参考图，不会忽略多余参考图')
     let referenceDataUrl: string | undefined
-    if (rawImages.length >= 2) {
+    if (rawImages.length === 2) {
       try {
         referenceDataUrl = composeSideBySide(rawImages[0], rawImages[1])
       } catch {
-        referenceDataUrl = rawImages[0]
+        throw new Error('ComfyUI 无法拼接这些参考图；请使用一张参考图或两张兼容的 PNG')
       }
     } else if (rawImages.length === 1) {
       referenceDataUrl = rawImages[0]
@@ -71,8 +77,7 @@ export class ComfyUIProvider implements ImageGenProvider {
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
-      const body = await response.text().catch(() => '')
-      throw new Error(`ComfyUI /upload/image error ${response.status}: ${body.slice(0, 200)}`)
+      throw new Error(`ComfyUI /upload/image error ${response.status}`)
     }
     const json = (await response.json()) as { name?: string }
     if (!json.name) throw new Error('ComfyUI /upload/image 未返回文件名')
@@ -87,11 +92,10 @@ export class ComfyUIProvider implements ImageGenProvider {
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
-      const body = await response.text().catch(() => '')
-      throw new Error(`ComfyUI /prompt error ${response.status}: ${body.slice(0, 200)}`)
+      throw new Error(`ComfyUI /prompt error ${response.status}；请检查模型和节点兼容性`)
     }
     const json = (await response.json()) as { prompt_id?: string; error?: unknown }
-    if (json.error) throw new Error(`ComfyUI rejected workflow: ${JSON.stringify(json.error).slice(0, 200)}`)
+    if (json.error) throw new Error('ComfyUI rejected workflow；请检查模型和节点兼容性')
     if (!json.prompt_id) throw new Error('ComfyUI /prompt 未返回 prompt_id')
     return json.prompt_id
   }
@@ -108,10 +112,7 @@ export class ComfyUIProvider implements ImageGenProvider {
         const status = (entry.status ?? {}) as { status_str?: string; completed?: boolean }
         if (status.completed) return entry
         if (status.status_str === 'error') {
-          const messages = (status as { messages?: Array<[string, { exception_message?: string }]> }).messages ?? []
-          const err = messages.find((m) => m[0] === 'execution_error')
-          const detail = err?.[1]?.exception_message ?? 'unknown error'
-          throw new Error(`ComfyUI 生成失败: ${detail.slice(0, 300)}`)
+          throw new Error('ComfyUI 生成失败；请在本地服务器检查模型和节点兼容性（供应商详情已隐藏）')
         }
       }
       await sleep(2000)
@@ -161,7 +162,7 @@ function buildWorkflow(
   const vae = (config.vae?.trim() || COMFYUI_DEFAULT_MODELS.vae)
 
   // Split-model path (UNet + CLIP + VAE), e.g. Qwen-Image-Edit.
-  if (unet && clip && vae) {
+  if (!config.checkpoint?.trim()) {
     // img2img (repaint): encode the uploaded reference into latent space and
     // sample with the requested denoise strength.
     if (referenceImageName) {
@@ -169,8 +170,8 @@ function buildWorkflow(
         '1': { class_type: 'UNETLoader', inputs: { unet_name: unet, weight_dtype: 'default' } },
         '2': { class_type: 'CLIPLoader', inputs: { clip_name: clip, type: 'qwen_image', device: 'default' } },
         '3': { class_type: 'VAELoader', inputs: { vae_name: vae } },
-        '4': { class_type: 'TextEncodeQwenImageEdit', inputs: { clip: ['2', 0], prompt: positive } },
-        '4n': { class_type: 'TextEncodeQwenImageEdit', inputs: { clip: ['2', 0], prompt: negative } },
+        '4': { class_type: 'TextEncodeQwenImageEdit', inputs: { clip: ['2', 0], prompt: positive, image: ['5', 0], vae: ['3', 0] } },
+        '4n': { class_type: 'TextEncodeQwenImageEdit', inputs: { clip: ['2', 0], prompt: negative, image: ['5', 0], vae: ['3', 0] } },
         '5': { class_type: 'LoadImage', inputs: { image: referenceImageName } },
         '6': { class_type: 'VAEEncode', inputs: { pixels: ['5', 0], vae: ['3', 0] } },
         '7': {
@@ -234,10 +235,12 @@ function buildWorkflow(
     '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
     '2': { class_type: 'CLIPTextEncode', inputs: { text: positive, clip: ['1', 1] } },
     '3': { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['1', 1] } },
-    '4': {
-      class_type: 'EmptyLatentImage',
-      inputs: { width, height, batch_size: count },
-    },
+    ...(referenceImageName ? {
+      '4image': { class_type: 'LoadImage', inputs: { image: referenceImageName } },
+      '4': { class_type: 'VAEEncode', inputs: { pixels: ['4image', 0], vae: ['1', 2] } },
+    } : {
+      '4': { class_type: 'EmptyLatentImage', inputs: { width, height, batch_size: count } },
+    }),
     '5': {
       class_type: 'KSampler',
       inputs: {
@@ -246,7 +249,7 @@ function buildWorkflow(
         cfg,
         sampler_name: 'euler',
         scheduler: 'normal',
-        denoise: 1,
+        denoise: referenceImageName ? denoise : 1,
         model: ['1', 0],
         positive: ['2', 0],
         negative: ['3', 0],

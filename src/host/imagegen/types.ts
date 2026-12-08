@@ -5,6 +5,8 @@
 
 export interface ImageGenRequest {
   prompt: string
+  /** Internal: the generation queue owns retries; providers must attempt only once. */
+  queueManagedRetry?: boolean
   /** Optional negative prompt, supported by ComfyUI. */
   negativePrompt?: string
   /** Number of images to generate. Providers may cap this. */
@@ -28,14 +30,15 @@ export interface ImageGenRequest {
   model?: string
   /**
    * Reference image for editing/repainting (img2img). Encoded as a data URL
-   * (`data:image/png;base64,...`). Only the ComfyUI backend (Qwen-Image-Edit)
-   * consumes it today; LLM providers ignore it.
+   * (`data:image/png;base64,...`). OpenAI-compatible backends use /images/edits;
+   * ComfyUI uses Qwen image-edit or SD1.5/SDXL checkpoint img2img workflows.
+   * Compatibility is not proof that the selected server/model was tested.
    */
   image?: string
   /**
-   * Multiple reference images (img2img). Encoded as data URLs. ComfyUI's
-   * Qwen-Image-Edit is a single-image editor, so the first image is used as the
-   * base while the rest are ignored for now (kept for future multi-ref support).
+   * Multiple reference images (img2img), taking precedence over `image`.
+   * A pair of PNGs is composed side by side. OpenAI falls back to multipart
+   * fields for other inputs; ComfyUI rejects references it cannot compose.
    */
   images?: string[]
   /**

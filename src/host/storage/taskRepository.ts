@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 
+const STORYBOOK_QUEUE_LIMIT = `
+  AND (COALESCE(json_extract(input_json, '$.origin.kind'), '') != 'storybook'
+    OR kind != 'image'
+    OR (SELECT COUNT(*) FROM tasks active WHERE active.status = 'running' AND active.kind = 'image'
+      AND json_extract(active.input_json, '$.origin.kind') = 'storybook') < 2)
+`
+
 export type TaskKind = 'text' | 'image' | 'video'
 export type TaskStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
 
@@ -167,17 +174,19 @@ export class TaskRepository {
   }
 
   /** Atomically claim the highest-priority task that is ready to run. */
-  claimNext(now = new Date()): TaskRecord | null {
+  claimNext(now = new Date(), excludedTaskIds: readonly string[] = []): TaskRecord | null {
     return this.db.transaction(() => {
       const nowIso = now.toISOString()
       const row = this.db.prepare(`
         SELECT * FROM tasks
         WHERE status = 'queued'
           AND queue_payload_json IS NOT NULL
+          AND id NOT IN (SELECT value FROM json_each(@excludedTaskIds))
           AND (available_at IS NULL OR available_at <= @now)
+          ${STORYBOOK_QUEUE_LIMIT}
         ORDER BY priority DESC, created_at ASC, rowid ASC
         LIMIT 1
-      `).get({ now: nowIso }) as TaskRow | undefined
+      `).get({ now: nowIso, excludedTaskIds: JSON.stringify(excludedTaskIds) }) as TaskRow | undefined
       if (!row) return null
       const updated = this.db.prepare(`
         UPDATE tasks SET
@@ -305,12 +314,22 @@ export class TaskRepository {
     })()
   }
 
-  nextQueuedAvailableAt(): string | null {
+  nextQueuedAvailableAt(excludedTaskIds: readonly string[] = []): string | null {
     const row = this.db.prepare(`
       SELECT MIN(COALESCE(available_at, created_at)) AS available_at
       FROM tasks WHERE status = 'queued' AND queue_payload_json IS NOT NULL
-    `).get() as { available_at: string | null }
+        AND id NOT IN (SELECT value FROM json_each(@excludedTaskIds))
+        ${STORYBOOK_QUEUE_LIMIT}
+    `).get({ excludedTaskIds: JSON.stringify(excludedTaskIds) }) as { available_at: string | null }
     return row.available_at
+  }
+
+  retry(id: string): boolean {
+    return this.db.prepare(`
+      UPDATE tasks SET status = 'queued', retry_count = 0, available_at = @now,
+        started_at = NULL, finished_at = NULL, heartbeat_at = NULL, error_code = NULL, error_message = NULL
+      WHERE id = @id AND status = 'failed' AND queue_payload_json IS NOT NULL
+    `).run({ id, now: new Date().toISOString() }).changes === 1
   }
 
   getByClientRequestId(clientRequestId: string): TaskRecord | null {

@@ -38,7 +38,7 @@ export function CreateHub({ onOpenStudio }: { onOpenStudio: (studio: StudioId) =
 }
 
 export function WorkspacePage({ page, creations, storageSource, onNavigate, onOpenStudio, onOpenCreation, onStatus, onDelete, onToast, onRefresh, theme, onThemeChange, onResumeTask, templateResumeTask, onTemplateResumeConsumed, onUsePrompt }: {
-  page: Exclude<PageId, 'home' | 'create'>
+  page: Exclude<PageId, 'home' | 'create' | 'storybook'>
   creations: CreationRecord[]
   storageSource: 'host' | 'local' | 'loading'
   onNavigate: (page: PageId) => void

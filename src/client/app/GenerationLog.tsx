@@ -2,6 +2,7 @@ import { ClockCounterClockwise, ArrowClockwise, TextAa, ImageSquare, VideoCamera
 import { useEffect, useState } from 'react'
 import { cancelTask, getTask, listTasks, pauseTask, resumeTask, setTaskPriority, assetUrl, type TaskKind, type TaskRecord, type TaskStatus } from './hostClient'
 import { Lightbox, absoluteAssetUrl } from './Lightbox'
+import { storedTaskOrigin } from './taskResume'
 
 type Toast = (message: string, tone?: 'info' | 'success' | 'warning') => void
 
@@ -181,6 +182,8 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
   }
 
   const summaryOf = (task: TaskRecord): string => {
+    const origin = storedTaskOrigin(task)
+    if (origin?.kind === 'storybook') return origin.label || '专属童话书任务'
     if (task.kind === 'text') {
       return String(task.input.topic ?? task.input.studio ?? '')
     }
@@ -232,6 +235,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
 
   /** 请求参数里的参考图 asset id 列表（后端把 data URL 转存成了 asset）。 */
   const referenceImageIds = (task: TaskRecord): string[] => {
+    if (storedTaskOrigin(task)?.kind === 'storybook') return []
     const refs = task.input.referenceImages
     if (!Array.isArray(refs)) return []
     return refs.filter((id): id is string => typeof id === 'string')
@@ -242,6 +246,8 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
    * 和空值字段；超长字符串（如 prompt）截断展示，避免撑爆弹窗。
    */
   const inputFields = (task: TaskRecord): Array<{ key: string; value: string }> => {
+    const origin = storedTaskOrigin(task)
+    if (origin?.kind === 'storybook') return [{ key: '作品 ID', value: origin.id }, { key: '操作', value: String(origin.state.operation ?? '童话书任务') }]
     const skip = new Set(['referenceImages'])
     const out: Array<{ key: string; value: string }> = []
     for (const [key, raw] of Object.entries(task.input)) {
@@ -427,7 +433,9 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
                 </section>
               )}
 
-              {detail.kind === 'image' && resultImageIds(detail).length > 0 ? (
+              {storedTaskOrigin(detail)?.kind === 'storybook' ? (
+                <section className="pa-task-detail__section"><h4>童话书私有结果</h4><p>照片、角色图与插画仅在所属作品内读取，不通过通用素材链接展示。</p><button type="button" className="pa-secondary-button" onClick={() => { const task = detail; setDetail(null); onResume(task) }}>打开童话书继续编辑</button></section>
+              ) : detail.kind === 'image' && resultImageIds(detail).length > 0 ? (
                 <section className="pa-task-detail__section">
                   <h4>返回图片（{resultImageIds(detail).length}）</h4>
                   <div className="pa-task-detail__images">
