@@ -12,7 +12,7 @@ describe('storybook presets', () => {
   })
 
   it('provides valid draft defaults without requiring configured models', () => {
-    expect(defaultStorybookSettings).toMatchObject({ ageBand: '3-6', style: 'watercolor', requestedPages: 12, textModel: '', imageModel: '' })
+    expect(defaultStorybookSettings).toMatchObject({ ageBand: '3-6', style: 'watercolor', requestedPages: 6, textModel: '', imageModel: '' })
     expect(storybookPageCounts).toEqual([4, 6, 8, 12, 16, 20])
     expect(storybookAgeBands.some((age) => age.id === '3-6')).toBe(true)
     expect(storybookStyles.some((style) => style.id === 'watercolor')).toBe(true)

@@ -202,9 +202,46 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
   const imageBackend = backends.find(b => b.id === settings.imageBackendId)
   const providerLabel = (backend: Backend | undefined, model: string) => backend ? `${backend.name}${backend.text?.provider ? ` / ${backend.text.provider}` : ''} · ${model}` : '未配置（不发送）'
   const hasActive = tasks.some(t => activeTask(t.status))
+  const wizardStep = deriveWizardStep(detail)
+  const latestPlanTask = tasks.filter(t => t.operation === 'plan').at(-1) ?? null
+  const latestCharacterTask = tasks.filter(t => t.operation === 'character').at(-1) ?? null
+  const stepFailure = !hasActive
+    ? (wizardStep === 2 && !ordered.length && latestPlanTask?.status === 'failed'
+      ? { op: 'plan' as const, message: latestPlanTask.errorMessage || '生成故事分镜失败，请检查文字模型配置或授权。' }
+      : wizardStep === 1 && !character.referenceAssetId && latestCharacterTask?.status === 'failed'
+        ? { op: 'character' as const, message: latestCharacterTask.errorMessage || '生成角色图失败，请检查图片模型配置或本机 ComfyUI 状态。' }
+        : null)
+    : null
+  const fallbackTextBackend = backends.find(
+    (b) => b.kind === 'llm-text' && b.id !== settings.textBackendId && !(b.text?.baseUrl && b.text.hasApiKey === false) && Boolean(b.text?.model || b.text?.models?.length),
+  )
+  const switchToFallbackTextAndPlan = () => {
+    if (!fallbackTextBackend) return
+    const nextModel = fallbackTextBackend.text?.model || fallbackTextBackend.text?.models?.[0] || ''
+    if (!nextModel) return
+    const nextSettings: StorybookSettings = { ...book.settings, textBackendId: fallbackTextBackend.id, textModel: nextModel }
+    void run(async () => {
+      saveLastModelPicks(nextSettings)
+      const updated = await api.updateStorybook({ bookId, expectedRevision: book.revision, settings: nextSettings })
+      const consented = await api.consentStorybook({
+        bookId,
+        expectedRevision: updated.revision,
+        guardian: true,
+        text: true,
+        image: Boolean(updated.settings.imageBackendId),
+        photo: Boolean(character.sourceAssetId),
+      })
+      await api.planStorybook({
+        bookId,
+        expectedRevision: consented.revision,
+        clientRequestId: crypto.randomUUID(),
+        replaceExisting: pages.length > 0,
+      })
+      return `已切换至「${fallbackTextBackend.name} · ${nextModel}」并重新生成故事分镜…`
+    }, (msg) => msg, () => { setDraft(null); setConsentDraft(null) })
+  }
   const canRetryPage = (id: string) => tasks.filter(task => task.pageId === id).at(-1)?.status === 'failed'
   const remaining = pages.filter(p => !['success', 'queued', 'running', 'paused'].includes(p.imageStatus) && !(p.imageStatus === 'failed' && canRetryPage(p.id)))
-  const wizardStep = deriveWizardStep(detail)
   const coverPage = ordered.find((p) => p.pageNo === 0) ?? null
   const needsConsent = !book.consent?.guardian || (Boolean(settings.textBackendId) && !book.consent?.text) || (Boolean(settings.imageBackendId) && !book.consent?.image)
   const needsCoverVerify = settings.consistency === 'reference' && imageCapability.supported && !imageCapability.verified
@@ -409,14 +446,43 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         </div>
       </header>
 
-      {(error || connectionError || autoSaveError) && (
+      {(error || connectionError || autoSaveError || stepFailure) && (
         <div role="alert" className="pa-sb-error">
           {error && <p>{error}</p>}
           {connectionError && <p>{connectionError}</p>}
           {autoSaveError && <p>自动保存失败：{autoSaveError}</p>}
+          {stepFailure && (
+            <p>
+              {stepFailure.op === 'plan' ? `故事分镜生成失败（当前文字模型：${providerLabel(textBackend, settings.textModel)}）：` : `角色图生成失败（当前图片模型：${providerLabel(imageBackend, settings.imageModel)}）：`}
+              {stepFailure.message}
+            </p>
+          )}
           <div className="pa-sb-actions">
             {autoSaveError && pageDraft && (
               <button type="button" className="pa-primary-button" onClick={() => void flushPageDraft(false)}>重试保存本页</button>
+            )}
+            {stepFailure && (
+              <>
+                {stepFailure.op === 'plan' && fallbackTextBackend && (
+                  <button
+                    type="button"
+                    className="pa-primary-button"
+                    disabled={blocked || dirty}
+                    onClick={switchToFallbackTextAndPlan}
+                  >
+                    一键切换「{fallbackTextBackend.name}」并重新生成
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={stepFailure.op === 'plan' && fallbackTextBackend ? 'pa-secondary-button' : 'pa-primary-button'}
+                  disabled={blocked}
+                  onClick={() => { setTab('settings'); settingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}
+                >
+                  去左侧切换模型
+                </button>
+                <button type="button" className="pa-secondary-button" onClick={onOpenSettings}>打开模型设置中心</button>
+              </>
             )}
             <button type="button" className="pa-secondary-button" disabled={busy} onClick={() => void refresh()}>刷新并核对版本</button>
           </div>
@@ -519,8 +585,8 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         <section className="pa-sb-settings pa-panel" aria-label="主角与设置" ref={settingsRef} tabIndex={-1}>
           <h2>01 主角与故事</h2>
           {modelError && <p className="pa-sb-error">{modelError}</p>}
-          <StorybookSetup settings={settings} onChange={changeSettings} backends={backends} disabled={blocked || Boolean(character.lockedAt)} onOpenSettings={onOpenSettings} />
-          {character.lockedAt && <p className="pa-sb-hint">角色已锁定。需修改设定或模型时，先在下方解锁。</p>}
+          <StorybookSetup settings={settings} onChange={changeSettings} backends={backends} disabled={blocked} lockCharacterFields={Boolean(character.lockedAt)} onOpenSettings={onOpenSettings} />
+          {character.lockedAt && <p className="pa-sb-hint">角色已锁定（主角描述、年龄与画风已锁定，仍可直接更换文字/图片模型、页数或主题；需改主角时先在下方解锁）。</p>}
           <div className="pa-sb-actions">
             <button type="button" className="pa-primary-button" disabled={blocked || !draft} onClick={() => draft && void run(() => { saveLastModelPicks(draft.value); return api.updateStorybook({ bookId, expectedRevision: draft.revision, settings: draft.value }) }, '设置已保存。', () => { setDraft(null); setConsentDraft(null) })}>
               <FloppyDisk aria-hidden="true" size={16} />保存设置
@@ -618,6 +684,11 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
             )}
           </div>
           {planReason && <p className="pa-sb-hint">{planReason}</p>}
+          {!hasActive && latestPlanTask?.status === 'failed' && !ordered.length && (
+            <p className="pa-sb-warning" role="alert">
+              上次生成失败：{latestPlanTask.errorMessage || '请检查文字模型授权或切换其他可用文字模型'}
+            </p>
+          )}
 
           {ordered.length ? (
             <ol className="pa-sb-page-list">

@@ -2,7 +2,7 @@ import type { StorybookDerivedStatus, StorybookDetail, StorybookImageStatus, Sto
 import type { Backend } from '../hostClient'
 import { HostError } from '../hostClient/client'
 
-const LAST_MODELS_KEY = 'paipiange:storybook:lastModels'
+const LAST_MODELS_KEY = 'paipiange:storybook:lastModels:v2'
 
 export interface SavedModelPicks {
   textBackendId: string
@@ -34,23 +34,41 @@ export function saveLastModelPicks(settings: Pick<StorybookSettings, 'textBacken
   } catch { /* ignore storage unavailable */ }
 }
 
-/** Auto-fill default text/image models from last-used picks or the first configured backend. */
+function isUsableTextBackend(b: Backend): boolean {
+  if (b.kind !== 'llm-text') return false
+  if (b.text?.baseUrl && b.text.hasApiKey === false) return false
+  return Boolean(b.text?.model || b.text?.models?.length)
+}
+
+function isUsableImageBackend(b: Backend): boolean {
+  if (b.kind === 'comfyui') return Boolean(b.comfyui?.server)
+  if (b.kind === 'llm-image') {
+    if (b.llm?.baseUrl && b.llm.hasApiKey === false) return false
+    return Boolean(b.llm?.model || b.llm?.models?.length)
+  }
+  return false
+}
+
+/** Auto-fill default text/image models: skip keyless direct backends, prefer local ComfyUI for images by default. */
 export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPicks {
   const saved = loadLastModelPicks()
   const textBackends = backends.filter((b) => b.kind === 'llm-text')
   const imageBackends = backends.filter((b) => b.kind !== 'llm-text')
 
-  const pickTextBackend = textBackends.find((b) => b.id === saved.textBackendId) ?? textBackends[0]
+  const savedText = textBackends.find((b) => b.id === saved.textBackendId && isUsableTextBackend(b))
+  const pickTextBackend = savedText ?? textBackends.find(isUsableTextBackend) ?? textBackends[0]
   const pickTextModel = pickTextBackend
-    ? (saved.textBackendId === pickTextBackend.id && saved.textModel ? saved.textModel : (pickTextBackend.text?.model || pickTextBackend.text?.models?.[0] || ''))
+    ? (savedText && saved.textModel ? saved.textModel : (pickTextBackend.text?.model || pickTextBackend.text?.models?.[0] || ''))
     : ''
 
-  const pickImageBackend = imageBackends.find((b) => b.id === saved.imageBackendId) ?? imageBackends[0]
+  const savedImage = imageBackends.find((b) => b.id === saved.imageBackendId && isUsableImageBackend(b))
+  const localComfy = imageBackends.find((b) => b.kind === 'comfyui' && isUsableImageBackend(b))
+  const pickImageBackend = savedImage ?? localComfy ?? imageBackends.find(isUsableImageBackend) ?? imageBackends[0]
   const pickImageModel = pickImageBackend
-    ? (saved.imageBackendId === pickImageBackend.id && saved.imageModel
+    ? (savedImage && saved.imageModel
       ? saved.imageModel
       : (pickImageBackend.kind === 'comfyui'
-        ? (pickImageBackend.comfyui?.checkpoint || pickImageBackend.comfyui?.unet || 'comfyui')
+        ? (pickImageBackend.comfyui?.checkpoint || pickImageBackend.comfyui?.server || '默认工作流')
         : (pickImageBackend.llm?.model || pickImageBackend.llm?.models?.[0] || '')))
     : ''
 

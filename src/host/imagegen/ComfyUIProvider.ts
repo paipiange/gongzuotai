@@ -109,9 +109,14 @@ export class ComfyUIProvider implements ImageGenProvider {
       const history = (await response.json()) as Record<string, unknown>
       const entry = history[promptId] as Record<string, unknown> | undefined
       if (entry) {
-        const status = (entry.status ?? {}) as { status_str?: string; completed?: boolean }
+        const status = (entry.status ?? {}) as { status_str?: string; completed?: boolean; messages?: Array<[string, Record<string, unknown>]> }
         if (status.completed) return entry
         if (status.status_str === 'error') {
+          const execErr = status.messages?.find((m) => Array.isArray(m) && m[0] === 'execution_error')?.[1]
+          const errText = `${String(execErr?.exception_type ?? '')} ${String(execErr?.exception_message ?? '')}`
+          if (/hostbuf_file_reader_read|out of memory|allocation on device|cuda out of memory/i.test(errText)) {
+            throw new Error('ComfyUI 显存或系统虚拟内存不足（模型加载失败），请先释放 ComfyUI 缓存、关闭部分占内存程序或扩大虚拟内存后重试')
+          }
           throw new Error('ComfyUI 生成失败；请在本地服务器检查模型和节点兼容性（供应商详情已隐藏）')
         }
       }

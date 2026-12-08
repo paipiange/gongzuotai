@@ -120,7 +120,7 @@ describe('storybook client state', () => {
     detail.progress = { total: 2, success: 2, failed: 0, active: 0, stale: 0 }
     expect(deriveWizardStep(detail)).toBe(4)
   })
-  it('auto-fills text and image models from last picks or first configured backend', () => {
+  it('auto-fills text and image models: skips keyless direct backends and prefers local ComfyUI', () => {
     const store = new Map<string, string>()
     const original = globalThis.localStorage
     Object.defineProperty(globalThis, 'localStorage', {
@@ -133,30 +133,32 @@ describe('storybook client state', () => {
     })
     try {
       const backends: Backend[] = [
-        { id: 'txt-1', name: 'Text A', kind: 'llm-text', text: { model: 'model-t1', models: ['model-t1', 'model-t2'] }, createdAt: '', updatedAt: '' },
-        { id: 'txt-2', name: 'Text B', kind: 'llm-text', text: { model: 'model-t3' }, createdAt: '', updatedAt: '' },
-        { id: 'img-1', name: 'Image A', kind: 'llm-image', llm: { baseUrl: 'https://example.invalid/v1', model: 'model-i1', models: ['model-i1'] }, createdAt: '', updatedAt: '' },
-        { id: 'comfy-1', name: 'Comfy Local', kind: 'comfyui', comfyui: { server: 'http://127.0.0.1:8188', checkpoint: 'flux.safetensors' }, createdAt: '', updatedAt: '' },
+        { id: 'txt-nokey', name: 'NoKey Text', kind: 'llm-text', text: { baseUrl: 'https://example.invalid/v1', hasApiKey: false, model: 'bad-model' }, createdAt: '', updatedAt: '' },
+        { id: 'txt-ok', name: 'Good Text', kind: 'llm-text', text: { baseUrl: 'https://example.invalid/v1', hasApiKey: true, model: 'model-t2' }, createdAt: '', updatedAt: '' },
+        { id: 'img-1', name: 'Image A', kind: 'llm-image', llm: { baseUrl: 'https://example.invalid/v1', hasApiKey: true, model: 'model-i1', models: ['model-i1'] }, createdAt: '', updatedAt: '' },
+        { id: 'comfy-1', name: 'Comfy Local', kind: 'comfyui', comfyui: { server: 'http://127.0.0.1:8188' }, createdAt: '', updatedAt: '' },
       ]
+      // Skips keyless direct text backend and prefers local ComfyUI with server fallback matching GroupedModelPicker
       expect(resolveDefaultModels(backends)).toEqual({
-        textBackendId: 'txt-1',
-        textModel: 'model-t1',
+        textBackendId: 'txt-ok',
+        textModel: 'model-t2',
+        imageBackendId: 'comfy-1',
+        imageModel: 'http://127.0.0.1:8188',
+      })
+      // Remembers user-chosen remote image backend once explicitly saved
+      saveLastModelPicks({ textBackendId: 'txt-ok', textModel: 'model-t2', imageBackendId: 'img-1', imageModel: 'model-i1' })
+      expect(resolveDefaultModels(backends)).toEqual({
+        textBackendId: 'txt-ok',
+        textModel: 'model-t2',
         imageBackendId: 'img-1',
         imageModel: 'model-i1',
       })
-      saveLastModelPicks({ textBackendId: 'txt-2', textModel: 'model-t3', imageBackendId: 'comfy-1', imageModel: 'flux.safetensors' })
-      expect(resolveDefaultModels(backends)).toEqual({
-        textBackendId: 'txt-2',
-        textModel: 'model-t3',
-        imageBackendId: 'comfy-1',
-        imageModel: 'flux.safetensors',
-      })
       // Falls back cleanly if a saved backend was removed
-      expect(resolveDefaultModels([backends[0], backends[3]])).toEqual({
-        textBackendId: 'txt-1',
-        textModel: 'model-t1',
+      expect(resolveDefaultModels([backends[1], backends[3]])).toEqual({
+        textBackendId: 'txt-ok',
+        textModel: 'model-t2',
         imageBackendId: 'comfy-1',
-        imageModel: 'flux.safetensors',
+        imageModel: 'http://127.0.0.1:8188',
       })
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: original })

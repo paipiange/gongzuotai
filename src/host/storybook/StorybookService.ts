@@ -946,6 +946,9 @@ export function storybookQueueError(error: unknown): QueueTaskError {
   const status = cause?.status ?? Number(/(?:HTTP|error)\s*(\d{3})/i.exec(message)?.[1] ?? 0)
   const retryable = status ? status === 429 || (status >= 500 && status < 600)
     : cause?.retryable ?? (/timeout|timed out|超时|fetch failed|network|ECONN|无法连接/i.test(message) || cause?.name === 'TimeoutError')
-  const safeMessage = status ? `供应商返回 HTTP ${status}，${retryable ? '将按队列重试上限重试' : '请检查授权、模型或参数'}` : retryable ? '供应商连接失败或超时，将按队列上限重试' : '生成失败，请检查模型配置和参考图能力后重试'
+  const isLocalComfyOom = /^ComfyUI 显存或系统虚拟内存不足/.test(message)
+  const safeMessage = isLocalComfyOom
+    ? message
+    : status ? `供应商返回 HTTP ${status}，${retryable ? '将按队列重试上限重试' : '请检查授权、模型或参数'}` : retryable ? '供应商连接失败或超时，将按队列上限重试' : '生成失败，请检查模型配置和参考图能力后重试'
   return new QueueTaskError(safeMessage, status ? `upstream_${status}` : 'storybook_generation', retryable, {}, Number.isFinite(cause?.retryAfterMs) ? Math.max(0, Math.min(cause.retryAfterMs!, 86_400_000)) : 0)
 }

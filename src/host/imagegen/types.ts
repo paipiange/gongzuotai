@@ -107,6 +107,8 @@ export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui'
 export interface LlmBackendConfig {
   baseUrl: string
   apiKey: string
+  /** Non-secret indicator set on redacted projections so UI knows whether an API key is stored. */
+  hasApiKey?: boolean
   model: string
   /** Optional extra models under this backend (a "group" of models). */
   models?: string[]
@@ -125,6 +127,8 @@ export interface LlmTextBackendConfig {
   baseUrl?: string
   /** API key for direct mode (secret, host-only). */
   apiKey?: string
+  /** Non-secret indicator set on redacted projections so UI knows whether an API key is stored. */
+  hasApiKey?: boolean
   model: string
   /** Optional extra models under this backend (a "group" of models). */
   models?: string[]

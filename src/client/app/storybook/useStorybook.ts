@@ -14,6 +14,7 @@ export function useStorybook(bookId: string) {
   const writing = useRef(false)
   const request = useRef(0)
   const controller = useRef<AbortController | null>(null)
+  const activeRef = useRef(false)
   const refresh = useCallback(async () => {
     const version = ++request.current
     controller.current?.abort()
@@ -23,6 +24,7 @@ export function useStorybook(bookId: string) {
       const next = await getStorybook(bookId, abort.signal)
       if (!alive.current || version !== request.current) return
       if (next.book.id !== bookId) throw new Error('Host 返回了其他作品的数据，已拒绝显示。')
+      activeRef.current = next.progress.active > 0
       setDetail(previous => previous && previous.book.revision > next.book.revision ? previous : next)
       setConnectionError('')
     } catch (cause) {
@@ -35,7 +37,7 @@ export function useStorybook(bookId: string) {
     let stopped = false
     const tick = async () => {
       if (!writing.current) await refresh()
-      if (!stopped) timer = setTimeout(tick, 3000)
+      if (!stopped) timer = setTimeout(tick, activeRef.current ? 1200 : 3000)
     }
     void tick()
     return () => { stopped = true; alive.current = false; ++request.current; clearTimeout(timer); controller.current?.abort() }

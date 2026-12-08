@@ -48,8 +48,8 @@ export interface Backend {
   id: string
   name: string
   kind: BackendKind
-  llm?: { baseUrl: string; model: string; apiKey?: string; models?: string[] }
-  text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
+  llm?: { baseUrl: string; model: string; apiKey?: string; hasApiKey?: boolean; models?: string[] }
+  text?: { provider?: string; baseUrl?: string; apiKey?: string; hasApiKey?: boolean; model: string; models?: string[] }
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
   createdAt: string
   updatedAt: string

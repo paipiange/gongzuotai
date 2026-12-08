@@ -35,7 +35,7 @@ export const defaultStorybookSettings: StorybookSettings = {
   theme: 'magical-forest',
   customTheme: '',
   style: 'watercolor',
-  requestedPages: 12,
+  requestedPages: 6,
   textBackendId: '',
   textModel: '',
   imageBackendId: '',
