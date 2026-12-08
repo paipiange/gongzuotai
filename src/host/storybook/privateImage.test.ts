@@ -27,4 +27,15 @@ describe('private photo boundaries (explicit mock decoder)', () => {
     const decode = () => ({ isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toPNG: () => PNG })
     expect(() => sanitizeStorybookImage(url(PNG), decode)).toThrow('解码失败')
   })
+
+  it('sanitizes PNG in pure Node Host (without Electron nativeImage) and strips appended EXIF/GPS metadata', () => {
+    const source = Buffer.concat([PNG, Buffer.from('EXIF GPS private location data')])
+    const result = sanitizeStorybookImage(url(source))
+    expect(result.mimeType).toBe('image/png')
+    expect(result.width).toBe(1)
+    expect(result.height).toBe(1)
+    expect(result.data.subarray(0, 8).equals(PNG.subarray(0, 8))).toBe(true)
+    expect(result.data.includes(Buffer.from('GPS'))).toBe(false)
+    expect(result.data.includes(Buffer.from('EXIF'))).toBe(false)
+  })
 })

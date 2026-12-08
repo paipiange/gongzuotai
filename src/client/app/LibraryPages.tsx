@@ -29,6 +29,7 @@ import {
   Clock,
 } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
+import { extractImageFilesFromClipboard } from './pasteImages'
 import type { CreationRecord } from './workspaceStore'
 import {
   assetUrl,
@@ -223,6 +224,22 @@ export function AssetsPage({ onToast }: { onToast: (message: string, tone?: Toas
     event.target.value = ''
   }
 
+  const pasteRef = useRef<((event: ClipboardEvent) => void) | null>(null)
+  pasteRef.current = (event: ClipboardEvent) => {
+    const files = extractImageFilesFromClipboard(event.clipboardData)
+    if (!files.length) return
+    event.preventDefault()
+    void (async () => {
+      for (const file of files) await handleUpload(file)
+    })()
+  }
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pasteRef.current?.(event)
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [])
+
   const handleDownload = (asset: AssetRecord) => {
     const anchor = document.createElement('a')
     anchor.href = assetUrl(asset.id)
@@ -394,7 +411,7 @@ export function AssetsPage({ onToast }: { onToast: (message: string, tone?: Toas
 
   return (
     <div className="pa-page">
-      <PageIntro title="素材库" description="统一管理图片、文字、提示词与文件。" />
+      <PageIntro title="素材库" description="统一管理图片、文字、提示词与文件；支持直接按 Ctrl+V 粘贴上传图片。" />
       <div className="pa-record-toolbar">
         <label className="pa-record-search"><MagnifyingGlass aria-hidden="true" size={17} /><span className="pa-visually-hidden">搜索素材</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索素材名称或标签" /></label>
         <div className="pa-segmented" aria-label="素材类型筛选">

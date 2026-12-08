@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/storybook/types'
 import type { Backend } from '../hostClient'
 import * as api from '../hostClient/storybook'
+import { extractImageFilesFromClipboard } from '../pasteImages'
 import { formatLocalTime } from '../primitives'
 import { StorybookSetup } from './StorybookSetup'
 import { StorybookExportDialog } from './StorybookExportDialog'
@@ -80,10 +81,18 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
   const [trDraft, setTrDraft] = useState<{ pageId: string; title: string; text: string } | null>(null)
   const [pageId, setPageId] = useState(initialPageId)
   const [tab, setTab] = useState<'canvas' | 'pages' | 'settings'>('canvas')
+  const [pastePurpose, setPastePurpose] = useState<'source' | 'reference'>('source')
   const settingsRef = useRef<HTMLElement>(null)
   const autoSaveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const pageDraftRef = useRef<PageDraft | null>(null)
   pageDraftRef.current = pageDraft
+  const pasteHandlerRef = useRef<((event: ClipboardEvent) => void) | null>(null)
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pasteHandlerRef.current?.(event)
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [])
 
   useEffect(() => { if (tab === 'settings') settingsRef.current?.focus({ preventScroll: true }) }, [tab])
   const dirty = Boolean(draft || consentDraft || pageDraft)
@@ -381,6 +390,16 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
       }
       return uploaded
     }, purpose === 'source' ? '照片已净化保存并开启原照角色辅助授权（仅用于生成角色图）。' : '角色图已上传，确认满意后点上方「锁定角色并生成故事」。')
+  }
+
+  const canUploadCharacter = !blocked && !dirty && !hasActive && !character.lockedAt && Boolean(book.consent?.guardian)
+  pasteHandlerRef.current = (event: ClipboardEvent) => {
+    if (showExport || showReader || lightboxState) return
+    const files = extractImageFilesFromClipboard(event.clipboardData)
+    if (!files.length) return
+    if (!canUploadCharacter) return
+    event.preventDefault()
+    upload(files[0], pastePurpose)
   }
 
   const regenerate = () => {
@@ -685,9 +704,51 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
                 <button type="button" className="pa-secondary-button" disabled={blocked || dirty || hasActive} onClick={() => window.confirm('删除本项目原照文件？不会改变已锁定角色图；旧备份及供应商副本不会同步删除。') && void run(() => api.removeStorybookSource(revision), '原照已移除。')}>移除原照</button>
               </details>
             )}
-            <p className="pa-sb-hint">可上传 PNG / JPEG / WebP，最大 10MB、长边 4096px。Host 会校验和净化图片；不接收 SVG 或远程 URL。</p>
-            <label className="pa-sb-upload">上传可选原照<input aria-label="上传可选原照" type="file" accept="image/png,image/jpeg,image/webp" disabled={blocked || dirty || hasActive || Boolean(character.lockedAt) || !book.consent?.guardian} onChange={e => { upload(e.target.files?.[0], 'source'); e.target.value = '' }} /></label>
-            <label className="pa-sb-upload">手动上传角色图<input aria-label="手动上传角色图" type="file" accept="image/png,image/jpeg,image/webp" disabled={blocked || dirty || hasActive || Boolean(character.lockedAt) || !book.consent?.guardian} onChange={e => { upload(e.target.files?.[0], 'reference'); e.target.value = '' }} /></label>
+            <p className="pa-sb-hint">可上传或直接按 <strong>Ctrl+V</strong> 粘贴截图/复制的图片（PNG / JPEG / WebP，最大 10MB、长边 4096px）。Host 会重编码净化去除 EXIF/GPS；不接收 SVG 或远程 URL。</p>
+            <div className="pa-sb-actions" role="group" aria-label="Ctrl+V 粘贴上传目标">
+              <button
+                type="button"
+                className={pastePurpose === 'source' ? 'pa-primary-button' : 'pa-secondary-button'}
+                aria-pressed={pastePurpose === 'source'}
+                disabled={!canUploadCharacter}
+                onClick={() => setPastePurpose('source')}
+              >
+                Ctrl+V 传为原照
+              </button>
+              <button
+                type="button"
+                className={pastePurpose === 'reference' ? 'pa-primary-button' : 'pa-secondary-button'}
+                aria-pressed={pastePurpose === 'reference'}
+                disabled={!canUploadCharacter}
+                onClick={() => setPastePurpose('reference')}
+              >
+                Ctrl+V 传为角色图
+              </button>
+            </div>
+            <label
+              className="pa-sb-upload"
+              onPaste={(e) => {
+                const files = extractImageFilesFromClipboard(e.clipboardData)
+                if (!files.length || !canUploadCharacter) return
+                e.preventDefault(); e.stopPropagation()
+                upload(files[0], 'source')
+              }}
+            >
+              上传可选原照（支持 Ctrl+V）
+              <input aria-label="上传可选原照" type="file" accept="image/png,image/jpeg,image/webp" disabled={!canUploadCharacter} onChange={e => { upload(e.target.files?.[0], 'source'); e.target.value = '' }} />
+            </label>
+            <label
+              className="pa-sb-upload"
+              onPaste={(e) => {
+                const files = extractImageFilesFromClipboard(e.clipboardData)
+                if (!files.length || !canUploadCharacter) return
+                e.preventDefault(); e.stopPropagation()
+                upload(files[0], 'reference')
+              }}
+            >
+              手动上传角色图（支持 Ctrl+V）
+              <input aria-label="手动上传角色图" type="file" accept="image/png,image/jpeg,image/webp" disabled={!canUploadCharacter} onChange={e => { upload(e.target.files?.[0], 'reference'); e.target.value = '' }} />
+            </label>
             {!book.consent?.guardian && <p className="pa-sb-hint">先保存合法授权，才可上传素材。</p>}
             <button type="button" className="pa-primary-button" disabled={Boolean(characterReason)} title={characterReason ?? undefined} onClick={() => void run(() => api.generateStorybookCharacter(request()), '角色任务已提交，可在下方查看真实进度。')}>{character.referenceAssetId ? '重新生成角色图' : '生成角色图'}</button>
             {characterReason && <p className="pa-sb-hint">{characterReason}</p>}

@@ -10,6 +10,7 @@ import { assetUrl, getHomeCarousel, setHomeCarousel, uploadAsset } from './hostC
 import type { AssetRecord, HomeCarouselConfig } from './hostClient'
 import { HERO_BG } from './heroBackground'
 import { DEFAULT_REMOTE_CAROUSEL } from './defaultCarousel'
+import { extractImageFilesFromClipboard } from './pasteImages'
 
 interface ToastFn {
   (message: string, tone?: 'info' | 'success' | 'warning'): void
@@ -53,7 +54,7 @@ export function HomeCarouselSettings({ onToast }: { onToast: ToastFn }) {
     }
   }
 
-  const onPickFiles = async (files: FileList | null) => {
+  const onPickFiles = async (files: FileList | File[] | null) => {
     if (!files || !files.length) return
     const images = Array.from(files).filter((file) => file.type.startsWith('image/'))
     if (!images.length) {
@@ -77,6 +78,21 @@ export function HomeCarouselSettings({ onToast }: { onToast: ToastFn }) {
     }
     if (inputRef.current) inputRef.current.value = ''
   }
+
+  const pasteRef = useRef<((event: ClipboardEvent) => void) | null>(null)
+  pasteRef.current = (event: ClipboardEvent) => {
+    if (!loaded || busy) return
+    const files = extractImageFilesFromClipboard(event.clipboardData)
+    if (!files.length) return
+    event.preventDefault()
+    void onPickFiles(files)
+  }
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pasteRef.current?.(event)
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [])
 
   const move = (index: number, delta: number) => {
     const target = index + delta
@@ -116,7 +132,7 @@ export function HomeCarouselSettings({ onToast }: { onToast: ToastFn }) {
           <div className="pa-carousel-settings__actions">
             <input ref={inputRef} type="file" accept={ACCEPT} multiple hidden onChange={(event) => void onPickFiles(event.target.files)} />
             <button type="button" className="pa-secondary-button" disabled={busy} onClick={() => inputRef.current?.click()}>
-              <UploadSimple aria-hidden="true" size={16} />{busy ? '上传中…' : '上传图片'}
+              <UploadSimple aria-hidden="true" size={16} />{busy ? '上传中…' : '上传图片（支持 Ctrl+V）'}
             </button>
             {(assetIds.length > 0 || !includeDefault) && (
               <button type="button" className="pa-link-button pa-danger-link" onClick={reset}><Trash aria-hidden="true" size={14} />恢复默认</button>
