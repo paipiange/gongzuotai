@@ -72,8 +72,8 @@
 .pa-root .pa-sb-canvas-head h2 { margin: 0; }
 .pa-root .pa-sb-canvas-head span { font-size: 12px; color: var(--pa-muted); }
 .pa-root .pa-sb-paper { width: 100%; max-width: 380px; margin: 0 auto; min-height: 420px; aspect-ratio: 4 / 5; background: var(--pa-panel-raised); border: 1px solid var(--pa-border); box-shadow: var(--pa-shadow); display: flex; flex-direction: column; }
-.pa-root .pa-sb-illustration { aspect-ratio: 4 / 3.3; width: 100%; display: grid; place-items: center; background: var(--pa-bg-soft); }
-.pa-root .pa-sb-illustration > img { width: 100%; height: 100%; max-height: 340px; object-fit: contain; display: block; }
+.pa-root .pa-sb-illustration { aspect-ratio: 4 / 3.3; width: 100%; display: grid; place-items: center; background: var(--pa-bg-soft); overflow: hidden; }
+.pa-root .pa-sb-illustration img { width: 100%; height: 100%; max-height: 340px; object-fit: contain; display: block; }
 .pa-root .pa-sb-placeholder { display: grid; place-items: center; gap: 12px; color: var(--pa-muted); padding: 24px; text-align: center; }
 .pa-root .pa-sb-placeholder small { font-size: 11px; }
 .pa-root .pa-sb-paper-text { padding: 20px 24px 14px; text-align: center; flex: 1; }
@@ -141,7 +141,7 @@
 .pa-root .pa-sb-reader-en h4 { margin: 0 0 4px; font-size: 15px; color: var(--pa-text); text-align: center; }
 .pa-root .pa-sb-reader-audio { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pa-root .pa-sb-reader-audio audio { max-width: 240px; height: 36px; }
-.pa-root .pa-sb-zoom-wrap { position: relative; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; display: grid; place-items: center; }
+.pa-root .pa-sb-zoom-wrap { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; cursor: zoom-in; display: grid; place-items: center; overflow: hidden; }
 .pa-root .pa-sb-zoom-wrap:hover .pa-sb-zoom-badge, .pa-root .pa-sb-zoom-wrap:focus-visible .pa-sb-zoom-badge { opacity: 1; }
 .pa-root .pa-sb-zoom-badge { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 999px; font-size: 12px; color: var(--pa-text); background: color-mix(in srgb, var(--pa-bg) 86%, transparent); border: 1px solid var(--pa-border); opacity: .88; pointer-events: none; }
 .pa-root .pa-sb-export-gallery { display: grid; gap: 8px; }
