@@ -2,6 +2,7 @@ import type { StorybookSettings } from '../../../shared/storybook/types'
 import { storybookAgeBands, storybookPageCounts, storybookStyles, storybookThemes } from '../../../shared/storybook/presets'
 import { GroupedModelPicker, backendToGroup, decodePick, encodePick } from '../GroupedModelPicker'
 import type { Backend } from '../hostClient'
+import { StorybookThemeArt } from './StorybookThemeArt'
 
 export function StorybookSetup({ settings, onChange, backends, disabled, onOpenSettings }: {
   settings: StorybookSettings; onChange: (settings: StorybookSettings) => void
@@ -19,8 +20,32 @@ export function StorybookSetup({ settings, onChange, backends, disabled, onOpenS
       <label>读者年龄<select value={settings.ageBand} onChange={e => change('ageBand', e.target.value)}>{storybookAgeBands.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
       <label>正文页数<select value={settings.requestedPages} onChange={e => change('requestedPages', Number(e.target.value))}>{storybookPageCounts.map(n => <option key={n} value={n}>{n} 页 + 封面</option>)}</select></label>
     </div>
-    <label>故事主题<select value={settings.theme} onChange={e => change('theme', e.target.value)}>{storybookThemes.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
-    <p className="pa-sb-hint">{storybookThemes.find(x => x.id === settings.theme)?.description}</p>
+    <div role="group" aria-label="故事主题" className="pa-sb-theme-group">
+      <span className="pa-sb-field-label">故事主题</span>
+      <div className="pa-sb-theme-grid">
+        {storybookThemes.map(x => {
+          const active = settings.theme === x.id
+          return (
+            <button
+              type="button"
+              key={x.id}
+              className="pa-sb-theme-card"
+              aria-pressed={active}
+              disabled={disabled}
+              onClick={() => change('theme', x.id)}
+            >
+              <span className="pa-sb-theme-thumb">
+                <StorybookThemeArt themeId={x.id} />
+              </span>
+              <span className="pa-sb-theme-meta">
+                <strong>{x.label}</strong>
+                <small>{x.description}</small>
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
     {settings.theme === 'custom' && <label>自定义主题<textarea rows={3} value={settings.customTheme} maxLength={1000} onChange={e => change('customTheme', e.target.value)} /></label>}
     <label>插画画风<select value={settings.style} onChange={e => change('style', e.target.value)}>{storybookStyles.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
     <div role="group" aria-label="文字模型"><span>文字模型</span><GroupedModelPicker groups={textGroups} value={settings.textBackendId ? encodePick(settings.textBackendId, settings.textModel) : ''} disabled={disabled} placeholder="选择文字模型" emptyHint="尚未配置文字模型" onAdd={onOpenSettings} onChange={value => { const pick = decodePick(value); if (pick) onChange({ ...settings, textBackendId: pick.groupId, textModel: pick.model }) }} /></div>
