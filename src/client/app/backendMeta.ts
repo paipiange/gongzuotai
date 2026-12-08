@@ -1,5 +1,5 @@
-import { ChatText, Cpu, ImageSquare } from '@phosphor-icons/react'
-import type { Backend, BackendKind } from './hostClient'
+import { ChatText, Cpu, ImageSquare, SpeakerHigh } from '@phosphor-icons/react'
+import type { Backend, BackendKind, TtsLanguageScope, TtsProtocol } from './hostClient'
 
 export type Toast = (message: string, tone?: 'info' | 'success' | 'warning') => void
 
@@ -7,6 +7,7 @@ export const KIND_META: Record<BackendKind, { label: string; icon: typeof ChatTe
   'llm-text': { label: '文字 API', icon: ChatText },
   'llm-image': { label: '图片 API', icon: ImageSquare },
   comfyui: { label: '本机 ComfyUI', icon: Cpu },
+  tts: { label: '语音 TTS', icon: SpeakerHigh },
 }
 
 /** ChatGPT2API 号池插件（chatgpt2api-dsh）托管的本地 OpenAI 兼容服务地址。 */
@@ -38,6 +39,39 @@ export const CLOUD_PRESETS: Array<{ name: string; kind: BackendKind; baseUrl: st
   { name: '即梦/豆包（火山方舟）', kind: 'llm-image', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', modelHint: 'doubao-seedream-3-0-t2i' },
 ]
 
+/** 快捷 TTS 语音引擎预设（本机自定义 HTTP 与 OpenAI 兼容）。 */
+export const TTS_PRESETS: Array<{
+  name: string
+  protocol: TtsProtocol
+  baseUrl: string
+  model: string
+  voices: string
+  voicesUrl: string
+  bodyTemplate: string
+  language: TtsLanguageScope
+}> = [
+  {
+    name: '本机自定义配音服务 (HTTP JSON)',
+    protocol: 'custom-http',
+    baseUrl: 'http://127.0.0.1:8000/api/generate',
+    model: '',
+    voices: '',
+    voicesUrl: 'http://127.0.0.1:8000/api/voices',
+    bodyTemplate: '{"text":"{{text}}","voice_id":"{{voice}}","cfg_value":2.0,"inference_timesteps":10}',
+    language: 'zh-CN',
+  },
+  {
+    name: 'OpenAI 兼容语音 API',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'tts-1',
+    voices: 'alloy, nova, shimmer',
+    voicesUrl: '',
+    bodyTemplate: '',
+    language: 'both',
+  },
+]
+
 /** Form state for a single backend being created or edited. */
 export interface BackendForm {
   name: string
@@ -57,6 +91,15 @@ export interface BackendForm {
   clip: string
   vae: string
   checkpoint: string
+  // tts
+  ttsProtocol: TtsProtocol
+  ttsBaseUrl: string
+  ttsApiKey: string
+  ttsModel: string
+  ttsVoices: string
+  ttsVoicesUrl: string
+  ttsBodyTemplate: string
+  ttsLanguage: TtsLanguageScope
   // extra models stored under this backend (a "group" of models)
   llmModels: string[]
   textModels: string[]
@@ -77,23 +120,42 @@ export const EMPTY_FORM: BackendForm = {
   clip: '',
   vae: '',
   checkpoint: '',
+  ttsProtocol: 'openai',
+  ttsBaseUrl: '',
+  ttsApiKey: '',
+  ttsModel: 'tts-1',
+  ttsVoices: 'alloy, nova',
+  ttsVoicesUrl: '',
+  ttsBodyTemplate: '{"text":"{{text}}","voice_id":"{{voice}}","cfg_value":2.0,"inference_timesteps":10}',
+  ttsLanguage: 'zh-CN',
   llmModels: [],
   textModels: [],
 }
 
 /** Build a connection-test input from the current (possibly unsaved) form state. */
-export function buildTestInput(editing: BackendForm): { kind: 'comfyui' | 'llm-image' | 'llm-text'; llm?: { baseUrl: string; apiKey: string; model: string }; comfyui?: { server: string }; text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string } } | null {
+export function buildTestInput(
+  editing: BackendForm,
+  backendId?: string | null,
+): {
+  kind: BackendKind
+  backendId?: string
+  llm?: { baseUrl: string; apiKey: string; model: string }
+  comfyui?: { server: string }
+  text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string }
+  tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
+} | null {
+  const idPart = backendId ? { backendId } : {}
   if (editing.kind === 'comfyui') {
     const server = editing.server.trim().replace(/\/+$/, '')
     if (!server) return null
-    return { kind: 'comfyui', comfyui: { server } }
+    return { kind: 'comfyui', ...idPart, comfyui: { server } }
   }
   if (editing.kind === 'llm-image') {
     const baseUrl = editing.baseUrl.trim().replace(/\/+$/, '')
     const apiKey = editing.apiKey.trim()
     const model = editing.model.trim()
     if (!baseUrl) return null
-    return { kind: 'llm-image', llm: { baseUrl, apiKey, model } }
+    return { kind: 'llm-image', ...idPart, llm: { baseUrl, apiKey, model } }
   }
   if (editing.kind === 'llm-text') {
     const provider = editing.provider.trim()
@@ -102,10 +164,25 @@ export function buildTestInput(editing: BackendForm): { kind: 'comfyui' | 'llm-i
     const apiKey = editing.textApiKey.trim()
     if (baseUrl) {
       if (!model) return null
-      return { kind: 'llm-text', text: { baseUrl, apiKey, model } }
+      return { kind: 'llm-text', ...idPart, text: { baseUrl, apiKey, model } }
     }
     if (!provider || !model) return null
-    return { kind: 'llm-text', text: { provider, model } }
+    return { kind: 'llm-text', ...idPart, text: { provider, model } }
+  }
+  if (editing.kind === 'tts') {
+    const baseUrl = editing.ttsBaseUrl.trim().replace(/\/+$/, '')
+    if (!baseUrl) return null
+    return {
+      kind: 'tts',
+      ...idPart,
+      tts: {
+        protocol: editing.ttsProtocol,
+        baseUrl,
+        apiKey: editing.ttsApiKey.trim() || undefined,
+        model: editing.ttsModel.trim() || undefined,
+        voicesUrl: editing.ttsVoicesUrl.trim() || undefined,
+      },
+    }
   }
   return null
 }
@@ -122,12 +199,21 @@ export function summaryOf(backend: Backend): string {
     else if (backend.comfyui.checkpoint) parts.push(backend.comfyui.checkpoint)
     return parts.join(' · ')
   }
+  if (backend.kind === 'tts' && backend.tts) {
+    const mode = backend.tts.protocol === 'openai' ? (backend.tts.model || 'OpenAI TTS') : '自定义 HTTP'
+    return `${mode} · ${backend.tts.baseUrl}`
+  }
   return ''
+}
+
+function parseVoicesCsv(raw: string): string[] {
+  return Array.from(new Set(raw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean)))
 }
 
 /** Build the create/update payload from the form state. */
 export function buildBackendPayload(editing: BackendForm) {
   const kind = editing.kind
+  const parsedVoices = parseVoicesCsv(editing.ttsVoices)
   return {
     name: editing.name.trim(),
     kind,
@@ -156,6 +242,20 @@ export function buildBackendPayload(editing: BackendForm) {
           },
         }
       : {}),
+    ...(kind === 'tts'
+      ? {
+          tts: {
+            protocol: editing.ttsProtocol,
+            baseUrl: editing.ttsBaseUrl.trim().replace(/\/+$/, ''),
+            apiKey: editing.ttsApiKey.trim() || undefined,
+            model: editing.ttsModel.trim() || undefined,
+            voices: parsedVoices.length ? parsedVoices : undefined,
+            voicesUrl: editing.ttsProtocol === 'custom-http' ? (editing.ttsVoicesUrl.trim() || undefined) : undefined,
+            bodyTemplate: editing.ttsProtocol === 'custom-http' ? (editing.ttsBodyTemplate.trim() || undefined) : undefined,
+            language: editing.ttsLanguage,
+          },
+        }
+      : {}),
   }
 }
 
@@ -176,6 +276,14 @@ export function toForm(backend: Backend): BackendForm {
     clip: backend.comfyui?.clip ?? '',
     vae: backend.comfyui?.vae ?? '',
     checkpoint: backend.comfyui?.checkpoint ?? '',
+    ttsProtocol: backend.tts?.protocol ?? 'openai',
+    ttsBaseUrl: backend.tts?.baseUrl ?? '',
+    ttsApiKey: backend.tts?.apiKey ?? '',
+    ttsModel: backend.tts?.model ?? '',
+    ttsVoices: (backend.tts?.voices ?? []).join(', '),
+    ttsVoicesUrl: backend.tts?.voicesUrl ?? '',
+    ttsBodyTemplate: backend.tts?.bodyTemplate ?? '{"text":"{{text}}","voice_id":"{{voice}}","cfg_value":2.0,"inference_timesteps":10}',
+    ttsLanguage: backend.tts?.language ?? 'zh-CN',
     llmModels: backend.llm?.models ?? [],
     textModels: backend.text?.models ?? [],
   }

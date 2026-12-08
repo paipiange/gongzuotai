@@ -53,7 +53,7 @@ function isUsableImageBackend(b: Backend): boolean {
 export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPicks {
   const saved = loadLastModelPicks()
   const textBackends = backends.filter((b) => b.kind === 'llm-text')
-  const imageBackends = backends.filter((b) => b.kind !== 'llm-text')
+  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
 
   const savedText = textBackends.find((b) => b.id === saved.textBackendId && isUsableTextBackend(b))
   const pickTextBackend = savedText ?? textBackends.find(isUsableTextBackend) ?? textBackends[0]

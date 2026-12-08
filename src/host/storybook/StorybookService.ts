@@ -23,7 +23,7 @@ import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen
 import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
 import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
 import { StorybookExportService, type StorybookExportOptions, type StorybookPdfEngine } from './StorybookExportService'
-import { parseVoiceKey, StorybookNarrationEngine } from './StorybookNarrationService'
+import { CustomHttpTtsProvider, parseVoiceKey, StorybookNarrationEngine } from './StorybookNarrationService'
 import { buildTranslationPrompt, parseTranslationResult } from './StorybookTranslationService'
 
 export interface StorybookPlanPayload {
@@ -83,7 +83,11 @@ export class StorybookService {
     this.exportService = deps.exports && deps.paths
       ? new StorybookExportService(deps.books, deps.assets, deps.exports, deps.paths, deps.pdfEngine)
       : null
-    this.narrationEngine = deps.narration ?? new StorybookNarrationEngine()
+    this.narrationEngine = deps.narration ?? new StorybookNarrationEngine(undefined, () =>
+      deps.settings.listBackendsWithSecrets()
+        .filter((b) => b.kind === 'tts' && Boolean(b.tts?.baseUrl?.trim()))
+        .map((b) => new CustomHttpTtsProvider(b)),
+    )
   }
 
   list(limit: number, offset: number, query: string, sort: StorybookSort = 'updated_desc', includeDeleted = false) {

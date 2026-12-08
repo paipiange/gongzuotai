@@ -102,6 +102,12 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
     }
   }, [bookId])
 
+  const reloadTtsEngines = useCallback(() => {
+    api.listStorybookTtsEngines().then((res) => {
+      setTtsEngines(res.engines)
+    }).catch(() => { /* optional until TTS panel used */ })
+  }, [])
+
   useEffect(() => {
     let disposed = false
     api.listStorybookTtsEngines().then((res) => {
@@ -109,7 +115,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
       setTtsEngines(res.engines)
     }).catch(() => { /* optional until TTS panel used */ })
     return () => { disposed = true }
-  }, [])
+  }, [backends])
 
   const availableVoicesForLang = ttsEngines.flatMap((eng) => eng.voices.filter((v) => v.language === ttsLang))
   const selectedVoiceObj = availableVoicesForLang.find((v) => `${v.providerId}:${v.id}` === ttsVoiceKey) ?? availableVoicesForLang.find((v) => v.available) ?? availableVoicesForLang[0] ?? null
@@ -971,6 +977,10 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
                       <details className="pa-sb-subdetails">
                         <summary><SpeakerHigh size={15} aria-hidden="true" />有声绘本配音（TTS 逐页合成与缓存）</summary>
                         <div className="pa-sb-fields">
+                          <div className="pa-sb-actions">
+                            <button type="button" className="pa-secondary-button" onClick={onOpenSettings}>配置自定义 TTS（含本机 AI 配音）</button>
+                            <button type="button" className="pa-secondary-button" onClick={reloadTtsEngines}>刷新语音引擎</button>
+                          </div>
                           {ttsEngines.map((eng) => (
                             <p key={eng.id} className={eng.available ? 'pa-sb-hint' : 'pa-sb-warning'}>
                               <strong>{eng.label}</strong>：{eng.available ? '可用' : '不可用'} — {eng.hint}

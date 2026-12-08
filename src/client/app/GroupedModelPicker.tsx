@@ -60,10 +60,11 @@ export function decodePick(value: string): { groupId: string; model: string } | 
 export function backendToGroup(b: {
   id: string
   name: string
-  kind: 'llm-text' | 'llm-image' | 'comfyui'
+  kind: 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
   llm?: { model: string; models?: string[] }
   text?: { model: string; models?: string[] }
   comfyui?: { server?: string; checkpoint?: string }
+  tts?: { model?: string; voices?: string[]; baseUrl?: string }
 }): ModelGroup {
   const models: string[] = []
   let hint: string | undefined
@@ -75,6 +76,11 @@ export function backendToGroup(b: {
     if (b.text?.model) models.push(b.text.model)
     for (const m of b.text?.models ?? []) models.push(m)
     hint = '文字 API'
+  } else if (b.kind === 'tts') {
+    if (b.tts?.model) models.push(b.tts.model)
+    for (const v of b.tts?.voices ?? []) models.push(v)
+    if (!models.length) models.push(b.tts?.baseUrl || '默认语音')
+    hint = '语音 TTS'
   } else {
     // ComfyUI：用 checkpoint 作主模型标识，缺省回退 server 或「默认工作流」。
     models.push(b.comfyui?.checkpoint || b.comfyui?.server || '默认工作流')

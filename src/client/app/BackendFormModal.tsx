@@ -1,6 +1,6 @@
 import { Eye, EyeSlash, FloppyDisk, Lightning, ListMagnifyingGlass, X } from '@phosphor-icons/react'
 import { FormEvent, useState } from 'react'
-import { createBackend, fetchBackendModels, testBackend, updateBackend, type BackendKind } from './hostClient'
+import { createBackend, fetchBackendModels, testBackend, updateBackend, type BackendKind, type TtsLanguageScope, type TtsProtocol } from './hostClient'
 import { buildBackendPayload, buildTestInput, isPoolBaseUrl, type BackendForm, type Toast } from './backendMeta'
 import { ModelSuggestions } from './ModelSuggestions'
 
@@ -25,12 +25,12 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
   const [modelFilter, setModelFilter] = useState('')
 
   const handleFormTest = async () => {
-    const input = buildTestInput(editing)
+    const input = buildTestInput(editing, editingId)
     if (!input) {
-      setFormTestResult({ ok: false, message: '请先填写完整后再测试：图片 API 需要 Base URL；文字 API 需要 Provider/模型名 或 第三方 Base URL；ComfyUI 需要服务地址。' })
+      setFormTestResult({ ok: false, message: '请先填写完整后再测试：图片 API 需要 Base URL；文字 API 需要 Provider/模型名 或 第三方 Base URL；ComfyUI 需要服务地址；语音 TTS 需要请求地址。' })
       return
     }
-    if (editing.kind === 'llm-image' && !editing.apiKey.trim()) {
+    if (editing.kind === 'llm-image' && !editingId && !editing.apiKey.trim()) {
       setFormTestResult({ ok: false, message: '请先填写 API Key（部分网关无 Key 会直接拒绝访问）。' })
       return
     }
@@ -145,6 +145,23 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
         onToast('请填写文字 API 的 Provider 与模型名（或改用第三方 Base URL）', 'warning')
         return
       }
+    } else if (kind === 'tts') {
+      if (!editing.ttsBaseUrl.trim()) {
+        onToast('请填写语音 TTS 的请求地址（Base URL）', 'warning')
+        return
+      }
+      if (editing.ttsProtocol === 'openai' && !editing.ttsModel.trim()) {
+        onToast('OpenAI 兼容语音请填写模型名（如 tts-1）', 'warning')
+        return
+      }
+      if (editing.ttsProtocol === 'custom-http' && editing.ttsBodyTemplate.trim()) {
+        try {
+          JSON.parse(editing.ttsBodyTemplate.trim())
+        } catch {
+          onToast('自定义 TTS 请求体模板不是合法 JSON，请检查括号与引号', 'warning')
+          return
+        }
+      }
     } else {
       if (!editing.server.trim()) {
         onToast('请填写 ComfyUI 服务地址', 'warning')
@@ -193,6 +210,7 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
               <option value="llm-text">文字 API（复用 Harness 模型服务）</option>
               <option value="llm-image">图片 API（OpenAI 兼容）</option>
               <option value="comfyui">本机 ComfyUI</option>
+              <option value="tts">语音 TTS（OpenAI 兼容 / 自定义 HTTP）</option>
             </select>
           </label>
 
@@ -305,6 +323,87 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
                 <span>Checkpoint（单文件，可选）</span>
                 <input type="text" placeholder="sd.safetensors" value={editing.checkpoint} onChange={(e) => setEditing({ ...editing, checkpoint: e.target.value })} />
               </label>
+            </>
+          )}
+
+          {editing.kind === 'tts' && (
+            <>
+              <label className="pa-field pa-field--full">
+                <span>接口模式</span>
+                <select value={editing.ttsProtocol} onChange={(e) => setEditing({ ...editing, ttsProtocol: e.target.value as TtsProtocol })}>
+                  <option value="openai">OpenAI 兼容（POST {`{Base URL}`}/audio/speech）</option>
+                  <option value="custom-http">自定义 HTTP JSON（如本机 AI 智能配音 / VoxCPM2 / 自建服务）</option>
+                </select>
+              </label>
+              <label className="pa-field pa-field--full">
+                <span>{editing.ttsProtocol === 'openai' ? 'Base URL' : '合成接口地址（POST）'} <b aria-hidden="true">*</b></span>
+                <input
+                  type="url"
+                  placeholder={editing.ttsProtocol === 'openai' ? 'https://api.openai.com/v1' : 'http://127.0.0.1:8000/api/generate'}
+                  value={editing.ttsBaseUrl}
+                  onChange={(e) => setEditing({ ...editing, ttsBaseUrl: e.target.value })}
+                />
+              </label>
+              <label className="pa-field pa-field--full">
+                <span>API Key（本机免鉴权可留空；编辑时留空保留原密钥）</span>
+                <span className="pa-input-with-toggle">
+                  <input type={showApiKey ? 'text' : 'password'} autoComplete="off" placeholder="可选，如 sk-..." value={editing.ttsApiKey} onChange={(e) => setEditing({ ...editing, ttsApiKey: e.target.value })} />
+                  <button type="button" className="pa-icon-button" title={showApiKey ? '隐藏' : '显示'} onClick={() => setShowApiKey((v) => !v)}>
+                    {showApiKey ? <EyeSlash aria-hidden="true" size={17} /> : <Eye aria-hidden="true" size={17} />}
+                  </button>
+                </span>
+              </label>
+              <label className="pa-field pa-field--full">
+                <span>模型名{editing.ttsProtocol === 'openai' ? <b aria-hidden="true"> *</b> : '（可选）'}</span>
+                <input
+                  type="text"
+                  placeholder={editing.ttsProtocol === 'openai' ? '例如 tts-1 / gpt-4o-mini-tts / grok-tts' : '服务端固定加载时留空即可'}
+                  value={editing.ttsModel}
+                  onChange={(e) => setEditing({ ...editing, ttsModel: e.target.value })}
+                />
+              </label>
+              <label className="pa-field pa-field--full">
+                <span>适用语言</span>
+                <select value={editing.ttsLanguage} onChange={(e) => setEditing({ ...editing, ttsLanguage: e.target.value as TtsLanguageScope })}>
+                  <option value="zh-CN">简体中文（zh-CN）</option>
+                  <option value="en-US">英文（en-US）</option>
+                  <option value="both">中英双语通用（zh-CN + en-US）</option>
+                </select>
+              </label>
+              <label className="pa-field pa-field--full">
+                <span>音色 ID 列表（逗号分隔{editing.ttsProtocol === 'custom-http' ? '；填了音色接口可留空' : ''}）</span>
+                <input
+                  type="text"
+                  placeholder={editing.ttsProtocol === 'openai' ? 'alloy, nova, shimmer' : '例如 voice-1, voice-2'}
+                  value={editing.ttsVoices}
+                  onChange={(e) => setEditing({ ...editing, ttsVoices: e.target.value })}
+                />
+              </label>
+              {editing.ttsProtocol === 'custom-http' && (
+                <>
+                  <label className="pa-field pa-field--full">
+                    <span>音色列表接口 URL（可选，GET 返回 JSON 数组）</span>
+                    <input
+                      type="url"
+                      placeholder="http://127.0.0.1:8000/api/voices"
+                      value={editing.ttsVoicesUrl}
+                      onChange={(e) => setEditing({ ...editing, ttsVoicesUrl: e.target.value })}
+                    />
+                  </label>
+                  <label className="pa-field pa-field--full">
+                    <span>请求体 JSON 模板（支持 {`{{text}} {{voice}} {{model}} {{rate}} {{language}}`}）</span>
+                    <textarea
+                      rows={3}
+                      placeholder='{"text":"{{text}}","voice_id":"{{voice}}","cfg_value":2.0,"inference_timesteps":10}'
+                      value={editing.ttsBodyTemplate}
+                      onChange={(e) => setEditing({ ...editing, ttsBodyTemplate: e.target.value })}
+                    />
+                  </label>
+                </>
+              )}
+              <div className="pa-backend-form__pool-hint">
+                127.0.0.1 / localhost 自动识别为本机离线语音；公网地址在童话书朗读时仍会要求确认远程授权。
+              </div>
             </>
           )}
 

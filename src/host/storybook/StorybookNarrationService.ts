@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -8,7 +8,8 @@ import {
   type StorybookTtsEngineStatus,
   type StorybookTtsVoice,
 } from '../../shared/storybook/types'
-import { EN_VOICES, hasEdgeTtsExecutable, synthesizeEdgeTtsBuffer, ZH_VOICES } from '../videogen/ttsService'
+import type { Backend, TtsBackendConfig } from '../imagegen/types'
+import { EN_VOICES, hasEdgeTtsExecutable, probeDurationSec, synthesizeEdgeTtsBuffer, ZH_VOICES } from '../videogen/ttsService'
 
 export interface StorybookTtsProvider {
   readonly id: string
@@ -302,24 +303,305 @@ export class EdgeOnlineTtsProvider implements StorybookTtsProvider {
   }
 }
 
-export class StorybookNarrationEngine {
-  private readonly providers: Map<string, StorybookTtsProvider>
+/** Only loopback addresses are treated as local offline TTS; all other hosts require remote consent. */
+export function isLocalHttpUrl(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+  } catch {
+    return false
+  }
+}
 
-  constructor(providers?: StorybookTtsProvider[]) {
-    const list = providers ?? [new WindowsSapiTtsProvider(), new EdgeOnlineTtsProvider()]
-    this.providers = new Map(list.map((p) => [p.id, p]))
+/**
+ * Safely render a user-configured JSON template for custom HTTP TTS backends.
+ * Parses the template as JSON first and substitutes placeholders inside string
+ * leaves so story text with quotes/newlines can never break JSON syntax.
+ */
+export function renderCustomTtsBody(
+  template: string,
+  vars: { text: string; voice: string; model: string; rate: number; language: string },
+): string {
+  const raw = template.trim() || '{"text":"{{text}}","voice_id":"{{voice}}"}'
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new StorybookError('自定义 TTS 请求体模板不是合法 JSON，请检查括号与引号', 422)
+  }
+  const replace = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      if (node === '{{rate}}') return vars.rate
+      return node
+        .replaceAll('{{text}}', vars.text)
+        .replaceAll('{{voice}}', vars.voice)
+        .replaceAll('{{model}}', vars.model)
+        .replaceAll('{{rate}}', String(vars.rate))
+        .replaceAll('{{language}}', vars.language)
+    }
+    if (Array.isArray(node)) return node.map(replace)
+    if (node && typeof node === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        out[k] = replace(v)
+      }
+      return out
+    }
+    return node
+  }
+  return JSON.stringify(replace(parsed))
+}
+
+function parseRemoteVoiceList(payload: unknown): Array<{ id: string; label?: string }> {
+  const arr = Array.isArray(payload)
+    ? payload
+    : (payload && typeof payload === 'object' && Array.isArray((payload as { voices?: unknown }).voices)
+      ? (payload as { voices: unknown[] }).voices
+      : (payload && typeof payload === 'object' && Array.isArray((payload as { data?: unknown }).data)
+        ? (payload as { data: unknown[] }).data
+        : []))
+  const out: Array<{ id: string; label?: string }> = []
+  for (const item of arr) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ id: item.trim() })
+    } else if (item && typeof item === 'object') {
+      const rec = item as { id?: unknown; voice_id?: unknown; name?: unknown; label?: unknown }
+      const id = String(rec.id ?? rec.voice_id ?? '').trim()
+      const label = String(rec.name ?? rec.label ?? '').trim()
+      if (id) out.push({ id, ...(label ? { label } : {}) })
+    }
+  }
+  return out
+}
+
+function targetLanguagesForScope(scope: TtsBackendConfig['language']): StorybookLanguage[] {
+  if (scope === 'en-US') return ['en-US']
+  if (scope === 'both') return ['zh-CN', 'en-US']
+  return ['zh-CN']
+}
+
+async function detectAudioDurationMs(data: Buffer, mimeType: string): Promise<number> {
+  if (mimeType.includes('wav')) {
+    const wavMs = parseWavDurationMs(data)
+    if (wavMs > 0) return wavMs
+  }
+  const workDir = mkdtempSync(join(tmpdir(), 'paipiange-tts-probe-'))
+  const ext = mimeType.includes('wav') ? '.wav' : mimeType.includes('ogg') ? '.ogg' : '.mp3'
+  const filePath = join(workDir, `clip${ext}`)
+  try {
+    writeFileSync(filePath, data)
+    const sec = await probeDurationSec(filePath)
+    if (sec > 0) return Math.max(1, Math.round(sec * 1000))
+  } catch { /* fallback below */ } finally {
+    try { rmSync(workDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+  // Safe non-zero fallback when ffprobe cannot inspect an exotic audio container.
+  return Math.max(500, Math.round((data.byteLength / 16000) * 1000))
+}
+
+/**
+ * User-configured HTTP TTS provider supporting both OpenAI-compatible
+ * `/audio/speech` APIs and custom JSON HTTP services (e.g. local VoxCPM2).
+ */
+export class CustomHttpTtsProvider implements StorybookTtsProvider {
+  readonly id: string
+  readonly label: string
+  readonly isLocal: boolean
+  private readonly config: TtsBackendConfig
+  private readonly backendName: string
+
+  constructor(backend: Backend) {
+    if (backend.kind !== 'tts' || !backend.tts?.baseUrl) {
+      throw new StorybookError('无效的自定义 TTS 后端配置', 422)
+    }
+    this.id = `tts-${backend.id.replace(/[^a-zA-Z0-9_-]/g, '')}`
+    this.backendName = backend.name
+    this.config = backend.tts
+    this.isLocal = isLocalHttpUrl(backend.tts.baseUrl)
+    this.label = `${backend.name}（${this.isLocal ? '本机自定义语音' : '远程自定义语音'}）`
+  }
+
+  private async fetchVoicesWithReachability(): Promise<{ entries: Array<{ id: string; label?: string }>; reachable: boolean; probeError?: string }> {
+    const voicesUrl = this.config.voicesUrl?.trim()
+    const staticVoices = (this.config.voices ?? []).map((v) => v.trim()).filter(Boolean)
+    if (voicesUrl) {
+      try {
+        const headers: Record<string, string> = {}
+        if (this.config.apiKey?.trim()) headers.authorization = `Bearer ${this.config.apiKey.trim()}`
+        const res = await fetch(voicesUrl, { headers, signal: AbortSignal.timeout(3500) })
+        if (!res.ok) {
+          return {
+            entries: staticVoices.map((id) => ({ id })),
+            reachable: false,
+            probeError: `音色列表接口返回 HTTP ${res.status}`,
+          }
+        }
+        const json = await res.json().catch(() => null)
+        const remote = parseRemoteVoiceList(json)
+        if (remote.length > 0) return { entries: remote, reachable: true }
+        if (staticVoices.length > 0) return { entries: staticVoices.map((id) => ({ id })), reachable: true }
+      } catch (cause) {
+        return {
+          entries: staticVoices.map((id) => ({ id })),
+          reachable: false,
+          probeError: cause instanceof Error && cause.name === 'TimeoutError' ? '连接超时' : '无法连接到语音服务',
+        }
+      }
+    }
+    const fallback = staticVoices.length
+      ? staticVoices
+      : (this.config.protocol === 'openai' ? ['alloy'] : ['default'])
+    return { entries: fallback.map((id) => ({ id })), reachable: true }
+  }
+
+  private mapVoices(entries: Array<{ id: string; label?: string }>, reachable: boolean): StorybookTtsVoice[] {
+    const langs = targetLanguagesForScope(this.config.language)
+    const out: StorybookTtsVoice[] = []
+    for (const entry of entries) {
+      const safeId = entry.id.replace(/:/g, '').trim()
+      if (!safeId) continue
+      for (const lang of langs) {
+        const displayName = entry.label && entry.label !== safeId ? `${entry.label} (${safeId})` : safeId
+        out.push({
+          id: safeId,
+          providerId: this.id,
+          language: lang,
+          label: `${this.backendName} · ${displayName}${this.isLocal ? '（本机）' : '（远程）'}`,
+          isLocal: this.isLocal,
+          available: reachable,
+        })
+      }
+    }
+    return out
+  }
+
+  async listVoices(): Promise<StorybookTtsVoice[]> {
+    const { entries, reachable } = await this.fetchVoicesWithReachability()
+    return this.mapVoices(entries, reachable)
+  }
+
+  async getStatus(): Promise<StorybookTtsEngineStatus> {
+    const { entries, reachable, probeError } = await this.fetchVoicesWithReachability()
+    const voices = this.mapVoices(entries, reachable)
+    const modeLabel = this.config.protocol === 'openai'
+      ? `OpenAI 兼容 · ${this.config.model || '未填模型'}`
+      : '自定义 HTTP JSON'
+    return {
+      id: this.id,
+      label: this.label,
+      isLocal: this.isLocal,
+      available: reachable && voices.length > 0,
+      hint: reachable
+        ? `${modeLabel}（${entries.length} 个音色）· ${this.isLocal ? '本机服务，故事文本不离开本机。' : '远程服务，合成前需确认外传授权。'}`
+        : `${probeError || '服务未启动'}（${this.config.voicesUrl || this.config.baseUrl}），请先启动该语音服务后点击刷新。`,
+      voices,
+    }
+  }
+
+  async synthesize(input: {
+    text: string
+    language: StorybookLanguage
+    voiceId: string
+    rate: number
+    signal?: AbortSignal
+  }): Promise<{ data: Buffer; mimeType: string; durationMs: number }> {
+    const trimmed = input.text.trim()
+    if (!trimmed) throw new StorybookError('朗读文本不能为空')
+    const allowedLangs = targetLanguagesForScope(this.config.language)
+    if (!allowedLangs.includes(input.language)) {
+      throw new StorybookError(`该 TTS 后端配置为 ${allowedLangs.join('/')}，不支持 ${input.language}`, 422)
+    }
+
+    const base = this.config.baseUrl.trim()
+    const url = this.config.protocol === 'openai'
+      ? (/\/audio\/speech\/?$/i.test(base) ? base.replace(/\/+$/, '') : `${base.replace(/\/+$/, '')}/audio/speech`)
+      : base
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (this.config.apiKey?.trim()) headers.authorization = `Bearer ${this.config.apiKey.trim()}`
+
+    const rate = clampTtsRate(input.rate)
+    const body = this.config.protocol === 'openai'
+      ? JSON.stringify({
+        model: this.config.model?.trim() || 'tts-1',
+        input: trimmed,
+        voice: input.voiceId,
+        speed: rate,
+        response_format: 'mp3',
+      })
+      : renderCustomTtsBody(
+        this.config.bodyTemplate || '{"text":"{{text}}","voice_id":"{{voice}}"}',
+        { text: trimmed, voice: input.voiceId, model: this.config.model?.trim() || '', rate, language: input.language },
+      )
+
+    const signal = input.signal
+      ? AbortSignal.any([input.signal, AbortSignal.timeout(120_000)])
+      : AbortSignal.timeout(120_000)
+
+    let response: Response
+    try {
+      response = await fetch(url, { method: 'POST', headers, body, signal })
+    } catch (cause) {
+      if (input.signal?.aborted) throw new StorybookError('朗读任务已取消', 499, 'storybook_tts_cancelled')
+      const msg = cause instanceof Error && cause.name === 'TimeoutError'
+        ? `TTS 服务响应超时（${this.backendName}）`
+        : `无法连接 TTS 服务（${this.backendName}），请确认服务已启动且地址正确`
+      throw new StorybookError(msg, 502, 'storybook_tts_unreachable')
+    }
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new StorybookError(`TTS 认证失败（HTTP ${response.status}），请检查 API Key`, 401, 'storybook_tts_auth')
+      }
+      throw new StorybookError(`TTS 服务返回 HTTP ${response.status}，请检查地址、模型、音色或 JSON 模板`, 502, 'storybook_tts_upstream')
+    }
+
+    const ct = (response.headers.get('content-type') || '').toLowerCase()
+    if (ct.includes('application/json') || ct.includes('text/')) {
+      const errJson = (await response.json().catch(() => null)) as { error?: unknown; message?: unknown } | null
+      const reason = typeof errJson?.error === 'string'
+        ? errJson.error
+        : typeof errJson?.message === 'string'
+          ? errJson.message
+          : '服务返回了非音频响应'
+      throw new StorybookError(`TTS 合成失败：${reason.slice(0, 120)}`, 502, 'storybook_tts_invalid_response')
+    }
+
+    const data = Buffer.from(await response.arrayBuffer())
+    if (data.byteLength < 64) throw new StorybookError('TTS 服务返回了空音频', 502, 'storybook_tts_empty')
+    const isWav = ct.includes('wav') || (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WAVE')
+    const mimeType = isWav ? 'audio/wav' : ct.includes('ogg') ? 'audio/ogg' : 'audio/mpeg'
+    const durationMs = await detectAudioDurationMs(data, mimeType)
+    return { data, mimeType, durationMs }
+  }
+}
+
+export class StorybookNarrationEngine {
+  private readonly staticProviders: StorybookTtsProvider[]
+  private readonly getDynamicProviders?: () => StorybookTtsProvider[]
+
+  constructor(providers?: StorybookTtsProvider[], getDynamicProviders?: () => StorybookTtsProvider[]) {
+    this.staticProviders = providers ?? [new WindowsSapiTtsProvider(), new EdgeOnlineTtsProvider()]
+    this.getDynamicProviders = getDynamicProviders
+  }
+
+  private allProviders(): StorybookTtsProvider[] {
+    const dynamic = this.getDynamicProviders ? this.getDynamicProviders() : []
+    // Put user-configured custom TTS backends first so they are immediately visible in the selector.
+    return [...dynamic, ...this.staticProviders]
   }
 
   async listEngines(): Promise<StorybookTtsEngineStatus[]> {
     const results: StorybookTtsEngineStatus[] = []
-    for (const provider of this.providers.values()) {
+    for (const provider of this.allProviders()) {
       results.push(await provider.getStatus())
     }
     return results
   }
 
   getProvider(providerId: string): StorybookTtsProvider {
-    const provider = this.providers.get(providerId)
+    const provider = this.allProviders().find((p) => p.id === providerId)
     if (!provider) throw new StorybookError(`不支持的语音引擎：${providerId}`, 422)
     return provider
   }

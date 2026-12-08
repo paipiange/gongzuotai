@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,8 +17,8 @@ import type { LlmService } from '../textgen/types'
 import { StorybookService } from './StorybookService'
 import { findPdfBrowser, HeadlessChromiumPdfEngine, type StorybookPdfEngine } from './StorybookExportService'
 import {
-  buildVoiceKey, EdgeOnlineTtsProvider, parseWavDurationMs,
-  StorybookNarrationEngine, WindowsSapiTtsProvider, type StorybookTtsProvider,
+  buildVoiceKey, CustomHttpTtsProvider, EdgeOnlineTtsProvider, isLocalHttpUrl, parseWavDurationMs,
+  renderCustomTtsBody, StorybookNarrationEngine, WindowsSapiTtsProvider, type StorybookTtsProvider,
 } from './StorybookNarrationService'
 import { parseTranslationResult } from './StorybookTranslationService'
 
@@ -343,4 +344,117 @@ describe('P2 bilingual translation validation, audio queue caching and stale inv
     expect(zipLatin).toContain('sb-lang')
     expect(zipLatin).not.toMatch(/https?:\/\//i)
   }, 45_000)
+})
+
+describe('Custom HTTP & OpenAI-compatible TTS backends', () => {
+  it('classifies loopback URLs as local and safely renders JSON templates with quotes/newlines', () => {
+    expect(isLocalHttpUrl('http://127.0.0.1:8000/api/generate')).toBe(true)
+    expect(isLocalHttpUrl('http://localhost:8000/api/generate')).toBe(true)
+    expect(isLocalHttpUrl('https://api.example.invalid/v1')).toBe(false)
+
+    const body = renderCustomTtsBody(
+      '{"text":"{{text}}","voice_id":"{{voice}}","speed":"{{rate}}","cfg_value":2.0}',
+      { text: '小星说："你好！"\n下一行', voice: 'voice-1', model: '', rate: 1.15, language: 'zh-CN' },
+    )
+    expect(JSON.parse(body)).toEqual({
+      text: '小星说："你好！"\n下一行',
+      voice_id: 'voice-1',
+      speed: 1.15,
+      cfg_value: 2.0,
+    })
+    expect(() => renderCustomTtsBody('{invalid json', { text: 'a', voice: 'v', model: '', rate: 1, language: 'zh-CN' })).toThrow(/合法 JSON/)
+  })
+
+  it('discovers voices and synthesizes real WAV via custom-http JSON and OpenAI /audio/speech, redacting API keys', async () => {
+    let lastRequest: { url: string; auth: string; body: Record<string, unknown> } | null = null
+    const server = createServer(async (req, res) => {
+      if (req.url === '/api/voices' && req.method === 'GET') {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify([{ id: 'narrator-a', name: '故事男声' }, { id: 'narrator-b', name: '故事女声' }]))
+        return
+      }
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(Buffer.from(c))
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+      lastRequest = { url: req.url ?? '', auth: String(req.headers.authorization ?? ''), body: parsed }
+      if (parsed.text === 'TRIGGER_ERR') {
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ error: '测试错误' }))
+        return
+      }
+      const wav = makeTinyWav(320)
+      res.setHeader('content-type', 'audio/wav')
+      res.end(wav)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address() as { port: number }
+    const base = `http://127.0.0.1:${addr.port}`
+
+    const root = mkdtempSync(join(tmpdir(), 'paipiange-custom-tts-'))
+    try {
+      const storage = await PaipiangeDatabase.open({ dataRoot: root })
+      const settings = new SettingsRepository(storage.db)
+
+      const customBackend = settings.createBackend({
+        name: '本机配音服务',
+        kind: 'tts',
+        tts: {
+          protocol: 'custom-http',
+          baseUrl: `${base}/api/generate`,
+          voicesUrl: `${base}/api/voices`,
+          bodyTemplate: '{"text":"{{text}}","voice_id":"{{voice}}","cfg_value":2.0}',
+          language: 'zh-CN',
+        },
+      })
+      const openaiBackend = settings.createBackend({
+        name: '兼容语音接口',
+        kind: 'tts',
+        tts: {
+          protocol: 'openai',
+          baseUrl: `${base}/v1`,
+          apiKey: 'sk-super-secret-tts',
+          model: 'tts-1',
+          voices: ['alloy'],
+          language: 'both',
+        },
+      })
+
+      // Redaction check: secret never returned to client projection
+      const listed = settings.listBackends()
+      expect(listed.find((b) => b.id === openaiBackend.id)?.tts?.apiKey).toBe('')
+      expect(listed.find((b) => b.id === openaiBackend.id)?.tts?.hasApiKey).toBe(true)
+      expect(JSON.stringify(listed)).not.toContain('sk-super-secret-tts')
+
+      const fullBackends = settings.listBackendsWithSecrets()
+      const customProvider = new CustomHttpTtsProvider(fullBackends.find((b) => b.id === customBackend.id)!)
+      expect(customProvider.isLocal).toBe(true)
+      const status = await customProvider.getStatus()
+      expect(status.available).toBe(true)
+      expect(status.voices.map((v) => v.id)).toEqual(['narrator-a', 'narrator-b'])
+
+      const customOut = await customProvider.synthesize({ text: '小星走进森林。', language: 'zh-CN', voiceId: 'narrator-a', rate: 1.0 })
+      expect(customOut.mimeType).toBe('audio/wav')
+      expect(customOut.durationMs).toBeGreaterThanOrEqual(300)
+      expect(lastRequest).toMatchObject({
+        url: '/api/generate',
+        body: { text: '小星走进森林。', voice_id: 'narrator-a', cfg_value: 2.0 },
+      })
+
+      await expect(customProvider.synthesize({ text: 'TRIGGER_ERR', language: 'zh-CN', voiceId: 'narrator-a', rate: 1.0 }))
+        .rejects.toThrow(/测试错误/)
+
+      const openaiProvider = new CustomHttpTtsProvider(fullBackends.find((b) => b.id === openaiBackend.id)!)
+      const openaiOut = await openaiProvider.synthesize({ text: 'Hello star.', language: 'en-US', voiceId: 'alloy', rate: 1.1 })
+      expect(openaiOut.mimeType).toBe('audio/wav')
+      expect(lastRequest).toMatchObject({
+        url: '/v1/audio/speech',
+        auth: 'Bearer sk-super-secret-tts',
+        body: { model: 'tts-1', input: 'Hello star.', voice: 'alloy', speed: 1.1, response_format: 'mp3' },
+      })
+      storage.close()
+    } finally {
+      server.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

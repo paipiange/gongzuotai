@@ -669,10 +669,20 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (request.method === 'POST') {
         const body = await request.json().catch(() => null) as {
           name?: string
-          kind?: 'llm-text' | 'llm-image' | 'comfyui'
+          kind?: 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
           llm?: { baseUrl: string; apiKey: string; model: string; models?: string[] }
           text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
           comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+          tts?: {
+            protocol: 'openai' | 'custom-http'
+            baseUrl: string
+            apiKey?: string
+            model?: string
+            voices?: string[]
+            voicesUrl?: string
+            bodyTemplate?: string
+            language?: 'zh-CN' | 'en-US' | 'both'
+          }
         } | null
         if (!body || !body.name?.trim() || !body.kind) return error('缺少 name 或 kind')
         if (body.kind === 'comfyui') {
@@ -680,6 +690,19 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         } else if (body.kind === 'llm-text') {
           if (!body.text?.model) return error('文本后端缺少 model')
           if (!body.text?.provider && !body.text?.baseUrl) return error('文本后端缺少 provider 或 baseUrl')
+        } else if (body.kind === 'tts') {
+          if (!body.tts?.baseUrl?.trim()) return error('TTS 配置缺少请求地址 baseUrl')
+          if (body.tts.protocol !== 'openai' && body.tts.protocol !== 'custom-http') return error('TTS protocol 须为 openai 或 custom-http')
+          if (body.tts.protocol === 'openai' && !body.tts.model?.trim()) return error('OpenAI 兼容 TTS 缺少 model')
+          try {
+            const parsedUrl = new URL(body.tts.baseUrl.trim())
+            if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return error('TTS baseUrl 仅支持 http/https')
+          } catch {
+            return error('TTS baseUrl 格式无效')
+          }
+          if (body.tts.protocol === 'custom-http' && body.tts.bodyTemplate?.trim()) {
+            try { JSON.parse(body.tts.bodyTemplate.trim()) } catch { return error('自定义 TTS 请求体模板不是合法 JSON') }
+          }
         } else {
           if (!body.llm?.baseUrl || !body.llm?.apiKey || !body.llm?.model) return error('LLM 配置缺少 baseUrl/apiKey/model')
         }
@@ -689,6 +712,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           llm: body.llm,
           text: body.text,
           comfyui: body.comfyui,
+          tts: body.tts,
         })
         return json({ backend: created }, 201)
       }
@@ -703,6 +727,16 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         llm?: { baseUrl: string; apiKey: string; model: string; models?: string[] }
         text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
         comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+        tts?: {
+          protocol: 'openai' | 'custom-http'
+          baseUrl: string
+          apiKey?: string
+          model?: string
+          voices?: string[]
+          voicesUrl?: string
+          bodyTemplate?: string
+          language?: 'zh-CN' | 'en-US' | 'both'
+        }
       } | null
       if (!body) return error('请求体无效')
       // The client never holds secrets: on edit the apiKey arrives blank. When
@@ -713,6 +747,16 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         llm?: { baseUrl: string; apiKey: string; model: string; models?: string[] }
         text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
         comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+        tts?: {
+          protocol: 'openai' | 'custom-http'
+          baseUrl: string
+          apiKey?: string
+          model?: string
+          voices?: string[]
+          voicesUrl?: string
+          bodyTemplate?: string
+          language?: 'zh-CN' | 'en-US' | 'both'
+        }
       } = {}
       if (body.name?.trim()) patch.name = body.name.trim()
       if (body.llm) {
@@ -726,13 +770,38 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         patch.text = { ...body.text, apiKey: mergedApiKey || undefined }
       }
       if (body.comfyui) patch.comfyui = body.comfyui
+      if (body.tts) {
+        if (body.tts.protocol === 'custom-http' && body.tts.bodyTemplate?.trim()) {
+          try { JSON.parse(body.tts.bodyTemplate.trim()) } catch { return error('自定义 TTS 请求体模板不是合法 JSON') }
+        }
+        const mergedApiKey = body.tts.apiKey?.trim() || existing?.tts?.apiKey || ''
+        patch.tts = { ...body.tts, apiKey: mergedApiKey || undefined }
+      }
       const updated = settings.updateBackend(id, patch)
       return updated ? json({ backend: updated }) : error('后端不存在', 404)
   })
 
   register('/api/paipiange.backend.test', ['POST'], async (request) => {
-      const body = await request.json().catch(() => null) as { kind?: string; llm?: { baseUrl: string; apiKey: string; model: string }; comfyui?: { server: string }; text?: { provider: string; model: string } } | null
+      const body = await request.json().catch(() => null) as {
+        kind?: string
+        backendId?: string
+        llm?: { baseUrl: string; apiKey: string; model: string }
+        comfyui?: { server: string }
+        text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string }
+        tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
+      } | null
       if (!body) return error('请求体无效')
+      // Resolve host-side apiKey when testing a saved backend whose redacted key is blank.
+      if (body.backendId) {
+        const saved = settings.listBackendsWithSecrets().find((b) => b.id === body.backendId)
+        if (saved?.kind === 'llm-image' && body.llm && !body.llm.apiKey?.trim() && saved.llm?.apiKey) {
+          body.llm = { ...body.llm, apiKey: saved.llm.apiKey }
+        } else if (saved?.kind === 'llm-text' && body.text && !body.text.apiKey?.trim() && saved.text?.apiKey) {
+          body.text = { ...body.text, apiKey: saved.text.apiKey }
+        } else if (saved?.kind === 'tts' && body.tts && !body.tts.apiKey?.trim() && saved.tts?.apiKey) {
+          body.tts = { ...body.tts, apiKey: saved.tts.apiKey }
+        }
+      }
       const { default: testBackendConnection } = await import('../../imagegen/connectionTest')
       try {
         const result = await testBackendConnection(body as never, llm)
