@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowLeft, ArrowUp, BookOpen, BookOpenText, CaretLeft, CaretRight,
-  ClockCounterClockwise, Export, FloppyDisk, Plus, SpeakerHigh, Translate, Trash,
+  CheckCircle, ClockCounterClockwise, Export, FloppyDisk, Plus, Sparkle, SpeakerHigh, Translate, Trash,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { buildSpreadPairs, computePageTypography, resolveLayoutSpec, STORYBOOK_LAYOUTS } from '../../../shared/storybook/layout'
@@ -15,8 +15,8 @@ import { StorybookSetup } from './StorybookSetup'
 import { StorybookExportDialog } from './StorybookExportDialog'
 import { StorybookReader } from './StorybookReader'
 import {
-  activeTask, derivedStatusLabels, estimateImages, generationBlock,
-  imageStatusLabels, readStorybookUpload, selectedPage, settingsEqual, storybookError,
+  activeTask, derivedStatusLabels, deriveWizardStep, estimateImages, generationBlock,
+  imageStatusLabels, readStorybookUpload, saveLastModelPicks, selectedPage, settingsEqual, storybookError,
 } from './storybookState'
 import { useStorybook } from './useStorybook'
 
@@ -198,13 +198,84 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
   const characterReason = generationReason('character')
   const planReason = generationReason('plan')
   const illustrationReason = generationReason('illustration')
-  const verifyReason = generationReason('verify')
   const textBackend = backends.find(b => b.id === settings.textBackendId)
   const imageBackend = backends.find(b => b.id === settings.imageBackendId)
   const providerLabel = (backend: Backend | undefined, model: string) => backend ? `${backend.name}${backend.text?.provider ? ` / ${backend.text.provider}` : ''} · ${model}` : '未配置（不发送）'
   const hasActive = tasks.some(t => activeTask(t.status))
   const canRetryPage = (id: string) => tasks.filter(task => task.pageId === id).at(-1)?.status === 'failed'
   const remaining = pages.filter(p => !['success', 'queued', 'running', 'paused'].includes(p.imageStatus) && !(p.imageStatus === 'failed' && canRetryPage(p.id)))
+  const wizardStep = deriveWizardStep(detail)
+  const coverPage = ordered.find((p) => p.pageNo === 0) ?? null
+  const needsConsent = !book.consent?.guardian || (Boolean(settings.textBackendId) && !book.consent?.text) || (Boolean(settings.imageBackendId) && !book.consent?.image)
+  const needsCoverVerify = settings.consistency === 'reference' && imageCapability.supported && !imageCapability.verified
+
+  const quickGrantConsent = () => {
+    void run(
+      () => api.consentStorybook({
+        ...revision,
+        guardian: true,
+        text: Boolean(settings.textBackendId),
+        image: Boolean(settings.imageBackendId),
+        photo: Boolean(character.sourceAssetId),
+      }),
+      '已确认当前文字与图片模型授权，可直接继续下一步。',
+      () => setConsentDraft(null),
+    )
+  }
+
+  const lockAndPlan = () => {
+    if (!character.referenceAssetId) return
+    void run(async () => {
+      const lockedBook = await api.lockStorybookCharacter({ ...revision, referenceAssetId: character.referenceAssetId! })
+      if (lockedBook.consent?.text && lockedBook.settings.textBackendId && lockedBook.settings.textModel) {
+        await api.planStorybook({
+          bookId,
+          expectedRevision: lockedBook.revision,
+          clientRequestId: crypto.randomUUID(),
+          replaceExisting: pages.length > 0,
+        })
+        return '角色已锁定，正在自动为您创作故事分镜…'
+      }
+      return '角色已锁定；请配置并授权文字模型后生成故事。'
+    }, (msg) => msg)
+  }
+
+  const confirmAndGenerate = () => {
+    if (!ordered.length) return
+    if (needsCoverVerify && coverPage) {
+      if (!window.confirm(`确认当前分镜并先生成封面页（同步验证参考图能力，仅 1 张图：${estimateImages(1, settings.imageUnitPrice)}）？封面成功后即可一键绘制其余正文页。`)) return
+      void run(async () => {
+        let rev = book.revision
+        if (book.confirmedPlanRevision !== book.planRevision) {
+          const confirmed = await api.confirmStorybookPlan({ bookId, expectedRevision: rev, planRevision: book.planRevision })
+          rev = confirmed.revision
+        }
+        await api.generateStorybook({
+          bookId,
+          planRevision: book.planRevision,
+          clientRequestId: crypto.randomUUID(),
+          pageIds: [coverPage.id],
+          allowFirstVerify: true,
+        })
+        return '分镜已确认，正在先绘制封面并验证参考图能力…'
+      }, (msg) => msg)
+      return
+    }
+    const targetPages = remaining.length ? remaining : ordered
+    if (!window.confirm(`确认分镜并开始生成 ${targetPages.length} 张插画？${estimateImages(targetPages.length, settings.imageUnitPrice)}。`)) return
+    void run(async () => {
+      if (book.confirmedPlanRevision !== book.planRevision) {
+        await api.confirmStorybookPlan({ bookId, expectedRevision: book.revision, planRevision: book.planRevision })
+      }
+      const res = await api.generateStorybook({
+        bookId,
+        planRevision: book.planRevision,
+        clientRequestId: crypto.randomUUID(),
+        pageIds: targetPages.map((p) => p.id),
+      })
+      return `分镜已确认，已入队 ${res.accepted} 张插画（跳过 ${res.skipped} 张）；后台会自动保存进度。`
+    }, (msg) => msg)
+  }
 
   const choosePage = (id: string) => {
     if (pageDraft && pageDraft.pageId !== id && !window.confirm('本页文字或提示词尚未保存，放弃修改并切页吗？')) return
@@ -251,8 +322,20 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
     if (!file) return
     void run(async () => {
       const dataUrl = await readStorybookUpload(file)
-      return api.uploadStorybook({ ...revision, purpose, dataUrl, guardian: true })
-    }, purpose === 'source' ? '照片已提交 Host 净化保存；仅生成角色图时使用。' : '角色图已上传，请预览并确认锁定。')
+      const uploaded = await api.uploadStorybook({ ...revision, purpose, dataUrl, guardian: true })
+      // Uploading an optional photo implies user-authorized photo consent for character generation only.
+      if (purpose === 'source') {
+        await api.consentStorybook({
+          bookId,
+          expectedRevision: uploaded.revision,
+          guardian: true,
+          text: Boolean(uploaded.settings.textBackendId),
+          image: Boolean(uploaded.settings.imageBackendId),
+          photo: true,
+        })
+      }
+      return uploaded
+    }, purpose === 'source' ? '照片已净化保存并开启原照角色辅助授权（仅用于生成角色图）。' : '角色图已上传，确认满意后点上方「锁定角色并生成故事」。')
   }
 
   const regenerate = () => {
@@ -341,6 +424,91 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
       )}
       {notice && <p className="pa-sb-notice" role="status">{notice}</p>}
 
+      <section className="pa-sb-wizard pa-panel" aria-label="4 步创作引导">
+        <ol className="pa-sb-steps">
+          {([
+            [1, '1. 确认主角', 'settings'],
+            [2, '2. 审核故事', 'pages'],
+            [3, '3. 绘制插画', 'canvas'],
+            [4, '4. 阅读导出', 'canvas'],
+          ] as const).map(([stepNo, label, targetTab]) => (
+            <li key={stepNo} data-state={wizardStep > stepNo ? 'done' : wizardStep === stepNo ? 'current' : 'todo'}>
+              <button type="button" onClick={() => setTab(targetTab)}>
+                {wizardStep > stepNo && <CheckCircle size={15} weight="fill" aria-hidden="true" />}
+                <span>{label}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        <div className="pa-sb-wizard-cta">
+          {needsConsent ? (
+            <button type="button" className="pa-primary-button" disabled={blocked || dirty} onClick={quickGrantConsent}>
+              <Sparkle size={16} aria-hidden="true" />一键确认模型授权并继续
+            </button>
+          ) : wizardStep === 1 ? (
+            hasActive ? (
+              <span className="pa-sb-hint" role="status">正在生成角色图，请稍候…</span>
+            ) : character.referenceAssetId ? (
+              <>
+                <button type="button" className="pa-primary-button" disabled={blocked || dirty} onClick={lockAndPlan}>
+                  <Sparkle size={16} aria-hidden="true" />锁定角色并生成故事
+                </button>
+                <button type="button" className="pa-secondary-button" disabled={Boolean(characterReason)} onClick={() => void run(() => api.generateStorybookCharacter(request()), '正在重新生成角色图…')}>
+                  重画角色
+                </button>
+              </>
+            ) : (
+              <button type="button" className="pa-primary-button" disabled={Boolean(characterReason)} title={characterReason ?? undefined} onClick={() => void run(() => api.generateStorybookCharacter(request()), '角色任务已提交，稍后在左侧预览并锁定。')}>
+                <Sparkle size={16} aria-hidden="true" />第 1 步：生成角色图
+              </button>
+            )
+          ) : wizardStep === 2 ? (
+            hasActive ? (
+              <span className="pa-sb-hint" role="status">正在创作故事分镜，请稍候…</span>
+            ) : ordered.length ? (
+              <button type="button" className="pa-primary-button" disabled={blocked || dirty} onClick={confirmAndGenerate}>
+                <Sparkle size={16} aria-hidden="true" />
+                {needsCoverVerify ? '确认分镜，先画封面验证参考图' : `确认分镜并画全书（${remaining.length || ordered.length} 张）`}
+              </button>
+            ) : (
+              <button type="button" className="pa-primary-button" disabled={Boolean(planReason)} title={planReason ?? undefined} onClick={() => void run(() => api.planStorybook({ ...request(), replaceExisting: false }), '正在创作故事与分镜…')}>
+                <Sparkle size={16} aria-hidden="true" />第 2 步：生成故事与分镜
+              </button>
+            )
+          ) : wizardStep === 3 ? (
+            hasActive ? (
+              <>
+                <span className="pa-sb-hint" role="status">正在绘制插画 {progress.success}/{progress.total}…</span>
+                <button type="button" className="pa-secondary-button" disabled={blocked} onClick={() => void run(() => api.controlStorybookTasks(bookId, 'pause'), res => `已暂停 ${res.changed} 个任务。`)}>暂停</button>
+              </>
+            ) : needsCoverVerify && coverPage ? (
+              <button type="button" className="pa-primary-button" disabled={blocked || dirty} onClick={confirmAndGenerate}>
+                <Sparkle size={16} aria-hidden="true" />先画封面并验证参考图
+              </button>
+            ) : remaining.length ? (
+              <button type="button" className="pa-primary-button" disabled={Boolean(illustrationReason)} title={illustrationReason ?? undefined} onClick={confirmAndGenerate}>
+                <Sparkle size={16} aria-hidden="true" />生成剩余 {remaining.length} 张插画
+              </button>
+            ) : tasks.some(t => t.status === 'failed') ? (
+              <button type="button" className="pa-primary-button" disabled={blocked || dirty} onClick={() => void run(() => api.controlStorybookTasks(bookId, 'retry'), res => `已重试 ${res.changed} 个失败任务。`)}>
+                重试失败插画（{progress.failed}）
+              </button>
+            ) : (
+              <span className="pa-sb-hint">可逐页微调文字或重绘单页。</span>
+            )
+          ) : (
+            <>
+              <button type="button" className="pa-primary-button" onClick={() => setShowReader(true)}>
+                <BookOpenText size={16} aria-hidden="true" />有声翻页阅读
+              </button>
+              <button type="button" className="pa-secondary-button" onClick={() => setShowExport(true)}>
+                <Export size={16} aria-hidden="true" />导出 PDF / ZIP
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
       <nav className="pa-sb-tabs" aria-label="编辑区域">
         {([['canvas', '当前页画布'], ['pages', '故事分镜'], ['settings', '主角与设置']] as const).map(([id, label]) => (
           <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>
@@ -354,35 +522,44 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
           <StorybookSetup settings={settings} onChange={changeSettings} backends={backends} disabled={blocked || Boolean(character.lockedAt)} onOpenSettings={onOpenSettings} />
           {character.lockedAt && <p className="pa-sb-hint">角色已锁定。需修改设定或模型时，先在下方解锁。</p>}
           <div className="pa-sb-actions">
-            <button type="button" className="pa-primary-button" disabled={blocked || !draft} onClick={() => draft && void run(() => api.updateStorybook({ bookId, expectedRevision: draft.revision, settings: draft.value }), '设置已保存；模型变更后须重新授权。', () => { setDraft(null); setConsentDraft(null) })}>
+            <button type="button" className="pa-primary-button" disabled={blocked || !draft} onClick={() => draft && void run(() => { saveLastModelPicks(draft.value); return api.updateStorybook({ bookId, expectedRevision: draft.revision, settings: draft.value }) }, '设置已保存。', () => { setDraft(null); setConsentDraft(null) })}>
               <FloppyDisk aria-hidden="true" size={16} />保存设置
             </button>
             <button type="button" className="pa-secondary-button" disabled={busy || !draft} onClick={() => { setDraft(null); setConsentDraft(null) }}>放弃设置修改</button>
           </div>
 
           <section className="pa-sb-section" aria-label="授权与隐私">
-            <h3>授权与数据范围</h3>
-            <p className="pa-sb-hint">文字处理：{providerLabel(textBackend, settings.textModel)}。仅接收虚构昵称、角色描述、故事设定；不发送原照。</p>
-            <p className="pa-sb-hint">图片处理：{providerLabel(imageBackend, settings.imageModel)}。接收画面提示词及已确认角色图；原照仅用于角色图，不用于正文插画。</p>
-            <p className="pa-sb-hint">这些数据可能发送至所选供应商。切换模型或供应商后同意失效，需重新确认。</p>
-            <fieldset disabled={blocked || Boolean(draft)} className="pa-sb-checks">
-              <legend className="pa-visually-hidden">授权范围</legend>
-              {([
-                ['guardian', '我是监护人或已获得合法授权，素材有权使用'],
-                ['text', '同意所选文字模型处理昵称与故事设定'],
-                ['image', '同意所选图片模型处理角色设定与角色图'],
-                ['photo', '同意将原照发送至所选图片模型，仅用于角色图（可选）'],
-              ] as const).map(([key, label]) => (
-                <label key={key}>
-                  <input type="checkbox" checked={consent[key]} onChange={e => setConsentDraft({ value: { guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo, [key]: e.target.checked }, revision: consentDraft?.revision ?? book.revision })} />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </fieldset>
-            <div className="pa-sb-actions">
-              <button type="button" className="pa-secondary-button" disabled={blocked || Boolean(draft) || !consentDraft} onClick={() => void run(() => api.consentStorybook({ ...revision, expectedRevision: consentDraft?.revision ?? book.revision, guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo }), '授权范围已保存。', () => setConsentDraft(null))}>保存授权</button>
-              <button type="button" className="pa-secondary-button" disabled={busy || !consentDraft} onClick={() => setConsentDraft(null)}>放弃授权修改</button>
-            </div>
+            {needsConsent ? (
+              <div className="pa-sb-warning">
+                <p>当前文字（{providerLabel(textBackend, settings.textModel)}）或图片（{providerLabel(imageBackend, settings.imageModel)}）模型尚未确认授权。</p>
+                <button type="button" className="pa-primary-button" disabled={blocked || Boolean(draft)} onClick={quickGrantConsent}>一键确认当前模型授权</button>
+              </div>
+            ) : (
+              <p className="pa-sb-notice">已授权当前文字与图片模型（{textBackend?.name || '—'} / {imageBackend?.name || '—'}）。</p>
+            )}
+            <details className="pa-sb-subdetails">
+              <summary>展开精细授权与数据范围明细</summary>
+              <p className="pa-sb-hint">文字处理：{providerLabel(textBackend, settings.textModel)}。仅接收虚构昵称、角色描述、故事设定；不发送原照。</p>
+              <p className="pa-sb-hint">图片处理：{providerLabel(imageBackend, settings.imageModel)}。接收画面提示词及已确认角色图；原照仅用于角色图，不用于正文插画。</p>
+              <fieldset disabled={blocked || Boolean(draft)} className="pa-sb-checks">
+                <legend className="pa-visually-hidden">授权范围</legend>
+                {([
+                  ['guardian', '我是监护人或已获得合法授权，素材有权使用'],
+                  ['text', '同意所选文字模型处理昵称与故事设定'],
+                  ['image', '同意所选图片模型处理角色设定与角色图'],
+                  ['photo', '同意将原照发送至所选图片模型，仅用于角色图（可选）'],
+                ] as const).map(([key, label]) => (
+                  <label key={key}>
+                    <input type="checkbox" checked={consent[key]} onChange={e => setConsentDraft({ value: { guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo, [key]: e.target.checked }, revision: consentDraft?.revision ?? book.revision })} />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </fieldset>
+              <div className="pa-sb-actions">
+                <button type="button" className="pa-secondary-button" disabled={blocked || Boolean(draft) || !consentDraft} onClick={() => void run(() => api.consentStorybook({ ...revision, expectedRevision: consentDraft?.revision ?? book.revision, guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo }), '授权范围已保存。', () => setConsentDraft(null))}>保存精细授权</button>
+                <button type="button" className="pa-secondary-button" disabled={busy || !consentDraft} onClick={() => setConsentDraft(null)}>放弃修改</button>
+              </div>
+            </details>
           </section>
 
           <section className="pa-sb-section" aria-label="角色确认">
@@ -399,19 +576,13 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
             <label className="pa-sb-upload">上传可选原照<input aria-label="上传可选原照" type="file" accept="image/png,image/jpeg,image/webp" disabled={blocked || dirty || hasActive || Boolean(character.lockedAt) || !book.consent?.guardian} onChange={e => { upload(e.target.files?.[0], 'source'); e.target.value = '' }} /></label>
             <label className="pa-sb-upload">手动上传角色图<input aria-label="手动上传角色图" type="file" accept="image/png,image/jpeg,image/webp" disabled={blocked || dirty || hasActive || Boolean(character.lockedAt) || !book.consent?.guardian} onChange={e => { upload(e.target.files?.[0], 'reference'); e.target.value = '' }} /></label>
             {!book.consent?.guardian && <p className="pa-sb-hint">先保存合法授权，才可上传素材。</p>}
-            <button type="button" className="pa-primary-button" disabled={Boolean(characterReason)} title={characterReason ?? undefined} onClick={() => window.confirm(`生成角色图？${estimateImages(1, settings.imageUnitPrice)}${character.sourceAssetId ? '；将发送已授权原照。' : '；仅使用文字描述。'}`) && void run(() => api.generateStorybookCharacter(request()), '角色任务已提交，可在下方查看真实进度。')}>{character.referenceAssetId ? '重新生成角色图' : '生成角色图'}</button>
+            <button type="button" className="pa-primary-button" disabled={Boolean(characterReason)} title={characterReason ?? undefined} onClick={() => void run(() => api.generateStorybookCharacter(request()), '角色任务已提交，可在下方查看真实进度。')}>{character.referenceAssetId ? '重新生成角色图' : '生成角色图'}</button>
             {characterReason && <p className="pa-sb-hint">{characterReason}</p>}
-            <p className={imageCapability.verified ? 'pa-sb-notice' : 'pa-sb-warning'}>参考图能力：{imageCapability.verified ? '已实际验证' : '尚未验证'}。{imageCapability.reason}</p>
-            {!imageCapability.verified && (
-              <>
-                <button type="button" className="pa-secondary-button" disabled={Boolean(verifyReason)} title={verifyReason ?? undefined} onClick={() => window.confirm(`使用当前角色图，实际调用一次参考图生成来验证能力？${estimateImages(1, settings.imageUnitPrice)}。`) && void run(() => api.verifyStorybookReference(request()), '参考图验证任务已提交；请等待 Host 的实际验证结果。')}>实际验证参考图能力</button>
-                {verifyReason && <p className="pa-sb-hint">{verifyReason}</p>}
-              </>
-            )}
+            <p className={imageCapability.verified ? 'pa-sb-notice' : 'pa-sb-hint'}>参考图能力：{imageCapability.verified ? '当前模型已验证（所有作品自动复用）' : '首次生成封面时自动验证，无需额外浪费图片'}。</p>
             {character.lockedAt ? (
               <button type="button" className="pa-secondary-button" disabled={blocked || dirty || hasActive} onClick={() => window.confirm('解锁将使相关插画成为旧版本，并需要重新确认分镜。继续吗？') && void run(() => api.unlockStorybookCharacter(revision), '角色已解锁，请修改或重新确认。')}>解锁角色</button>
             ) : (
-              <button type="button" className="pa-primary-button" disabled={blocked || dirty || hasActive || !character.referenceAssetId} onClick={() => character.referenceAssetId && void run(() => api.lockStorybookCharacter({ ...revision, referenceAssetId: character.referenceAssetId! }), '角色已确认锁定。现在可以生成故事。')}>确认并锁定角色</button>
+              <button type="button" className="pa-primary-button" disabled={blocked || dirty || hasActive || !character.referenceAssetId} onClick={lockAndPlan}>锁定角色并生成故事</button>
             )}
           </section>
 

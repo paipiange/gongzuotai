@@ -1,5 +1,76 @@
 import type { StorybookDerivedStatus, StorybookDetail, StorybookImageStatus, StorybookSettings } from '../../../shared/storybook/types'
+import type { Backend } from '../hostClient'
 import { HostError } from '../hostClient/client'
+
+const LAST_MODELS_KEY = 'paipiange:storybook:lastModels'
+
+export interface SavedModelPicks {
+  textBackendId: string
+  textModel: string
+  imageBackendId: string
+  imageModel: string
+}
+
+export function loadLastModelPicks(): Partial<SavedModelPicks> {
+  try {
+    const raw = localStorage.getItem(LAST_MODELS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Partial<SavedModelPicks>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+export function saveLastModelPicks(settings: Pick<StorybookSettings, 'textBackendId' | 'textModel' | 'imageBackendId' | 'imageModel'>): void {
+  try {
+    const payload: SavedModelPicks = {
+      textBackendId: settings.textBackendId,
+      textModel: settings.textModel,
+      imageBackendId: settings.imageBackendId,
+      imageModel: settings.imageModel,
+    }
+    localStorage.setItem(LAST_MODELS_KEY, JSON.stringify(payload))
+  } catch { /* ignore storage unavailable */ }
+}
+
+/** Auto-fill default text/image models from last-used picks or the first configured backend. */
+export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPicks {
+  const saved = loadLastModelPicks()
+  const textBackends = backends.filter((b) => b.kind === 'llm-text')
+  const imageBackends = backends.filter((b) => b.kind !== 'llm-text')
+
+  const pickTextBackend = textBackends.find((b) => b.id === saved.textBackendId) ?? textBackends[0]
+  const pickTextModel = pickTextBackend
+    ? (saved.textBackendId === pickTextBackend.id && saved.textModel ? saved.textModel : (pickTextBackend.text?.model || pickTextBackend.text?.models?.[0] || ''))
+    : ''
+
+  const pickImageBackend = imageBackends.find((b) => b.id === saved.imageBackendId) ?? imageBackends[0]
+  const pickImageModel = pickImageBackend
+    ? (saved.imageBackendId === pickImageBackend.id && saved.imageModel
+      ? saved.imageModel
+      : (pickImageBackend.kind === 'comfyui'
+        ? (pickImageBackend.comfyui?.checkpoint || pickImageBackend.comfyui?.unet || 'comfyui')
+        : (pickImageBackend.llm?.model || pickImageBackend.llm?.models?.[0] || '')))
+    : ''
+
+  return {
+    textBackendId: pickTextBackend?.id ?? '',
+    textModel: pickTextModel,
+    imageBackendId: pickImageBackend?.id ?? '',
+    imageModel: pickImageModel,
+  }
+}
+
+export type StorybookWizardStep = 1 | 2 | 3 | 4
+
+export function deriveWizardStep(detail: StorybookDetail): StorybookWizardStep {
+  const { book, character, pages, progress } = detail
+  if (!character.lockedAt) return 1
+  if (!pages.length || book.confirmedPlanRevision !== book.planRevision) return 2
+  if (progress.total > 0 && progress.success >= progress.total && progress.active === 0 && progress.failed === 0 && progress.stale === 0) return 4
+  return 3
+}
 
 export const imageStatusLabels: Record<StorybookImageStatus, string> = {
   idle: '待生成', queued: '排队中', running: '生成中', paused: '已暂停', success: '已完成', failed: '失败', cancelled: '已取消', stale: '旧版本 · 待重绘',

@@ -211,21 +211,22 @@ export class StorybookRepository {
       const characterChanged = settings.description !== book.settings.description || settings.style !== book.settings.style
         || settings.protagonistName !== book.settings.protagonistName || settings.ageBand !== book.settings.ageBand
       if (character.lockedAt && characterChanged) conflict('请先解锁角色，再修改角色描述、昵称、年龄或画风')
-      const layoutOnlyChange = !characterChanged
+      const providerChanged = settings.textBackendId !== book.settings.textBackendId
+        || settings.textModel !== book.settings.textModel
+        || settings.imageBackendId !== book.settings.imageBackendId
+        || settings.imageModel !== book.settings.imageModel
+      const prefOnlyChange = !characterChanged && !providerChanged
         && settings.theme === book.settings.theme
         && settings.customTheme === book.settings.customTheme
         && settings.requestedPages === book.settings.requestedPages
-        && settings.textBackendId === book.settings.textBackendId
-        && settings.textModel === book.settings.textModel
-        && settings.imageBackendId === book.settings.imageBackendId
-        && settings.imageModel === book.settings.imageModel
         && settings.consistency === book.settings.consistency
-        && settings.imageUnitPrice === book.settings.imageUnitPrice
-      if (layoutOnlyChange) {
+      if (prefOnlyChange) {
         this.db.prepare('UPDATE storybooks SET settings_json = ? WHERE id = ?').run(JSON.stringify(settings), bookId)
         return this.bumpRevision(bookId)
       }
-      this.db.prepare(`UPDATE storybooks SET settings_json = ?, consent_json = NULL WHERE id = ?`).run(JSON.stringify(settings), bookId)
+      const keepConsent = !characterChanged && !providerChanged
+      this.db.prepare(`UPDATE storybooks SET settings_json = ?, consent_json = CASE WHEN ? THEN consent_json ELSE NULL END WHERE id = ?`)
+        .run(JSON.stringify(settings), Number(keepConsent), bookId)
       this.db.prepare(`UPDATE storybook_characters SET description = ?, desired_version = desired_version + 1,
         reference_asset_id = CASE WHEN ? THEN NULL ELSE reference_asset_id END, updated_at = ? WHERE book_id = ?`)
         .run(settings.description, Number(characterChanged), now(), bookId)

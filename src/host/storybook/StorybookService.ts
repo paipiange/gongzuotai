@@ -90,8 +90,21 @@ export class StorybookService {
     return this.deps.books.listBooks(limit, offset, query, sort, includeDeleted)
   }
 
-  create(settings: unknown) {
-    return this.deps.books.createBook(validateStorybookSettings(settings))
+  create(settings: unknown, initialConsent?: { guardian: boolean; text: boolean; image: boolean; photo: boolean }) {
+    const book = this.deps.books.createBook(validateStorybookSettings(settings))
+    if (initialConsent) {
+      const textKey = initialConsent.text ? this.safeConfigKey(book, 'text') : ''
+      const imageKey = initialConsent.image ? this.safeConfigKey(book, 'image') : ''
+      return this.deps.books.saveConsent(book.id, book.revision, {
+        guardian: initialConsent.guardian,
+        text: Boolean(initialConsent.text && textKey),
+        image: Boolean(initialConsent.image && imageKey),
+        photo: initialConsent.photo,
+        textConfigKey: textKey,
+        imageConfigKey: imageKey,
+      })
+    }
+    return book
   }
 
   book(id: string, revision?: number): StorybookRecord {
@@ -702,7 +715,7 @@ export class StorybookService {
     return this.deps.books.saveReaderProgress(id, input)
   }
 
-  generate(id: string, planRevision: number, requestId: string, pageIds?: string[], force = false) {
+  generate(id: string, planRevision: number, requestId: string, pageIds?: string[], force = false, allowFirstVerify = false) {
     const existing = this.existing(id, 'illustration', requestId)
     if (existing.length) return { taskIds: existing, accepted: existing.length, skipped: 0 }
     const book = this.book(id)
@@ -711,14 +724,17 @@ export class StorybookService {
     const character = this.deps.books.getCharacter(id)
     if (!character.lockedAt || !character.referenceAssetId) throw new StorybookError('请先确认锁定角色', 409)
     this.requireAsset(id, character.referenceAssetId, 'reference')
+    const pages = pageIds ? [...new Set(pageIds)].map((pageId) => this.deps.books.getPage(id, pageId)) : this.deps.books.getPages(id)
+    if (!pages.length || pages.length > 21) throw new StorybookError('单批须为 1–21 页')
     const reference = book.settings.consistency === 'reference' ? character.referenceAssetId : null
     if (reference) {
       this.requireAsset(id, reference, 'reference')
       const capability = this.capability(book)
-      if (!capability.supported || !capability.verified) throw new StorybookError('当前配置尚未通过图生图验证，请先解锁角色并验证参考图，或明确选择低一致性模式', 422)
+      const isCoverFirstVerify = allowFirstVerify && capability.supported && pages.length === 1 && pages[0].pageNo === 0
+      if (!capability.supported || (!capability.verified && !isCoverFirstVerify)) {
+        throw new StorybookError('当前配置尚未通过图生图验证，请先用封面验证参考图能力，或明确选择低一致性模式', 422)
+      }
     }
-    const pages = pageIds ? [...new Set(pageIds)].map((pageId) => this.deps.books.getPage(id, pageId)) : this.deps.books.getPages(id)
-    if (!pages.length || pages.length > 21) throw new StorybookError('单批须为 1–21 页')
     let skipped = 0
     const taskIds = this.deps.books.transaction(() => pages.flatMap((page) => {
       const active = this.activeLink(id, 'illustration', page.id)
@@ -859,6 +875,10 @@ export class StorybookService {
     return backend
   }
 
+  private safeConfigKey(book: StorybookRecord, kind: 'text' | 'image'): string {
+    try { return this.configKey(book, kind) } catch { return '' }
+  }
+
   private configKey(book: StorybookRecord, kind: 'text' | 'image') {
     const backend = this.backend(book, kind)
     return createHash('sha256').update(JSON.stringify({ backend: this.deps.settings.getBackend(backend.id), model: kind === 'text' ? book.settings.textModel : book.settings.imageModel })).digest('hex')
@@ -877,7 +897,8 @@ export class StorybookService {
     try {
       const capability = imageReferenceCapability(this.backend(book, 'image'))
       const configKey = this.configKey(book, 'image')
-      const verified = this.deps.books.listTaskLinks(book.id).some((link) => {
+      // Reuse verified status globally across books sharing the exact same image backend + model configKey.
+      const verified = this.deps.books.listTaskLinks().some((link) => {
         const task = this.deps.tasks.getById(link.taskId)
         return task?.status === 'success' && task.result.referenceVerified === configKey
       })

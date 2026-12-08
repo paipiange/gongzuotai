@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { defaultStorybookSettings } from '../../../shared/storybook/presets'
 import type { StorybookDetail, StorybookPageRecord } from '../../../shared/storybook/types'
+import type { Backend } from '../hostClient'
 import { HostError } from '../hostClient/client'
-import { activeTask, estimateImages, generationBlock, selectedPage, settingsEqual, storybookError, validateUploadMeta } from './storybookState'
+import { activeTask, deriveWizardStep, estimateImages, generationBlock, resolveDefaultModels, saveLastModelPicks, selectedPage, settingsEqual, storybookError, validateUploadMeta } from './storybookState'
 
 // Synthetic unit-test records only; no generated content or real personal data.
 function fixture(): StorybookDetail {
@@ -95,5 +96,70 @@ describe('storybook client state', () => {
     expect(() => validateUploadMeta({ ...valid, size: 10 * 1024 * 1024 + 1 }, 10, 10)).toThrow('10MB')
     expect(() => validateUploadMeta(valid, 4097, 10)).toThrow('4096')
     expect(() => validateUploadMeta(valid, 0, 10)).toThrow('无法解码')
+  })
+  it('derives the 4 wizard steps strictly from character lock, plan approval, and full completion', () => {
+    const detail = fixture()
+    detail.character.lockedAt = null
+    expect(deriveWizardStep(detail)).toBe(1)
+
+    detail.character.lockedAt = '2026-01-01T00:00:00Z'
+    detail.pages = []
+    expect(deriveWizardStep(detail)).toBe(2)
+
+    detail.pages = [page('book-a', 'cover-a', 0), page('book-a', 'page-1', 1)]
+    detail.book.confirmedPlanRevision = 0
+    expect(deriveWizardStep(detail)).toBe(2)
+
+    detail.book.confirmedPlanRevision = detail.book.planRevision
+    detail.progress = { total: 2, success: 1, failed: 0, active: 0, stale: 0 }
+    expect(deriveWizardStep(detail)).toBe(3)
+
+    detail.progress = { total: 2, success: 2, failed: 0, active: 0, stale: 1 }
+    expect(deriveWizardStep(detail)).toBe(3)
+
+    detail.progress = { total: 2, success: 2, failed: 0, active: 0, stale: 0 }
+    expect(deriveWizardStep(detail)).toBe(4)
+  })
+  it('auto-fills text and image models from last picks or first configured backend', () => {
+    const store = new Map<string, string>()
+    const original = globalThis.localStorage
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v) },
+        removeItem: (k: string) => { store.delete(k) },
+      },
+    })
+    try {
+      const backends: Backend[] = [
+        { id: 'txt-1', name: 'Text A', kind: 'llm-text', text: { model: 'model-t1', models: ['model-t1', 'model-t2'] }, createdAt: '', updatedAt: '' },
+        { id: 'txt-2', name: 'Text B', kind: 'llm-text', text: { model: 'model-t3' }, createdAt: '', updatedAt: '' },
+        { id: 'img-1', name: 'Image A', kind: 'llm-image', llm: { baseUrl: 'https://example.invalid/v1', model: 'model-i1', models: ['model-i1'] }, createdAt: '', updatedAt: '' },
+        { id: 'comfy-1', name: 'Comfy Local', kind: 'comfyui', comfyui: { server: 'http://127.0.0.1:8188', checkpoint: 'flux.safetensors' }, createdAt: '', updatedAt: '' },
+      ]
+      expect(resolveDefaultModels(backends)).toEqual({
+        textBackendId: 'txt-1',
+        textModel: 'model-t1',
+        imageBackendId: 'img-1',
+        imageModel: 'model-i1',
+      })
+      saveLastModelPicks({ textBackendId: 'txt-2', textModel: 'model-t3', imageBackendId: 'comfy-1', imageModel: 'flux.safetensors' })
+      expect(resolveDefaultModels(backends)).toEqual({
+        textBackendId: 'txt-2',
+        textModel: 'model-t3',
+        imageBackendId: 'comfy-1',
+        imageModel: 'flux.safetensors',
+      })
+      // Falls back cleanly if a saved backend was removed
+      expect(resolveDefaultModels([backends[0], backends[3]])).toEqual({
+        textBackendId: 'txt-1',
+        textModel: 'model-t1',
+        imageBackendId: 'comfy-1',
+        imageModel: 'flux.safetensors',
+      })
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: original })
+    }
   })
 })

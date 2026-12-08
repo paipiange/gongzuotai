@@ -221,6 +221,41 @@ describe('storybook service with explicitly mocked model providers', () => {
     expect(() => x.service.generateCharacter(x.id, x.service.book(x.id).revision, 'denied')).toThrow()
     expect(() => x.service.upload(other.id, other.revision, 'source', `data:image/png;base64,${PNG.toString('base64')}`, false)).toThrow('授权')
   })
+
+  it('reuses reference verification globally for the same model config and supports create-with-consent + cover-first verify', async () => {
+    const x = await setup({ pageCount: 4 })
+    // Second book with the exact same image backend+model automatically inherits verified=true
+    const second = x.service.create(
+      { ...x.book.settings, protagonistName: '小朵', requestedPages: 4 },
+      { guardian: true, text: true, image: true, photo: false },
+    )
+    expect(second.consent?.guardian).toBe(true)
+    expect(second.consent?.text).toBe(true)
+    expect(second.consent?.image).toBe(true)
+    expect(x.service.detail(second.id).imageCapability.verified).toBe(true)
+
+    // A brand-new image backend starts unverified and can verify on the cover page directly (allowFirstVerify=true)
+    const freshImg = x.settings.createBackend({ kind: 'llm-image', name: '新图模型', llm: { baseUrl: 'https://fresh.example.invalid/v1', apiKey: '', model: 'fresh-img' } })
+    let third = x.service.create(
+      { ...x.book.settings, protagonistName: '小河', requestedPages: 4, imageBackendId: freshImg.id, imageModel: 'fresh-img' },
+      { guardian: true, text: true, image: true, photo: false },
+    )
+    expect(x.service.detail(third.id).imageCapability.verified).toBe(false)
+    const cTask = x.service.generateCharacter(third.id, third.revision, 'fresh-char')
+    await x.finish(cTask.taskIds)
+    third = x.service.lock(third.id, x.service.book(third.id).revision, x.books.getCharacter(third.id).referenceAssetId!)
+    const pTask = x.service.plan(third.id, third.revision, 'fresh-plan', false)
+    await x.finish(pTask.taskIds)
+    const afterPlan = x.service.detail(third.id)
+    x.service.confirmPlan(third.id, afterPlan.book.revision, afterPlan.book.planRevision)
+    const cover = afterPlan.pages.find((p) => p.pageNo === 0)!
+    // Without allowFirstVerify, still blocked (422)
+    expect(() => x.service.generate(third.id, afterPlan.book.planRevision, 'blocked-batch', [cover.id])).toThrow(expect.objectContaining({ status: 422 }))
+    // With allowFirstVerify on cover page, succeeds and marks fresh config verified globally
+    const coverRun = x.service.generate(third.id, afterPlan.book.planRevision, 'cover-verify', [cover.id], false, true)
+    await x.finish(coverRun.taskIds)
+    expect(x.service.detail(third.id).imageCapability.verified).toBe(true)
+  })
 })
 
 describe('storybook retry classification', () => {

@@ -10,7 +10,7 @@ import {
 import { formatLocalTime } from '../primitives'
 import { StorybookSetup } from './StorybookSetup'
 import { StorybookEditor } from './StorybookEditor'
-import { derivedStatusLabels, estimateImages, storybookError } from './storybookState'
+import { derivedStatusLabels, estimateImages, resolveDefaultModels, saveLastModelPicks, storybookError } from './storybookState'
 import storybookStyles from './storybook.css?raw'
 
 export interface StorybookTarget { bookId: string; pageId: string | null; key: string }
@@ -36,6 +36,7 @@ export function StorybookPage({ target, onOpenSettings, onDirtyChange }: {
   const [creating, setCreating] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [setup, setSetup] = useState<StorybookSettings | null>(null)
+  const [createConsent, setCreateConsent] = useState(true)
   const dirty = useRef(false)
   const alive = useRef(false)
   const creatingRef = useRef(false)
@@ -80,7 +81,16 @@ export function StorybookPage({ target, onOpenSettings, onDirtyChange }: {
     if (!setup || creatingRef.current) return
     creatingRef.current = true; setCreating(true); setError('')
     try {
-      const book = await createStorybook(setup)
+      saveLastModelPicks(setup)
+      const consent = createConsent
+        ? {
+            guardian: true,
+            text: Boolean(setup.textBackendId),
+            image: Boolean(setup.imageBackendId),
+            photo: false,
+          }
+        : undefined
+      const book = await createStorybook(setup, consent)
       if (!alive.current) return
       markDirty(false); setSetup(null); setBookId(book.id); setPageId(null)
     } catch (cause) { if (alive.current) setError(storybookError(cause)) }
@@ -145,7 +155,13 @@ export function StorybookPage({ target, onOpenSettings, onDirtyChange }: {
             type="button"
             className="pa-primary-button"
             disabled={creating || loading || Boolean(error)}
-            onClick={() => { if (!leave()) return; setShowTrash(false); setSetup({ ...defaultStorybookSettings }); markDirty(true) }}
+            onClick={() => {
+              if (!leave()) return
+              setShowTrash(false)
+              setCreateConsent(true)
+              setSetup({ ...defaultStorybookSettings, ...resolveDefaultModels(backends) })
+              markDirty(true)
+            }}
           >
             <Plus size={18} aria-hidden="true" />新建童话书
           </button>
@@ -164,10 +180,16 @@ export function StorybookPage({ target, onOpenSettings, onDirtyChange }: {
               <ArrowLeft aria-hidden="true" size={16} />返回作品库
             </button>
           </header>
-          <StorybookSetup settings={setup} onChange={setSetup} backends={backends} disabled={creating} onOpenSettings={onOpenSettings} />
-          <p className="pa-sb-hint">默认简体中文、4:5 竖版。计划图片：{estimateImages(setup.requestedPages + 2, setup.imageUnitPrice)}（含 1 张角色图）。新建只保存项目，不调用模型。</p>
+          <StorybookSetup settings={setup} onChange={setSetup} backends={backends} disabled={creating} onOpenSettings={onOpenSettings} compactAdvanced />
+          <label className="pa-sb-inline-check">
+            <input type="checkbox" checked={createConsent} disabled={creating} onChange={e => setCreateConsent(e.target.checked)} />
+            <span>
+              我是监护人或已获合法授权，同意所选文字/图片模型处理本次虚构故事设定与角色图（进入后可直接生成；上传原照时会单独确认）
+            </span>
+          </label>
+          <p className="pa-sb-hint">计划图片：{estimateImages(setup.requestedPages + 2, setup.imageUnitPrice)}（含 1 张角色图 + 1 张封面 + {setup.requestedPages} 张正文）。新建只保存项目，不调用模型。</p>
           <button type="button" className="pa-primary-button" disabled={creating || !setup.protagonistName.trim()} onClick={() => void create()}>
-            {creating ? '正在创建…' : '创建并设置角色'}
+            {creating ? '正在创建…' : '创建并进入第 1 步：生成角色'}
           </button>
         </section>
       ) : (

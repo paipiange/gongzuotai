@@ -94,7 +94,19 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
     const includeDeleted = body.includeDeleted === '1' || body.includeDeleted === 'true'
     return storybooks.list(limit, offset, query, sortRaw as StorybookSort, includeDeleted)
   })
-  route('create', 'POST', (body) => storybooks.create(body.settings))
+  route('create', 'POST', (body) => {
+    let initialConsent: { guardian: boolean; text: boolean; image: boolean; photo: boolean } | undefined
+    if (body.consent !== undefined) {
+      const c = object(body.consent)
+      initialConsent = {
+        guardian: boolean(c, 'guardian'),
+        text: boolean(c, 'text'),
+        image: boolean(c, 'image'),
+        photo: boolean(c, 'photo'),
+      }
+    }
+    return storybooks.create(body.settings, initialConsent)
+  })
   route('detail', 'GET', (body) => storybooks.detail(id(body, 'id')))
   route('progress', 'GET', (body) => {
     const detail = storybooks.detail(id(body))
@@ -257,7 +269,7 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
       if (!Array.isArray(body.pageIds) || !body.pageIds.length || body.pageIds.length > 21) throw new StorybookError('页列表须为 1–21 页')
       pageIds = body.pageIds.map((value) => id({ pageId: value }, 'pageId'))
     }
-    return storybooks.generate(id(body), integer(body, 'planRevision'), id(body, 'clientRequestId'), pageIds)
+    return storybooks.generate(id(body), integer(body, 'planRevision'), id(body, 'clientRequestId'), pageIds, body.force === true, body.allowFirstVerify === true)
   }, true)
   route('regenerate', 'POST', (body) => storybooks.regenerate(id(body), id(body, 'pageId'), integer(body, 'expectedRevision'), id(body, 'clientRequestId')), true)
   route('tasks', 'POST', (body) => {

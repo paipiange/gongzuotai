@@ -30,7 +30,10 @@ export const listStorybooks = (
   { signal },
 )
 export const getStorybook = (id: string, signal?: AbortSignal) => apiFetch<StorybookDetail>(`.storybook.detail?id=${encodeURIComponent(id)}`, { signal })
-export const createStorybook = (settings: StorybookSettings) => send<StorybookRecord>('create', { settings })
+export const createStorybook = (
+  settings: StorybookSettings,
+  consent?: { guardian: boolean; text: boolean; image: boolean; photo: boolean },
+) => send<StorybookRecord>('create', consent ? { settings, consent } : { settings })
 export const updateStorybook = (input: Revision & { settings: StorybookSettings }) => send<StorybookRecord>('update', input, 'PATCH')
 export const consentStorybook = (input: Revision & { guardian: boolean; text: boolean; image: boolean; photo: boolean }) => send<StorybookRecord>('consent', input)
 export const uploadStorybook = (input: Revision & { purpose: 'source' | 'reference'; dataUrl: string; guardian: true }) => send<StorybookRecord>('upload', input)
@@ -68,7 +71,13 @@ export const updateStorybookTranslation = (input: Revision & { pageId: string; l
 export const narrateStorybook = (input: { bookId: string; language: StorybookLanguage; voiceKey: string; pageIds?: string[]; clientRequestId: string; allowRemote?: boolean; force?: boolean }) => send<Tasks & { accepted: number; skipped: number }>('narrate', input)
 export const getStorybookReader = (bookId: string) => apiFetch<StorybookReaderPayload>(`.storybook.reader?${new URLSearchParams({ bookId })}`)
 export const saveStorybookReaderProgress = (input: { bookId: string; pageNo: number; language: StorybookDisplayLanguage; mode: StorybookViewMode }) => send<StorybookReaderProgress>('reader.progress', input)
-export const generateStorybook = (input: { bookId: string; planRevision: number; clientRequestId: string; pageIds?: string[] }) => send<Tasks & { accepted: number; skipped: number }>('generate', input)
+export const generateStorybook = (input: {
+  bookId: string
+  planRevision: number
+  clientRequestId: string
+  pageIds?: string[]
+  allowFirstVerify?: boolean
+}) => send<Tasks & { accepted: number; skipped: number }>('generate', input)
 export const regenerateStorybookPage = (input: Request & { pageId: string }) => send<Tasks>('regenerate', input)
 export const verifyStorybookReference = (input: Request) => send<Tasks>('reference.verify', input)
 export const controlStorybookTasks = (bookId: string, action: 'pause' | 'resume' | 'cancel' | 'retry', pageId?: string) => send<{ changed: number }>('tasks', { bookId, action, ...(pageId ? { pageId } : {}) })
