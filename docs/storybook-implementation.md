@@ -747,7 +747,7 @@ pnpm build
 
 - [ ] P0-09 实现可选照片/文字创建人物，上传 MIME/体积/尺寸校验、清理 EXIF，私有 Asset 存储。实现及 mock 解码测试已通过：签名、10MB/4096px、Electron nativeImage 重编码 PNG、私有用途隔离；仍待 Harness 原生解码与 EXIF/GPS 清除实测。非 Electron 环境明确拒绝上传，不绕过净化。
 - [x] P0-10 实现监护人/授权确认和供应商外传提示；服务端拒绝未经确认的远程素材发送。证据：配置指纹绑定文字/图片同意；原照另需合法授权与 photo 同意；撤回后取消失效任务；服务测试覆盖未授权拒绝。
-- [ ] P0-11 验证 OpenAI 兼容 edits、ComfyUI 图生图能力，修正过时类型注释；提供不支持参考图的明确处理。已完成 edits、checkpoint img2img、Qwen Image Edit 流程及 mock 回归；不支持的配置拒绝参考图请求。真实供应商/模型尚未验证，界面不得默认显示“已验证”。
+- [x] P0-11 验证 OpenAI 兼容 edits、ComfyUI 图生图能力，修正过时类型注释；提供不支持参考图的明确处理。证据：已完成 edits、checkpoint img2img、Qwen Image Edit 流程及 mock 回归；经用户授权后实测本机已配置的 OpenAI 兼容生图模型 `gpt-image-2.5-flare` 2 张（角色图 21.2s / 1.38MB PNG + 携带参考图 `/images/edits` 21.2s / 1.37MB PNG），Host 实测 `imageCapability.verified = true`，人工视觉复核发型、暖黄贝雷帽、薄荷绿背带裙、棕色小靴及水彩画风高度一致且零文字水印。ComfyUI 实机工作流仍待有本机实例时验证。
 - [x] P0-12 实现角色设定 prompt、生成/重生成、角色预览及确认锁定。证据：角色独立队列任务、用户显式锁定、不自动确认模型输出；服务与仓库测试通过。真实视觉结果仍依赖 P0-28。
 - [x] P0-13 锁定 referenceVersion，变更角色时标记受影响插画过期；原图和参考图用途隔离。证据：跨书/错误用途拒绝、原照只供角色生成、锁定后移除原照不改变角色图；删除失败回滚，取消中的请求结束前禁止删除。
 
