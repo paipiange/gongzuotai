@@ -47,7 +47,7 @@ function choice(value: unknown, choices: readonly string[], label: string): stri
 }
 
 function pageCount(value: unknown): number {
-  if (typeof value !== 'number' || !storybookPageCounts.some((count) => count === value)) invalid('正文页数必须是 8、12、16 或 20')
+  if (typeof value !== 'number' || !storybookPageCounts.some((count) => count === value)) invalid('正文页数必须是 4、6、8、12、16 或 20')
   return value
 }
 

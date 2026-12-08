@@ -37,7 +37,7 @@ describe('storybook settings validation', () => {
 })
 
 describe('strict StoryPlan validation and parsing', () => {
-  it.each([8, 12, 16, 20])('accepts one cover and exactly %s ordered story pages', (count) => {
+  it.each([4, 6, 8, 12, 16, 20])('accepts one cover and exactly %s ordered story pages', (count) => {
     expect(validateStoryPlan(plan(count), count)).toEqual(plan(count))
   })
 

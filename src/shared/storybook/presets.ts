@@ -26,7 +26,7 @@ export const storybookStyles = [
   { id: 'paper-cut', label: '趣味剪纸' },
 ] as const
 
-export const storybookPageCounts = [8, 12, 16, 20] as const
+export const storybookPageCounts = [4, 6, 8, 12, 16, 20] as const
 
 export const defaultStorybookSettings: StorybookSettings = {
   protagonistName: '小星',
