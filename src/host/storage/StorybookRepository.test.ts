@@ -6,7 +6,7 @@ import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { defaultStorybookSettings } from '../../shared/storybook/presets'
 import type { StoryPlan, StorybookOperation, StorybookTaskLink } from '../../shared/storybook/types'
-import { migrateDatabase, getSchemaVersion } from './migrations'
+import { migrateDatabase, getSchemaVersion, latestSchemaVersion } from './migrations'
 import type { PrivateAssetPurpose } from './assetRepository'
 import { StorybookRepository } from './StorybookRepository'
 import { TaskRepository } from './taskRepository'
@@ -73,8 +73,10 @@ function makePlan(): StoryPlan {
 describe('storybook v9 migration', () => {
   it('upgrades a genuine v8 schema without losing legacy tables or records and enforces foreign keys', () => {
     const { db, path } = open()
-    // Remove only v9 additions to reconstruct the full previous schema, not a mock database.
-    db.exec(`DROP INDEX idx_assets_private_book;
+    // Remove v9+ additions to reconstruct the full v8 schema, not a mock database.
+    db.exec(`DROP TABLE IF EXISTS storybook_exports;
+      DROP TABLE IF EXISTS storybook_page_revisions;
+      DROP INDEX idx_assets_private_book;
       ALTER TABLE assets DROP COLUMN private_purpose;
       ALTER TABLE assets DROP COLUMN private_book_id;
       DROP TABLE storybook_task_links; DROP TABLE storybook_pages;
@@ -91,7 +93,7 @@ describe('storybook v9 migration', () => {
     const snapshots = legacy.map((table) => db.prepare(`SELECT * FROM ${table}`).all())
     db.close()
     const upgraded = open(path)
-    expect(getSchemaVersion(upgraded.db)).toBe(9)
+    expect(getSchemaVersion(upgraded.db)).toBe(latestSchemaVersion)
     legacy.forEach((table, i) => expect(upgraded.db.prepare(`SELECT * FROM ${table}`).all()).toEqual(snapshots[i]))
     expect(upgraded.db.prepare('SELECT private_book_id, private_purpose FROM assets').get()).toEqual({ private_book_id: null, private_purpose: null })
     const book = upgraded.create()

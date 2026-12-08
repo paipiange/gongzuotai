@@ -5,6 +5,7 @@ interface Migration {
   name: string
   sql?: string
   apply?: (db: Database.Database) => void
+  foreignKeysOff?: boolean
 }
 
 const migrations: Migration[] = [
@@ -340,6 +341,73 @@ const migrations: Migration[] = [
       CREATE INDEX idx_assets_private_book ON assets(private_book_id);
     `,
   },
+  {
+    version: 10,
+    name: 'storybook-p1-revisions-exports',
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE storybook_pages_v10 (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_no INTEGER NOT NULL CHECK(page_no >= 0),
+        page_type TEXT NOT NULL CHECK(page_type IN ('cover','story')),
+        title TEXT NOT NULL,
+        body_text TEXT NOT NULL,
+        visual_brief TEXT NOT NULL,
+        character_ids_json TEXT NOT NULL,
+        scene TEXT NOT NULL,
+        composition TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        image_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        image_revision INTEGER NOT NULL DEFAULT 0,
+        text_revision INTEGER NOT NULL DEFAULT 1,
+        desired_image_version INTEGER NOT NULL DEFAULT 0,
+        generated_character_version INTEGER,
+        image_status TEXT NOT NULL DEFAULT 'idle' CHECK(image_status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK((page_no = 0 AND page_type = 'cover') OR (page_no > 0 AND page_type = 'story')),
+        UNIQUE(book_id, page_no)
+      );
+      INSERT INTO storybook_pages_v10 SELECT * FROM storybook_pages;
+      DROP TABLE storybook_pages;
+      ALTER TABLE storybook_pages_v10 RENAME TO storybook_pages;
+
+      CREATE TABLE storybook_page_revisions (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_id TEXT NOT NULL REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        revision_no INTEGER NOT NULL CHECK(revision_no > 0),
+        title TEXT NOT NULL,
+        body_text TEXT NOT NULL,
+        visual_brief TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        image_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        character_version INTEGER,
+        created_at TEXT NOT NULL,
+        UNIQUE(page_id, revision_no)
+      );
+      CREATE INDEX idx_storybook_page_revisions_page ON storybook_page_revisions(page_id, revision_no DESC);
+
+      CREATE TABLE storybook_exports (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        format TEXT NOT NULL CHECK(format IN ('pdf','html','zip','markdown')),
+        variant TEXT NOT NULL DEFAULT 'full' CHECK(variant IN ('full','images')),
+        file_name TEXT NOT NULL,
+        relative_path TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        book_revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','success','failed')),
+        error_message TEXT,
+        missing_pages_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_storybook_exports_book ON storybook_exports(book_id, created_at DESC);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0
@@ -356,10 +424,19 @@ export function migrateDatabase(db: Database.Database) {
 
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue
-    db.transaction(() => {
-      if (migration.sql) db.exec(migration.sql)
-      migration.apply?.(db)
-      db.pragma(`user_version = ${migration.version}`)
-    })()
+    if (migration.foreignKeysOff) db.pragma('foreign_keys = OFF')
+    try {
+      db.transaction(() => {
+        if (migration.sql) db.exec(migration.sql)
+        migration.apply?.(db)
+        if (migration.foreignKeysOff) {
+          const violations = db.pragma('foreign_key_check') as unknown[]
+          if (violations.length > 0) throw new Error(`Migration v${migration.version} foreign key check failed`)
+        }
+        db.pragma(`user_version = ${migration.version}`)
+      })()
+    } finally {
+      if (migration.foreignKeysOff) db.pragma('foreign_keys = ON')
+    }
   }
 }

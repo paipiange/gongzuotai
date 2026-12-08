@@ -1,5 +1,11 @@
 export type StorybookOperation = 'character' | 'plan' | 'illustration'
 export type StorybookImageStatus = 'idle' | 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled' | 'stale'
+export type StorybookLayoutId = 'portrait-4x5' | 'square'
+export type StorybookViewMode = 'single' | 'spread'
+export type StorybookDerivedStatus = 'empty' | 'editing' | 'generating' | 'partial_failure' | 'ready' | 'deleted'
+export type StorybookSort = 'updated_desc' | 'updated_asc' | 'created_desc' | 'title_asc'
+export type StorybookExportFormat = 'pdf' | 'html' | 'zip' | 'markdown'
+export type StorybookExportVariant = 'full' | 'images'
 
 export interface StorybookSettings {
   protagonistName: string
@@ -15,6 +21,8 @@ export interface StorybookSettings {
   imageModel: string
   consistency: 'reference' | 'text-only'
   imageUnitPrice: number | null
+  pageLayout?: StorybookLayoutId
+  viewMode?: StorybookViewMode
 }
 
 export interface StorybookConsent {
@@ -116,6 +124,53 @@ export interface StorybookTaskSummary {
   createdAt: string
 }
 
+export interface StorybookLibraryItem extends StorybookRecord {
+  coverAssetId: string | null
+  pageCount: number
+  successCount: number
+  activeCount: number
+  failedCount: number
+  staleCount: number
+  derivedStatus: StorybookDerivedStatus
+}
+
+export interface StorybookPagePatch {
+  title?: string
+  text?: string
+  visualBrief?: string
+  prompt?: string
+  markImageStale?: boolean
+}
+
+export interface StorybookPageRevision {
+  id: string
+  bookId: string
+  pageId: string
+  revisionNo: number
+  title: string
+  text: string
+  visualBrief: string
+  prompt: string
+  imageAssetId: string | null
+  characterVersion: number | null
+  createdAt: string
+}
+
+export interface StorybookExportRecord {
+  id: string
+  bookId: string
+  format: StorybookExportFormat
+  variant: StorybookExportVariant
+  fileName: string
+  relativePath: string
+  sizeBytes: number
+  bookRevision: number
+  status: 'running' | 'success' | 'failed'
+  errorMessage: string | null
+  missingPages: number[]
+  createdAt: string
+}
+
 export interface StorybookDetail {
   book: StorybookRecord
   character: StorybookCharacter
@@ -123,6 +178,8 @@ export interface StorybookDetail {
   tasks: StorybookTaskSummary[]
   progress: { total: number; success: number; failed: number; active: number; stale: number }
   imageCapability: { supported: boolean; verified: boolean; reason: string }
+  derivedStatus: StorybookDerivedStatus
+  exports?: StorybookExportRecord[]
 }
 
 export class StorybookError extends Error {

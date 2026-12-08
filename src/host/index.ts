@@ -127,7 +127,17 @@ export async function apply(ctx: Context, config: Config = {}) {
     })
 
   const generationQueue = new GenerationQueue(tasks, { concurrency: config.queueConcurrency ?? 2 })
-  const storybooks = new StorybookService({ db: storage.db, books: new StorybookRepository(storage.db), tasks, queue: generationQueue, assets, settings, llm: host.llm })
+  const storybooks = new StorybookService({
+    db: storage.db,
+    books: new StorybookRepository(storage.db),
+    tasks,
+    queue: generationQueue,
+    assets,
+    settings,
+    exports,
+    paths: storage.paths,
+    llm: host.llm,
+  })
   registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks })
   generationQueue.onTaskChange(() => storybooks.reconcile())
 

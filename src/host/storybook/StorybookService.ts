@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import type Database from 'better-sqlite3'
-import { StorybookError, type StorybookDetail, type StorybookRecord, type StorybookOperation, type StorybookTaskLink } from '../../shared/storybook/types'
+import {
+  StorybookError, type StorybookDetail, type StorybookExportRecord, type StorybookOperation,
+  type StorybookPagePatch, type StorybookRecord, type StorybookSort, type StorybookTaskLink,
+} from '../../shared/storybook/types'
 import { validateStorybookSettings, parseStoryPlan } from '../../shared/storybook/validation'
-import type { StorybookRepository } from '../storage/StorybookRepository'
+import { deriveStorybookStatus, type StorybookRepository } from '../storage/StorybookRepository'
 import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
-import type { AssetRepository } from '../storage/assetRepository'
+import type { AssetRepository, PrivateAssetPurpose } from '../storage/assetRepository'
+import type { ExportService } from '../storage/exportService'
+import { resolvePrivatePath, type StoragePaths } from '../storage/paths'
 import type { SettingsRepository } from '../storage/SettingsRepository'
 import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from '../queue/GenerationQueue'
 import type { ImageQueuePayload } from '../queue/generationHandlers'
@@ -15,6 +20,7 @@ import type { LlmService } from '../textgen/types'
 import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
 import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
 import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
+import { StorybookExportService, type StorybookExportOptions, type StorybookPdfEngine } from './StorybookExportService'
 
 export interface StorybookPlanPayload {
   mode: 'storybook-plan'
@@ -38,15 +44,24 @@ interface StorybookServiceDeps {
   queue: GenerationQueue
   assets: AssetRepository
   settings: SettingsRepository
+  exports?: ExportService
+  paths?: StoragePaths
+  pdfEngine?: StorybookPdfEngine
   llm?: LlmService
   decodeImage?: ImageDecoder
 }
 
 export class StorybookService {
-  constructor(private readonly deps: StorybookServiceDeps) {}
+  private readonly exportService: StorybookExportService | null
 
-  list(limit: number, offset: number, query: string) {
-    return this.deps.books.listBooks(limit, offset, query)
+  constructor(private readonly deps: StorybookServiceDeps) {
+    this.exportService = deps.exports && deps.paths
+      ? new StorybookExportService(deps.books, deps.assets, deps.exports, deps.paths, deps.pdfEngine)
+      : null
+  }
+
+  list(limit: number, offset: number, query: string, sort: StorybookSort = 'updated_desc', includeDeleted = false) {
+    return this.deps.books.listBooks(limit, offset, query, sort, includeDeleted)
   }
 
   create(settings: unknown) {
@@ -71,16 +86,19 @@ export class StorybookService {
       const task = this.deps.tasks.getById(link.taskId)
       return task ? [{ id: task.id, operation: link.operation, pageId: link.pageId, status: task.status, attempt: task.attempt, retryCount: task.retryCount, errorMessage: task.errorMessage, createdAt: task.createdAt }] : []
     })
+    const active = tasks.filter((task) => ['queued', 'running', 'paused'].includes(task.status)).length
     return {
       book, character: this.deps.books.getCharacter(id), pages, tasks,
       progress: {
-        total: book.settings.requestedPages + 1,
+        total: pages.length || (book.settings.requestedPages + 1),
         success: pages.filter((page) => page.imageStatus === 'success' && page.imageAssetId).length,
         failed: pages.filter((page) => page.imageStatus === 'failed').length,
-        active: tasks.filter((task) => ['queued', 'running', 'paused'].includes(task.status)).length,
+        active,
         stale: pages.filter((page) => page.imageStatus === 'stale').length,
       },
       imageCapability: this.capability(book),
+      derivedStatus: deriveStorybookStatus(book, pages, active),
+      exports: this.deps.books.listExports(id),
     }
   }
 
@@ -200,6 +218,125 @@ export class StorybookService {
     const book = this.deps.books.updatePagePrompt(id, pageId, revision, prompt)
     this.cancelObsolete(id)
     return book
+  }
+
+  updatePage(id: string, pageId: string, revision: number, patch: StorybookPagePatch) {
+    const book = this.deps.books.updatePage(id, pageId, revision, patch)
+    this.cancelObsolete(id)
+    return book
+  }
+
+  listPageRevisions(id: string, pageId: string) {
+    return this.deps.books.listPageRevisions(id, pageId)
+  }
+
+  restorePageRevision(id: string, pageId: string, revisionNo: number, revision: number) {
+    const book = this.deps.books.restorePageRevision(id, pageId, revisionNo, revision)
+    this.cancelObsolete(id)
+    return book
+  }
+
+  reorderPages(id: string, orderedPageIds: string[], revision: number) {
+    return this.deps.books.reorderPages(id, orderedPageIds, revision)
+  }
+
+  insertPage(id: string, revision: number, input: { afterPageId?: string | null; title?: string; text?: string; visualBrief?: string; prompt?: string }) {
+    return this.deps.books.insertPage(id, revision, input)
+  }
+
+  deletePage(id: string, pageId: string, revision: number) {
+    this.book(id, revision)
+    this.deps.books.getPage(id, pageId)
+    for (const link of this.deps.books.listTaskLinks(id)) {
+      if (link.pageId === pageId) this.deps.queue.cancel(link.taskId)
+    }
+    return this.deps.books.deletePage(id, pageId, revision)
+  }
+
+  duplicate(id: string) {
+    this.book(id)
+    const clonedAssetIds: string[] = []
+    try {
+      return this.deps.books.duplicateBook(id, (assetId: string, newBookId: string, purpose: PrivateAssetPurpose) => {
+        const original = this.deps.assets.getById(assetId)
+        if (!original || original.deletedAt || original.privateBookId !== id) return null
+        try {
+          const abs = this.deps.assets.resolveAbsolutePath(original)
+          if (!existsSync(abs)) return null
+          const copy = this.deps.assets.save({
+            kind: original.kind,
+            name: original.name,
+            mimeType: original.mimeType,
+            data: readFileSync(abs),
+            width: original.width,
+            height: original.height,
+            privateBookId: newBookId,
+            privatePurpose: purpose,
+          })
+          clonedAssetIds.push(copy.id)
+          return copy.id
+        } catch {
+          return null
+        }
+      })
+    } catch (error) {
+      for (const clonedId of clonedAssetIds) {
+        try { this.deps.assets.hardDelete(clonedId) } catch { /* ignore */ }
+      }
+      throw error
+    }
+  }
+
+  restore(id: string) {
+    return this.deps.books.restoreBook(id)
+  }
+
+  purge(id: string, confirmBookId: string) {
+    if (confirmBookId !== id) throw new StorybookError('请确认要永久删除的作品 ID', 400, 'storybook_purge_confirm')
+    const book = this.deps.books.getBook(id, true)
+    if (!book) throw new StorybookError('童话书不存在', 404)
+    if (this.exportService?.isExporting(id)) {
+      throw new StorybookError('该作品正在导出，请等待导出完成后再永久删除', 409, 'storybook_export_in_progress')
+    }
+    const links = this.deps.books.listTaskLinks(id)
+    for (const link of links) {
+      if (this.deps.queue.isExecuting(link.taskId)) {
+        this.deps.queue.cancel(link.taskId)
+        throw new StorybookError('仍有任务正在执行，已尝试取消，请等待任务停止后再永久删除', 409, 'storybook_tasks_executing')
+      }
+      this.deps.queue.cancel(link.taskId)
+    }
+    const { privateAssetIds, exportRelativePaths } = this.deps.books.purgeBook(id)
+    let deletedAssets = 0
+    let retainedSharedAssets = 0
+    for (const assetId of privateAssetIds) {
+      if (this.deps.assets.hardDelete(assetId)) deletedAssets++
+      else retainedSharedAssets++
+    }
+    let deletedExports = 0
+    if (this.deps.paths) {
+      for (const rel of exportRelativePaths) {
+        try {
+          const abs = resolvePrivatePath(this.deps.paths.root, rel)
+          if (existsSync(abs)) { unlinkSync(abs); deletedExports++ }
+        } catch { /* ignore */ }
+      }
+    }
+    return { ok: true, deletedAssets, retainedSharedAssets, deletedExports }
+  }
+
+  async exportBook(id: string, options: StorybookExportOptions): Promise<StorybookExportRecord> {
+    if (!this.exportService) throw new StorybookError('导出服务未初始化', 500, 'storybook_export_unavailable')
+    return this.exportService.exportBook(id, options)
+  }
+
+  listExports(id: string): StorybookExportRecord[] {
+    return this.deps.books.listExports(id)
+  }
+
+  downloadExport(exportId: string) {
+    if (!this.exportService) throw new StorybookError('导出服务未初始化', 500, 'storybook_export_unavailable')
+    return this.exportService.readExportFile(exportId)
   }
 
   generate(id: string, planRevision: number, requestId: string, pageIds?: string[], force = false) {

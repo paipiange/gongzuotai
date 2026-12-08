@@ -1,11 +1,22 @@
-import type { StorybookDetail, StorybookImageStatus, StorybookSettings } from '../../../shared/storybook/types'
+import type { StorybookDerivedStatus, StorybookDetail, StorybookImageStatus, StorybookSettings } from '../../../shared/storybook/types'
 import { HostError } from '../hostClient/client'
 
 export const imageStatusLabels: Record<StorybookImageStatus, string> = {
   idle: '待生成', queued: '排队中', running: '生成中', paused: '已暂停', success: '已完成', failed: '失败', cancelled: '已取消', stale: '旧版本 · 待重绘',
 }
+export const derivedStatusLabels: Record<StorybookDerivedStatus, string> = {
+  empty: '待规划',
+  editing: '编辑中',
+  generating: '生成中',
+  partial_failure: '部分失败',
+  ready: '已完本',
+  deleted: '回收站',
+}
 export const activeTask = (status: string) => status === 'queued' || status === 'running' || status === 'paused'
-export const settingsEqual = (a: StorybookSettings, b: StorybookSettings) => (Object.keys(a) as Array<keyof StorybookSettings>).every(key => a[key] === b[key])
+export const settingsEqual = (a: StorybookSettings, b: StorybookSettings) => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof StorybookSettings>
+  return [...keys].every((key) => a[key] === b[key])
+}
 export function selectedPage(detail: StorybookDetail, pageId: string | null) {
   return detail.pages.find(page => page.bookId === detail.book.id && page.id === pageId)
     ?? detail.pages.filter(page => page.bookId === detail.book.id).sort((a, b) => a.pageNo - b.pageNo)[0]

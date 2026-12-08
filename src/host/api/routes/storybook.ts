@@ -1,4 +1,4 @@
-import { StorybookError } from '../../../shared/storybook/types'
+import { StorybookError, type StorybookExportFormat, type StorybookExportVariant, type StorybookLayoutId, type StorybookSort } from '../../../shared/storybook/types'
 import { json, type ApiDeps, type RegisterRoute } from './shared'
 
 function object(value: unknown): Record<string, unknown> {
@@ -48,7 +48,10 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) throw new StorybookError('分页参数无效')
     const query = typeof body.query === 'string' ? body.query : ''
     if (query.length > 200) throw new StorybookError('搜索词过长')
-    return storybooks.list(limit, offset, query)
+    const sortRaw = typeof body.sort === 'string' ? body.sort : 'updated_desc'
+    if (!['updated_desc', 'updated_asc', 'created_desc', 'title_asc'].includes(sortRaw)) throw new StorybookError('排序参数无效')
+    const includeDeleted = body.includeDeleted === '1' || body.includeDeleted === 'true'
+    return storybooks.list(limit, offset, query, sortRaw as StorybookSort, includeDeleted)
   })
   route('create', 'POST', (body) => storybooks.create(body.settings))
   route('detail', 'GET', (body) => storybooks.detail(id(body, 'id')))
@@ -78,6 +81,58 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
   route('prompt', 'PATCH', (body) => {
     if (typeof body.prompt !== 'string' || !body.prompt.trim() || body.prompt.length > 4000) throw new StorybookError('画面提示词须为 1–4000 字符')
     return storybooks.prompt(id(body), id(body, 'pageId'), integer(body, 'expectedRevision'), body.prompt)
+  })
+  route('page', 'PATCH', (body) => {
+    const patch = object(body.patch)
+    return storybooks.updatePage(id(body), id(body, 'pageId'), integer(body, 'expectedRevision'), patch)
+  })
+  route('page.revisions', 'GET', (body) => storybooks.listPageRevisions(id(body), id(body, 'pageId')))
+  route('page.restore', 'POST', (body) => storybooks.restorePageRevision(id(body), id(body, 'pageId'), integer(body, 'revisionNo'), integer(body, 'expectedRevision')))
+  route('page.reorder', 'POST', (body) => {
+    if (!Array.isArray(body.orderedPageIds) || !body.orderedPageIds.length || body.orderedPageIds.length > 40) throw new StorybookError('排序页列表无效')
+    const orderedPageIds = body.orderedPageIds.map((value) => id({ pageId: value }, 'pageId'))
+    return storybooks.reorderPages(id(body), orderedPageIds, integer(body, 'expectedRevision'))
+  })
+  route('page.insert', 'POST', (body) => {
+    const afterPageId = body.afterPageId === undefined || body.afterPageId === null ? null : id(body, 'afterPageId')
+    return storybooks.insertPage(id(body), integer(body, 'expectedRevision'), {
+      afterPageId,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      text: typeof body.text === 'string' ? body.text : undefined,
+      visualBrief: typeof body.visualBrief === 'string' ? body.visualBrief : undefined,
+      prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+    })
+  })
+  route('page.delete', 'DELETE', (body) => storybooks.deletePage(id(body), id(body, 'pageId'), integer(body, 'expectedRevision')))
+  route('duplicate', 'POST', (body) => storybooks.duplicate(id(body)))
+  route('restore', 'POST', (body) => storybooks.restore(id(body)))
+  route('purge', 'DELETE', (body) => storybooks.purge(id(body), id(body, 'confirmBookId')))
+  route('exports', 'GET', (body) => ({ exports: storybooks.listExports(id(body)) }))
+  route('export', 'POST', (body) => {
+    const format = body.format
+    if (format !== 'pdf' && format !== 'html' && format !== 'zip' && format !== 'markdown') throw new StorybookError('导出格式不受支持')
+    const variant = body.variant === undefined ? 'full' : body.variant
+    if (variant !== 'full' && variant !== 'images') throw new StorybookError('导出包类型不受支持')
+    const layout = body.layout === undefined ? undefined : body.layout
+    if (layout !== undefined && layout !== 'portrait-4x5' && layout !== 'square') throw new StorybookError('导出排版比例不受支持')
+    const allowDraft = body.allowDraft === true
+    return storybooks.exportBook(id(body), {
+      format: format as StorybookExportFormat,
+      variant: variant as StorybookExportVariant,
+      layout: layout as StorybookLayoutId | undefined,
+      allowDraft,
+    })
+  })
+  route('export.download', 'GET', (body) => {
+    const { record, data, mimeType } = storybooks.downloadExport(id(body, 'exportId'))
+    return new Response(new Uint8Array(data), {
+      headers: {
+        'Content-Type': mimeType,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(record.fileName)}`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
   })
   route('generate', 'POST', (body) => {
     let pageIds: string[] | undefined

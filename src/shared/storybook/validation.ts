@@ -1,5 +1,5 @@
 import { storybookAgeBands, storybookPageCounts, storybookStyles, storybookThemes } from './presets'
-import { StorybookError, type StoryBible, type StoryPlan, type StoryPlanPage, type StorybookSettings } from './types'
+import { StorybookError, type StoryBible, type StoryPlan, type StoryPlanPage, type StorybookPagePatch, type StorybookSettings } from './types'
 
 export const MAX_STORY_PLAN_LENGTH = 120_000
 
@@ -52,14 +52,20 @@ function pageCount(value: unknown): number {
 }
 
 export function validateStorybookSettings(value: unknown): StorybookSettings {
-  const data = object(value, [
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('童话书设置必须是对象')
+  const requiredKeys = [
     'protagonistName', 'description', 'ageBand', 'theme', 'customTheme', 'style', 'requestedPages',
     'textBackendId', 'textModel', 'imageBackendId', 'imageModel', 'consistency', 'imageUnitPrice',
-  ], '童话书设置')
+  ] as const
+  const optionalKeys = ['pageLayout', 'viewMode'] as const
+  const allowedKeys = [...requiredKeys, ...optionalKeys] as readonly string[]
+  const data = value as Record<string, unknown>
+  if (Object.keys(data).some((key) => !allowedKeys.includes(key))
+    || requiredKeys.some((key) => !Object.hasOwn(data, key))) invalid('童话书设置字段不完整或含未知字段')
   const theme = choice(data.theme, storybookThemes.map((item) => item.id), '主题')
   const price = data.imageUnitPrice
   if (price !== null && (typeof price !== 'number' || !Number.isFinite(price) || price < 0)) invalid('图片单价必须为空或非负有限数字')
-  return {
+  const result: StorybookSettings = {
     protagonistName: validateStorybookText(data.protagonistName, '主角昵称', 40),
     description: validateStorybookText(data.description, '虚构角色描述', 2000, true),
     ageBand: choice(data.ageBand, storybookAgeBands.map((item) => item.id), '年龄段'),
@@ -74,6 +80,33 @@ export function validateStorybookSettings(value: unknown): StorybookSettings {
     consistency: choice(data.consistency, ['reference', 'text-only'], '一致性模式') as StorybookSettings['consistency'],
     imageUnitPrice: price as number | null,
   }
+  if (data.pageLayout !== undefined) {
+    result.pageLayout = choice(data.pageLayout, ['portrait-4x5', 'square'], '页面排版比例') as StorybookSettings['pageLayout']
+  }
+  if (data.viewMode !== undefined) {
+    result.viewMode = choice(data.viewMode, ['single', 'spread'], '预览模式') as StorybookSettings['viewMode']
+  }
+  return result
+}
+
+export function validatePagePatch(value: unknown): StorybookPagePatch {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('页面编辑参数必须是对象')
+  const allowed = ['title', 'text', 'visualBrief', 'prompt', 'markImageStale']
+  const data = value as Record<string, unknown>
+  if (Object.keys(data).some((key) => !allowed.includes(key))) invalid('页面编辑包含未知字段')
+  const patch: StorybookPagePatch = {}
+  if (data.title !== undefined) patch.title = validateStorybookText(data.title, '页标题', 120)
+  if (data.text !== undefined) patch.text = validateStorybookText(data.text, '页正文', 1000)
+  if (data.visualBrief !== undefined) patch.visualBrief = validateStorybookText(data.visualBrief, '画面描述', 4000)
+  if (data.prompt !== undefined) patch.prompt = validateStorybookText(data.prompt, '插画提示词', 4000)
+  if (data.markImageStale !== undefined) {
+    if (typeof data.markImageStale !== 'boolean') invalid('markImageStale 必须为布尔值')
+    patch.markImageStale = data.markImageStale
+  }
+  if (patch.title === undefined && patch.text === undefined && patch.visualBrief === undefined && patch.prompt === undefined && patch.markImageStale === undefined) {
+    invalid('未提供任何可更新的页面字段')
+  }
+  return patch
 }
 
 function strings(value: unknown, label: string, maxItems: number, maxLength: number, minItems = 1): string[] {

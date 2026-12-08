@@ -1,4 +1,8 @@
-import type { StorybookDetail, StorybookRecord, StorybookSettings } from '../../../shared/storybook/types'
+import type {
+  StorybookDetail, StorybookExportFormat, StorybookExportRecord, StorybookExportVariant,
+  StorybookLayoutId, StorybookLibraryItem, StorybookPagePatch, StorybookPageRecord,
+  StorybookPageRevision, StorybookRecord, StorybookSettings, StorybookSort,
+} from '../../../shared/storybook/types'
 import { apiFetch, BASE } from './client'
 
 type Revision = { bookId: string; expectedRevision: number }
@@ -6,7 +10,23 @@ type Request = Revision & { clientRequestId: string }
 type Tasks = { taskIds: string[] }
 const send = <T>(path: string, body: object, method = 'POST') => apiFetch<T>(`.storybook.${path}`, { method, body: JSON.stringify(body) })
 
-export const listStorybooks = (limit = 20, offset = 0, query = '', signal?: AbortSignal) => apiFetch<{ items: StorybookRecord[]; total: number }>(`.storybook.list?${new URLSearchParams({ limit: String(limit), offset: String(offset), query })}`, { signal })
+export const listStorybooks = (
+  limit = 20,
+  offset = 0,
+  query = '',
+  signal?: AbortSignal,
+  sort: StorybookSort = 'updated_desc',
+  includeDeleted = false,
+) => apiFetch<{ items: StorybookLibraryItem[]; total: number }>(
+  `.storybook.list?${new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    query,
+    ...(sort !== 'updated_desc' ? { sort } : {}),
+    ...(includeDeleted ? { includeDeleted: '1' } : {}),
+  })}`,
+  { signal },
+)
 export const getStorybook = (id: string, signal?: AbortSignal) => apiFetch<StorybookDetail>(`.storybook.detail?id=${encodeURIComponent(id)}`, { signal })
 export const createStorybook = (settings: StorybookSettings) => send<StorybookRecord>('create', { settings })
 export const updateStorybook = (input: Revision & { settings: StorybookSettings }) => send<StorybookRecord>('update', input, 'PATCH')
@@ -19,6 +39,18 @@ export const unlockStorybookCharacter = (input: Revision) => send<StorybookRecor
 export const planStorybook = (input: Request & { replaceExisting: boolean }) => send<Tasks>('plan', input)
 export const confirmStorybookPlan = (input: Revision & { planRevision: number }) => send<StorybookRecord>('plan.confirm', input)
 export const updateStorybookPrompt = (input: Revision & { pageId: string; prompt: string }) => send<StorybookRecord>('prompt', input, 'PATCH')
+export const updateStorybookPage = (input: Revision & { pageId: string; patch: StorybookPagePatch }) => send<StorybookRecord>('page', input, 'PATCH')
+export const listStorybookPageRevisions = (bookId: string, pageId: string) => apiFetch<{ revisions: StorybookPageRevision[]; totalImageBytes: number }>(`.storybook.page.revisions?${new URLSearchParams({ bookId, pageId })}`)
+export const restoreStorybookPageRevision = (input: Revision & { pageId: string; revisionNo: number }) => send<StorybookRecord>('page.restore', input)
+export const reorderStorybookPages = (input: Revision & { orderedPageIds: string[] }) => send<StorybookRecord>('page.reorder', input)
+export const insertStorybookPage = (input: Revision & { afterPageId?: string | null; title?: string; text?: string; visualBrief?: string; prompt?: string }) => send<{ book: StorybookRecord; page: StorybookPageRecord }>('page.insert', input)
+export const deleteStorybookPage = (input: Revision & { pageId: string }) => send<StorybookRecord>('page.delete', input, 'DELETE')
+export const duplicateStorybook = (bookId: string) => send<StorybookRecord>('duplicate', { bookId })
+export const restoreStorybook = (bookId: string) => send<StorybookRecord>('restore', { bookId })
+export const purgeStorybook = (bookId: string) => send<{ ok: true; deletedAssets: number; retainedSharedAssets: number; deletedExports: number }>('purge', { bookId, confirmBookId: bookId }, 'DELETE')
+export const exportStorybook = (input: { bookId: string; format: StorybookExportFormat; variant?: StorybookExportVariant; layout?: StorybookLayoutId; allowDraft?: boolean }) => send<StorybookExportRecord>('export', input)
+export const listStorybookExports = (bookId: string) => apiFetch<{ exports: StorybookExportRecord[] }>(`.storybook.exports?${new URLSearchParams({ bookId })}`)
+export const storybookExportDownloadUrl = (exportId: string) => `${BASE}.storybook.export.download?${new URLSearchParams({ exportId })}`
 export const generateStorybook = (input: { bookId: string; planRevision: number; clientRequestId: string; pageIds?: string[] }) => send<Tasks & { accepted: number; skipped: number }>('generate', input)
 export const regenerateStorybookPage = (input: Request & { pageId: string }) => send<Tasks>('regenerate', input)
 export const verifyStorybookReference = (input: Request) => send<Tasks>('reference.verify', input)

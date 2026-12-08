@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { PrivateAssetPurpose } from './assetRepository'
 import {
-  StorybookError, type StorybookCharacter, type StorybookConsent, type StorybookOperation,
-  type StorybookPageRecord, type StorybookRecord, type StorybookSettings, type StorybookTaskLink,
+  StorybookError, type StorybookCharacter, type StorybookConsent, type StorybookDerivedStatus,
+  type StorybookExportFormat, type StorybookExportRecord, type StorybookExportVariant,
+  type StorybookLibraryItem, type StorybookOperation, type StorybookPagePatch,
+  type StorybookPageRecord, type StorybookPageRevision, type StorybookRecord,
+  type StorybookSettings, type StorybookSort, type StorybookTaskLink,
 } from '../../shared/storybook/types'
-import { validateStoryBible, validateStorybookSettings, validateStorybookText, validateStoryPlan } from '../../shared/storybook/validation'
+import { validatePagePatch, validateStoryBible, validateStorybookSettings, validateStorybookText, validateStoryPlan } from '../../shared/storybook/validation'
 
 const bookColumns = `id, title, settings_json AS settingsJson, consent_json AS consentJson,
   story_bible_json AS storyBibleJson, revision, plan_revision AS planRevision,
@@ -22,6 +25,28 @@ const pageColumns = `id, book_id AS bookId, page_no AS pageNo, page_type AS page
 const linkColumns = `task_id AS taskId, book_id AS bookId, page_id AS pageId, character_id AS characterId,
   operation, input_revision AS inputRevision, target_version AS targetVersion,
   plan_revision AS planRevision, character_version AS characterVersion, applied_at AS appliedAt`
+const revisionColumns = `id, book_id AS bookId, page_id AS pageId, revision_no AS revisionNo, title,
+  body_text AS text, visual_brief AS visualBrief, prompt, image_asset_id AS imageAssetId,
+  character_version AS characterVersion, created_at AS createdAt`
+const exportColumns = `id, book_id AS bookId, format, variant, file_name AS fileName,
+  relative_path AS relativePath, size_bytes AS sizeBytes, book_revision AS bookRevision,
+  status, error_message AS errorMessage, missing_pages_json AS missingPagesJson, created_at AS createdAt`
+
+const MAX_PAGE_REVISIONS = 20
+const MAX_STORY_PAGES = 40
+
+export function deriveStorybookStatus(
+  book: Pick<StorybookRecord, 'deletedAt' | 'planRevision'>,
+  pages: ReadonlyArray<Pick<StorybookPageRecord, 'imageStatus' | 'imageAssetId'>>,
+  activeTaskCount: number,
+): StorybookDerivedStatus {
+  if (book.deletedAt) return 'deleted'
+  if (activeTaskCount > 0 || pages.some((p) => ['queued', 'running', 'paused'].includes(p.imageStatus))) return 'generating'
+  if (!pages.length) return book.planRevision > 0 ? 'editing' : 'empty'
+  if (pages.some((p) => p.imageStatus === 'failed')) return 'partial_failure'
+  if (pages.every((p) => p.imageStatus === 'success' && Boolean(p.imageAssetId))) return 'ready'
+  return 'editing'
+}
 
 type BookRow = Omit<StorybookRecord, 'settings' | 'consent' | 'storyBible'> & {
   settingsJson: string; consentJson: string | null; storyBibleJson: string | null
@@ -68,6 +93,18 @@ function mapPage(row: PageRow): StorybookPageRecord {
   return { ...page, characterIds: ids as string[] }
 }
 
+type ExportRow = Omit<StorybookExportRecord, 'missingPages'> & { missingPagesJson: string }
+
+function mapExport(row: ExportRow): StorybookExportRecord {
+  const { missingPagesJson, ...rest } = row
+  let missingPages: number[] = []
+  try {
+    const parsed = JSON.parse(missingPagesJson) as unknown
+    if (Array.isArray(parsed)) missingPages = parsed.filter((n): n is number => typeof n === 'number' && Number.isInteger(n))
+  } catch { /* ignore */ }
+  return { ...rest, missingPages }
+}
+
 export class StorybookRepository {
   constructor(private readonly db: Database.Database) {}
 
@@ -92,15 +129,52 @@ export class StorybookRepository {
     return row ? mapBook(row) : null
   }
 
-  listBooks(limit = 20, offset = 0, query = ''): { items: StorybookRecord[]; total: number } {
+  listBooks(
+    limit = 20,
+    offset = 0,
+    query = '',
+    sort: StorybookSort = 'updated_desc',
+    includeDeleted = false,
+  ): { items: StorybookLibraryItem[]; total: number } {
     if (!Number.isInteger(limit) || !Number.isInteger(offset) || limit < 1 || offset < 0
       || typeof query !== 'string' || query.length > 200) throw new StorybookError('分页或搜索参数不合法')
+    const orderBy: Record<StorybookSort, string> = {
+      updated_desc: 'updated_at DESC, rowid DESC',
+      updated_asc: 'updated_at ASC, rowid ASC',
+      created_desc: 'created_at DESC, rowid DESC',
+      title_asc: 'title COLLATE NOCASE ASC, updated_at DESC',
+    }
+    const order = orderBy[sort]
+    if (!order) throw new StorybookError('排序参数不合法')
     const pattern = `%${query.trim().replace(/[\\%_]/g, (match) => `\\${match}`)}%`
-    const where = `deleted_at IS NULL AND title LIKE @pattern ESCAPE '\\'`
+    const deletedClause = includeDeleted ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL'
+    const where = `${deletedClause} AND (title LIKE @pattern ESCAPE '\\' OR COALESCE(json_extract(settings_json, '$.protagonistName'), '') LIKE @pattern ESCAPE '\\')`
     const rows = this.db.prepare(`SELECT ${bookColumns} FROM storybooks WHERE ${where}
-      ORDER BY updated_at DESC, rowid DESC LIMIT @limit OFFSET @offset`).all({ pattern, limit: Math.min(limit, 100), offset }) as BookRow[]
+      ORDER BY ${order} LIMIT @limit OFFSET @offset`).all({ pattern, limit: Math.min(limit, 100), offset }) as BookRow[]
     const { total } = this.db.prepare(`SELECT COUNT(*) AS total FROM storybooks WHERE ${where}`).get({ pattern }) as { total: number }
-    return { items: rows.map(mapBook), total }
+    const items: StorybookLibraryItem[] = rows.map((row) => {
+      const book = mapBook(row)
+      const pages = (this.db.prepare(`SELECT page_no AS pageNo, image_asset_id AS imageAssetId, image_status AS imageStatus FROM storybook_pages WHERE book_id = ? ORDER BY page_no`)
+        .all(book.id) as Array<{ pageNo: number; imageAssetId: string | null; imageStatus: StorybookPageRecord['imageStatus'] }>)
+      const { activeCount } = this.db.prepare(`SELECT COUNT(*) AS activeCount FROM storybook_task_links l
+        JOIN tasks t ON t.id = l.task_id
+        WHERE l.book_id = ? AND t.status IN ('queued','running','paused')`).get(book.id) as { activeCount: number }
+      const cover = pages.find((p) => p.pageNo === 0)
+      const successCount = pages.filter((p) => p.imageStatus === 'success' && p.imageAssetId).length
+      const failedCount = pages.filter((p) => p.imageStatus === 'failed').length
+      const staleCount = pages.filter((p) => p.imageStatus === 'stale').length
+      return {
+        ...book,
+        coverAssetId: cover?.imageAssetId ?? null,
+        pageCount: pages.length,
+        successCount,
+        activeCount,
+        failedCount,
+        staleCount,
+        derivedStatus: deriveStorybookStatus(book, pages, activeCount),
+      }
+    })
+    return { items, total }
   }
 
   getCharacter(bookId: string): StorybookCharacter {
@@ -129,6 +203,20 @@ export class StorybookRepository {
       const characterChanged = settings.description !== book.settings.description || settings.style !== book.settings.style
         || settings.protagonistName !== book.settings.protagonistName || settings.ageBand !== book.settings.ageBand
       if (character.lockedAt && characterChanged) conflict('请先解锁角色，再修改角色描述、昵称、年龄或画风')
+      const layoutOnlyChange = !characterChanged
+        && settings.theme === book.settings.theme
+        && settings.customTheme === book.settings.customTheme
+        && settings.requestedPages === book.settings.requestedPages
+        && settings.textBackendId === book.settings.textBackendId
+        && settings.textModel === book.settings.textModel
+        && settings.imageBackendId === book.settings.imageBackendId
+        && settings.imageModel === book.settings.imageModel
+        && settings.consistency === book.settings.consistency
+        && settings.imageUnitPrice === book.settings.imageUnitPrice
+      if (layoutOnlyChange) {
+        this.db.prepare('UPDATE storybooks SET settings_json = ? WHERE id = ?').run(JSON.stringify(settings), bookId)
+        return this.bumpRevision(bookId)
+      }
       this.db.prepare(`UPDATE storybooks SET settings_json = ?, consent_json = NULL WHERE id = ?`).run(JSON.stringify(settings), bookId)
       this.db.prepare(`UPDATE storybook_characters SET description = ?, desired_version = desired_version + 1,
         reference_asset_id = CASE WHEN ? THEN NULL ELSE reference_asset_id END, updated_at = ? WHERE book_id = ?`)
@@ -219,10 +307,155 @@ export class StorybookRepository {
       const book = this.requireRevision(bookId, expectedRevision)
       const page = this.getPage(bookId, pageId)
       if (page.prompt === prompt) return book
+      this.snapshotPageRevision(page)
       this.db.prepare(`UPDATE storybook_pages SET prompt = ?, desired_image_version = desired_image_version + 1,
         image_status = CASE WHEN image_asset_id IS NULL THEN 'idle' ELSE 'stale' END,
         last_error = NULL, updated_at = ? WHERE id = ?`).run(prompt, now(), pageId)
       this.db.prepare('UPDATE storybooks SET confirmed_plan_revision = 0 WHERE id = ?').run(bookId)
+      return this.bumpRevision(bookId)
+    })
+  }
+
+  updatePage(bookId: string, pageId: string, expectedRevision: number, rawPatch: StorybookPagePatch): StorybookRecord {
+    const patch = validatePagePatch(rawPatch)
+    return this.transaction(() => {
+      const book = this.requireRevision(bookId, expectedRevision)
+      const page = this.getPage(bookId, pageId)
+      const nextTitle = patch.title ?? page.title
+      const nextText = patch.text ?? page.text
+      const nextBrief = patch.visualBrief ?? page.visualBrief
+      const nextPrompt = patch.prompt ?? page.prompt
+      const textChanged = nextTitle !== page.title || nextText !== page.text
+      const visualChanged = nextBrief !== page.visualBrief || nextPrompt !== page.prompt || patch.markImageStale === true
+      if (!textChanged && !visualChanged) return book
+      this.snapshotPageRevision(page)
+      const nextTextRevision = textChanged ? page.textRevision + 1 : page.textRevision
+      const nextDesiredImageVersion = visualChanged ? page.desiredImageVersion + 1 : page.desiredImageVersion
+      const nextImageStatus = visualChanged
+        ? (page.imageAssetId ? 'stale' : 'idle')
+        : page.imageStatus
+      this.db.prepare(`UPDATE storybook_pages SET title = ?, body_text = ?, visual_brief = ?, prompt = ?,
+        text_revision = ?, desired_image_version = ?, image_status = ?,
+        last_error = CASE WHEN ? THEN NULL ELSE last_error END, updated_at = ? WHERE id = ? AND book_id = ?`)
+        .run(nextTitle, nextText, nextBrief, nextPrompt, nextTextRevision, nextDesiredImageVersion, nextImageStatus, Number(visualChanged), now(), pageId, bookId)
+      if (page.pageNo === 0 && patch.title !== undefined) {
+        this.db.prepare('UPDATE storybooks SET title = ? WHERE id = ?').run(nextTitle, bookId)
+      }
+      return this.bumpRevision(bookId)
+    })
+  }
+
+  listPageRevisions(bookId: string, pageId: string): { revisions: StorybookPageRevision[]; totalImageBytes: number } {
+    this.getPage(bookId, pageId)
+    const revisions = this.db.prepare(`SELECT ${revisionColumns} FROM storybook_page_revisions
+      WHERE book_id = ? AND page_id = ? ORDER BY revision_no DESC`).all(bookId, pageId) as StorybookPageRevision[]
+    const { totalBytes } = this.db.prepare(`SELECT COALESCE(SUM(a.size_bytes), 0) AS totalBytes FROM (
+        SELECT DISTINCT image_asset_id FROM storybook_page_revisions WHERE book_id = ? AND page_id = ? AND image_asset_id IS NOT NULL
+      ) r JOIN assets a ON a.id = r.image_asset_id AND a.deleted_at IS NULL`).get(bookId, pageId) as { totalBytes: number }
+    return { revisions, totalImageBytes: totalBytes }
+  }
+
+  restorePageRevision(bookId: string, pageId: string, revisionNo: number, expectedRevision: number): StorybookRecord {
+    if (!Number.isSafeInteger(revisionNo) || revisionNo <= 0) throw new StorybookError('历史版本号无效')
+    return this.transaction(() => {
+      this.requireRevision(bookId, expectedRevision)
+      const page = this.getPage(bookId, pageId)
+      const target = this.db.prepare(`SELECT ${revisionColumns} FROM storybook_page_revisions
+        WHERE book_id = ? AND page_id = ? AND revision_no = ?`).get(bookId, pageId, revisionNo) as StorybookPageRevision | undefined
+      if (!target) throw new StorybookError('指定的页面历史版本不存在', 404, 'storybook_revision_not_found')
+      this.snapshotPageRevision(page)
+      let restoredImageId: string | null = null
+      if (target.imageAssetId) {
+        try {
+          this.requireImage(target.imageAssetId, bookId, 'illustration')
+          restoredImageId = target.imageAssetId
+        } catch {
+          restoredImageId = null
+        }
+      }
+      const nextStatus: StorybookPageRecord['imageStatus'] = restoredImageId ? 'success' : 'idle'
+      this.db.prepare(`UPDATE storybook_pages SET title = ?, body_text = ?, visual_brief = ?, prompt = ?,
+        image_asset_id = ?, generated_character_version = ?, image_status = ?, last_error = NULL,
+        text_revision = text_revision + 1, desired_image_version = desired_image_version + 1, updated_at = ?
+        WHERE id = ? AND book_id = ?`)
+        .run(target.title, target.text, target.visualBrief, target.prompt, restoredImageId, target.characterVersion, nextStatus, now(), pageId, bookId)
+      if (page.pageNo === 0) {
+        this.db.prepare('UPDATE storybooks SET title = ? WHERE id = ?').run(target.title, bookId)
+      }
+      return this.bumpRevision(bookId)
+    })
+  }
+
+  reorderPages(bookId: string, orderedStoryPageIds: string[], expectedRevision: number): StorybookRecord {
+    return this.transaction(() => {
+      this.requireRevision(bookId, expectedRevision)
+      const pages = this.getPages(bookId)
+      const storyPages = pages.filter((p) => p.pageType === 'story')
+      if (!storyPages.length) conflict('当前没有可排序的正文页')
+      if (orderedStoryPageIds.length !== storyPages.length
+        || new Set(orderedStoryPageIds).size !== storyPages.length
+        || orderedStoryPageIds.some((id) => !storyPages.some((p) => p.id === id))) {
+        throw new StorybookError('排序页列表必须包含本书全部正文页且不能重复，封面固定在第 0 页')
+      }
+      const unchanged = storyPages.every((page, idx) => page.id === orderedStoryPageIds[idx])
+      if (unchanged) return this.requireBook(bookId)
+      const timestamp = now()
+      const shift = this.db.prepare('UPDATE storybook_pages SET page_no = ?, updated_at = ? WHERE id = ? AND book_id = ?')
+      // Two-phase renumber avoids UNIQUE(book_id, page_no) conflicts.
+      orderedStoryPageIds.forEach((id, idx) => shift.run(1001 + idx, timestamp, id, bookId))
+      orderedStoryPageIds.forEach((id, idx) => shift.run(idx + 1, timestamp, id, bookId))
+      return this.bumpRevision(bookId)
+    })
+  }
+
+  insertPage(
+    bookId: string,
+    expectedRevision: number,
+    input: { afterPageId?: string | null; title?: string; text?: string; visualBrief?: string; prompt?: string },
+  ): { book: StorybookRecord; page: StorybookPageRecord } {
+    return this.transaction(() => {
+      const book = this.requireRevision(bookId, expectedRevision)
+      const pages = this.getPages(bookId)
+      const storyPages = pages.filter((p) => p.pageType === 'story')
+      if (!pages.length || !pages.some((p) => p.pageType === 'cover')) conflict('请先生成故事分镜，再插入页面')
+      if (storyPages.length >= MAX_STORY_PAGES) throw new StorybookError(`单本童话书最多支持 ${MAX_STORY_PAGES} 页正文`, 422)
+      let insertAfterNo = storyPages.length
+      if (input.afterPageId) {
+        const anchor = this.getPage(bookId, input.afterPageId)
+        insertAfterNo = anchor.pageNo
+      }
+      const title = validateStorybookText(input.title?.trim() || `新的一页`, '页标题', 120)
+      const text = validateStorybookText(input.text?.trim() || `${book.settings.protagonistName}继续向前走，迎来一段新的发现。`, '页正文', 1000)
+      const visualBrief = validateStorybookText(input.visualBrief?.trim() || `${book.settings.protagonistName}在温暖柔和的绘本场景中探索`, '画面描述', 4000)
+      const prompt = validateStorybookText(input.prompt?.trim() || visualBrief, '插画提示词', 4000)
+      const timestamp = now()
+      const toShift = storyPages.filter((p) => p.pageNo > insertAfterNo).sort((a, b) => b.pageNo - a.pageNo)
+      const shift = this.db.prepare('UPDATE storybook_pages SET page_no = ?, updated_at = ? WHERE id = ? AND book_id = ?')
+      for (const p of toShift) shift.run(1000 + p.pageNo + 1, timestamp, p.id, bookId)
+      const newPageId = randomUUID()
+      this.db.prepare(`INSERT INTO storybook_pages (id, book_id, page_no, page_type, title, body_text,
+        visual_brief, character_ids_json, scene, composition, prompt, created_at, updated_at)
+        VALUES (?, ?, ?, 'story', ?, ?, ?, '["hero"]', 'story', 'medium', ?, ?, ?)`)
+        .run(newPageId, bookId, insertAfterNo + 1, title, text, visualBrief, prompt, timestamp, timestamp)
+      for (const p of toShift) shift.run(p.pageNo + 1, timestamp, p.id, bookId)
+      const updated = this.bumpRevision(bookId)
+      return { book: updated, page: this.getPage(bookId, newPageId) }
+    })
+  }
+
+  deletePage(bookId: string, pageId: string, expectedRevision: number): StorybookRecord {
+    return this.transaction(() => {
+      this.requireRevision(bookId, expectedRevision)
+      const page = this.getPage(bookId, pageId)
+      if (page.pageType === 'cover' || page.pageNo === 0) conflict('封面不能删除')
+      const storyPages = this.getPages(bookId).filter((p) => p.pageType === 'story')
+      if (storyPages.length <= 1) conflict('至少需要保留 1 页正文')
+      this.db.prepare('DELETE FROM storybook_pages WHERE id = ? AND book_id = ?').run(pageId, bookId)
+      const remaining = this.getPages(bookId).filter((p) => p.pageType === 'story')
+      const timestamp = now()
+      const shift = this.db.prepare('UPDATE storybook_pages SET page_no = ?, updated_at = ? WHERE id = ? AND book_id = ?')
+      remaining.forEach((p, idx) => shift.run(1001 + idx, timestamp, p.id, bookId))
+      remaining.forEach((p, idx) => shift.run(idx + 1, timestamp, p.id, bookId))
       return this.bumpRevision(bookId)
     })
   }
@@ -234,6 +467,136 @@ export class StorybookRepository {
       this.db.prepare(`UPDATE storybook_characters SET desired_version = desired_version + 1 WHERE book_id = ?`).run(bookId)
       this.db.prepare(`UPDATE storybooks SET deleted_at = ?, updated_at = ?, revision = revision + 1, consent_json = NULL WHERE id = ?`).run(now(), now(), bookId)
     })
+  }
+
+  restoreBook(bookId: string): StorybookRecord {
+    return this.transaction(() => {
+      const book = this.getBook(bookId, true)
+      if (!book) missing()
+      if (!book.deletedAt) conflict('作品未被删除，无需恢复')
+      this.db.prepare('UPDATE storybooks SET deleted_at = NULL, updated_at = ?, revision = revision + 1 WHERE id = ?').run(now(), bookId)
+      return this.requireBook(bookId)
+    })
+  }
+
+  duplicateBook(
+    bookId: string,
+    cloneAsset: (assetId: string, newBookId: string, purpose: PrivateAssetPurpose) => string | null,
+  ): StorybookRecord {
+    return this.transaction(() => {
+      const source = this.requireBook(bookId)
+      const character = this.getCharacter(bookId)
+      const pages = this.getPages(bookId)
+      const newBookId = randomUUID()
+      const timestamp = now()
+      const copyTitle = `${source.title || `${source.settings.protagonistName}的童话书`}（副本）`.slice(0, 120)
+      this.db.prepare(`INSERT INTO storybooks (id, title, settings_json, consent_json, story_bible_json,
+        revision, plan_revision, desired_plan_version, confirmed_plan_revision, created_at, updated_at)
+        VALUES (?, ?, ?, NULL, ?, 1, ?, ?, ?, ?, ?)`)
+        .run(
+          newBookId, copyTitle, JSON.stringify(source.settings),
+          source.storyBible ? JSON.stringify(source.storyBible) : null,
+          source.planRevision, source.desiredPlanVersion, source.confirmedPlanRevision,
+          timestamp, timestamp,
+        )
+      // Do NOT copy original uploaded photo across books; clone canonical reference illustration only.
+      const clonedRef = character.referenceAssetId ? cloneAsset(character.referenceAssetId, newBookId, 'reference') : null
+      this.db.prepare(`INSERT INTO storybook_characters (id, book_id, description, source_asset_id,
+        reference_asset_id, reference_version, desired_version, locked_at, created_at, updated_at)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`)
+        .run(
+          randomUUID(), newBookId, character.description, clonedRef,
+          clonedRef ? character.referenceVersion : 0, character.desiredVersion,
+          clonedRef ? character.lockedAt : null, timestamp, timestamp,
+        )
+      const insertPage = this.db.prepare(`INSERT INTO storybook_pages (id, book_id, page_no, page_type, title, body_text,
+        visual_brief, character_ids_json, scene, composition, prompt, image_asset_id, image_revision, text_revision,
+        desired_image_version, generated_character_version, image_status, last_error, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
+      for (const page of pages) {
+        const clonedImg = page.imageAssetId ? cloneAsset(page.imageAssetId, newBookId, 'illustration') : null
+        const status: StorybookPageRecord['imageStatus'] = clonedImg
+          ? (page.imageStatus === 'stale' ? 'stale' : 'success')
+          : 'idle'
+        insertPage.run(
+          randomUUID(), newBookId, page.pageNo, page.pageType, page.title, page.text,
+          page.visualBrief, JSON.stringify(page.characterIds), page.scene, page.composition, page.prompt,
+          clonedImg, clonedImg ? page.imageRevision : 0, page.textRevision,
+          page.desiredImageVersion, clonedImg ? page.generatedCharacterVersion : null,
+          status, timestamp, timestamp,
+        )
+      }
+      return this.requireBook(newBookId)
+    })
+  }
+
+  purgeBook(bookId: string): { taskIds: string[]; privateAssetIds: string[]; exportRelativePaths: string[] } {
+    return this.transaction(() => {
+      const book = this.getBook(bookId, true)
+      if (!book) missing()
+      const taskIds = (this.db.prepare('SELECT task_id AS taskId FROM storybook_task_links WHERE book_id = ?').all(bookId) as Array<{ taskId: string }>).map((r) => r.taskId)
+      const privateAssetIds = (this.db.prepare('SELECT id FROM assets WHERE private_book_id = ?').all(bookId) as Array<{ id: string }>).map((r) => r.id)
+      const exportRelativePaths = (this.db.prepare("SELECT relative_path AS relativePath FROM storybook_exports WHERE book_id = ? AND relative_path != ''").all(bookId) as Array<{ relativePath: string }>).map((r) => r.relativePath)
+
+      // Scrub private payloads/results from linked task history so deleted book assets are unreferenced and private prompts are removed.
+      for (const taskId of taskIds) {
+        this.db.prepare(`UPDATE tasks SET queue_payload_json = NULL, result_json = '{}',
+          input_json = json_object('origin', json_object('kind', 'storybook', 'id', ?, 'label', '已永久删除的童话书'))
+          WHERE id = ?`).run(bookId, taskId)
+      }
+      // Clear FK from assets.private_book_id before deleting storybooks row; caller will safely hardDelete unreferenced assets.
+      this.db.prepare('UPDATE assets SET private_book_id = NULL, private_purpose = NULL, deleted_at = COALESCE(deleted_at, ?) WHERE private_book_id = ?').run(now(), bookId)
+      this.db.prepare('DELETE FROM storybooks WHERE id = ?').run(bookId)
+      return { taskIds, privateAssetIds, exportRelativePaths }
+    })
+  }
+
+  createExportRecord(input: {
+    id: string
+    bookId: string
+    format: StorybookExportFormat
+    variant: StorybookExportVariant
+    fileName: string
+    bookRevision: number
+    missingPages?: number[]
+  }): StorybookExportRecord {
+    const timestamp = now()
+    this.db.prepare(`INSERT INTO storybook_exports (id, book_id, format, variant, file_name, relative_path,
+      size_bytes, book_revision, status, error_message, missing_pages_json, created_at)
+      VALUES (?, ?, ?, ?, ?, '', 0, ?, 'running', NULL, ?, ?)`)
+      .run(input.id, input.bookId, input.format, input.variant, input.fileName, input.bookRevision, JSON.stringify(input.missingPages ?? []), timestamp)
+    return this.getExportById(input.id)!
+  }
+
+  finishExportRecord(
+    id: string,
+    patch: { status: 'success' | 'failed'; relativePath?: string; sizeBytes?: number; errorMessage?: string | null; fileName?: string; missingPages?: number[] },
+  ): StorybookExportRecord | null {
+    this.db.prepare(`UPDATE storybook_exports SET status = ?, relative_path = COALESCE(?, relative_path),
+      size_bytes = COALESCE(?, size_bytes), error_message = ?, file_name = COALESCE(?, file_name),
+      missing_pages_json = COALESCE(?, missing_pages_json) WHERE id = ?`)
+      .run(
+        patch.status,
+        patch.relativePath ?? null,
+        patch.sizeBytes ?? null,
+        patch.errorMessage ?? null,
+        patch.fileName ?? null,
+        patch.missingPages ? JSON.stringify(patch.missingPages) : null,
+        id,
+      )
+    return this.getExportById(id)
+  }
+
+  listExports(bookId: string, limit = 30): StorybookExportRecord[] {
+    this.requireBook(bookId)
+    const rows = this.db.prepare(`SELECT ${exportColumns} FROM storybook_exports WHERE book_id = ?
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(bookId, Math.min(Math.max(limit, 1), 100)) as ExportRow[]
+    return rows.map(mapExport)
+  }
+
+  getExportById(exportId: string): StorybookExportRecord | null {
+    const row = this.db.prepare(`SELECT ${exportColumns} FROM storybook_exports WHERE id = ?`).get(exportId) as ExportRow | undefined
+    return row ? mapExport(row) : null
   }
 
   /** Call together with tasks.enqueue + linkTask inside transaction(). */
@@ -374,6 +737,10 @@ export class StorybookRepository {
         this.db.prepare('UPDATE storybook_characters SET reference_asset_id = ?, updated_at = ? WHERE id = ?')
           .run(imageId, now(), link.characterId)
       } else {
+        const currentPage = this.getPage(link.bookId, link.pageId!)
+        if (currentPage.imageAssetId && currentPage.imageAssetId !== imageId) {
+          this.snapshotPageRevision(currentPage)
+        }
         this.db.prepare(`UPDATE storybook_pages SET image_asset_id = ?, image_revision = ?, generated_character_version = ?,
           image_status = 'success', last_error = NULL, updated_at = ? WHERE id = ? AND book_id = ?`)
           .run(imageId, link.targetVersion, link.characterVersion, now(), link.pageId, link.bookId)
@@ -406,6 +773,21 @@ export class StorybookRepository {
         this.invalidatePlan(character.bookId)
       }
     })
+  }
+
+  private snapshotPageRevision(page: StorybookPageRecord): void {
+    const { maxNo } = this.db.prepare('SELECT COALESCE(MAX(revision_no), 0) AS maxNo FROM storybook_page_revisions WHERE page_id = ?').get(page.id) as { maxNo: number }
+    this.db.prepare(`INSERT INTO storybook_page_revisions (id, book_id, page_id, revision_no, title, body_text,
+      visual_brief, prompt, image_asset_id, character_version, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        randomUUID(), page.bookId, page.id, maxNo + 1, page.title, page.text,
+        page.visualBrief, page.prompt, page.imageAssetId, page.generatedCharacterVersion, now(),
+      )
+    // Retain at most MAX_PAGE_REVISIONS per page to bound storage growth.
+    this.db.prepare(`DELETE FROM storybook_page_revisions WHERE page_id = ? AND revision_no NOT IN (
+      SELECT revision_no FROM storybook_page_revisions WHERE page_id = ? ORDER BY revision_no DESC LIMIT ?
+    )`).run(page.id, page.id, MAX_PAGE_REVISIONS)
   }
 
   private requireBook(bookId: string): StorybookRecord { return this.getBook(bookId) ?? missing() }
