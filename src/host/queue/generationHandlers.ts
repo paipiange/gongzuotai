@@ -8,6 +8,8 @@ import { generateText, generateTextDirect, type TextGenRequest } from '../textge
 import { providerRouteOf, type LlmService } from '../textgen/types'
 import { generateVideo, type VideoEngine, type VideoGenRequest } from '../videogen/videoGenService'
 import { QueueTaskError, type GenerationQueue } from './GenerationQueue'
+import { SerialGate } from './SerialGate'
+import { isLocalHttpUrl } from '../storybook/StorybookNarrationService'
 import { storybookQueueError, type StorybookService } from '../storybook/StorybookService'
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
@@ -50,6 +52,19 @@ export interface GenerationHandlerDeps {
 }
 
 export function registerGenerationHandlers(queue: GenerationQueue, deps: GenerationHandlerDeps): GenerationQueue {
+  const localImageGate = new SerialGate()
+
+  const isLocalImageBackend = (backendId?: string, provider?: ProviderId): boolean => {
+    if (backendId) {
+      const b = deps.settings.listBackends().find((item) => item.id === backendId)
+      if (!b) return false
+      if (b.kind === 'comfyui') return true
+      if (b.kind === 'llm-image' && b.llm?.baseUrl) return isLocalHttpUrl(b.llm.baseUrl)
+      return false
+    }
+    return provider === 'comfyui'
+  }
+
   queue.register('image', async (task, context) => {
     const isStorybook = task.queuePayload?.mode === 'storybook-image'
     try {
@@ -76,9 +91,12 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
         ...(referenceDataUrls.length === 1 ? { image: referenceDataUrls[0] } : {}),
         ...(referenceDataUrls.length > 0 ? { images: referenceDataUrls } : {}),
       } as ImageGenRequest
-      const generated = payload.backendId
-        ? await imageGen.generateByBackend(payload.backendId, request, context.signal)
-        : await imageGen.generate(payload.provider ?? 'llm', request, context.signal)
+      const runImageCall = () => (payload.backendId
+        ? imageGen.generateByBackend(payload.backendId, request, context.signal)
+        : imageGen.generate(payload.provider ?? 'llm', request, context.signal))
+      const generated = isLocalImageBackend(payload.backendId, payload.provider)
+        ? await localImageGate.run(runImageCall, context.signal)
+        : await runImageCall()
       context.signal.throwIfAborted()
       if (storybook && generated.length !== 1) throw new QueueTaskError('每页必须返回且仅返回一张真实插画', 'storybook_image_count', false)
       for (const image of generated) {

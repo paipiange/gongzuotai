@@ -1122,6 +1122,49 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
                           ) : (
                             <p className="pa-sb-hint">本页尚无与当前正文版本匹配的 {ttsLang} 语音。</p>
                           )}
+                          {(() => {
+                            const narrationTasks = tasks.filter((t) => t.operation === 'narration')
+                            const okCount = narrationTasks.filter((t) => t.status === 'success').length
+                            const failCount = narrationTasks.filter((t) => t.status === 'failed').length
+                            const runCount = narrationTasks.filter((t) => activeTask(t.status)).length
+                            const statusText = (s: string) => ({ queued: '排队中', running: '合成中', paused: '已暂停', success: '成功', failed: '失败', cancelled: '已取消' })[s] ?? s
+                            return (
+                              <div className="pa-sb-tts-log">
+                                <div className="pa-sb-heading">
+                                  <span className="pa-sb-hint">
+                                    配音任务日志（本机 TTS 自动 1 并发串行防卡顿）：成功 {okCount} · 失败 {failCount} · 队列中 {runCount}（完整日志见左侧「生成记录 → 语音」）
+                                  </span>
+                                  {failCount > 0 && (
+                                    <button
+                                      type="button"
+                                      className="pa-secondary-button"
+                                      disabled={blocked || dirty}
+                                      onClick={() => void run(() => api.controlStorybookTasks(bookId, 'retry'), res => `已重试 ${res.changed} 个失败任务。`)}
+                                    >
+                                      重试失败配音
+                                    </button>
+                                  )}
+                                </div>
+                                {narrationTasks.length > 0 && (
+                                  <ul className="pa-sb-task-list">
+                                    {[...narrationTasks].reverse().slice(0, 12).map((task) => {
+                                      const target = pages.find((p) => p.id === task.pageId)
+                                      const pageAudio = (detail.audio ?? []).find((a) => a.pageId === task.pageId && a.status === 'success')
+                                      return (
+                                        <li key={task.id}>
+                                          <strong>{target ? (target.pageNo === 0 ? '封面' : `第 ${target.pageNo} 页`) : '配音'}</strong>
+                                          <span data-status={task.status}>{statusText(task.status)}</span>
+                                          {task.status === 'success' && pageAudio && <small>{(pageAudio.durationMs / 1000).toFixed(1)} 秒</small>}
+                                          <small>{formatLocalTime(task.createdAt)} · 尝试 {task.attempt}</small>
+                                          {task.errorMessage && <p className="pa-sb-error">{task.errorMessage}</p>}
+                                        </li>
+                                      )
+                                    })}
+                                  </ul>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
                       </details>
                     </>
@@ -1166,19 +1209,24 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
             </button>
           ))}
         </div>
-        <p className="pa-sb-hint">预计初次制作 {estimateImages(settings.requestedPages + 2, settings.imageUnitPrice)}：1 张角色图 + 1 张封面 + {settings.requestedPages} 张正文。最大 2 个图片任务并发；关闭页面不会停止 Host 任务。</p>
+        <p className="pa-sb-hint">预计初次制作 {estimateImages(settings.requestedPages + 2, settings.imageUnitPrice)}：1 张角色图 + 1 张封面 + {settings.requestedPages} 张正文。本机 ComfyUI 与本机 TTS 自动 1 并发串行执行（云端图片最多 2 并发）；关闭页面不会停止 Host 任务。</p>
         <details>
           <summary>后台任务记录（{tasks.length}）</summary>
           {tasks.length ? (
             <ul className="pa-sb-task-list">
-              {tasks.map(task => (
-                <li key={task.id}>
-                  <strong>{({ character: '角色 / 能力验证', plan: '故事分镜', illustration: '插画', translation: '双语翻译', narration: '有声朗读' })[task.operation]}</strong>
-                  <span>{task.status} · 尝试 {task.attempt} · 重试 {task.retryCount}</span>
-                  {task.pageId && <button type="button" className="pa-secondary-button" disabled={!pages.some(p => p.id === task.pageId)} onClick={() => choosePage(task.pageId!)}>定位页面</button>}
-                  {task.errorMessage && <p className="pa-sb-error">{task.errorMessage}</p>}
-                </li>
-              ))}
+              {[...tasks].reverse().map(task => {
+                const target = pages.find((p) => p.id === task.pageId)
+                const statusLabel = ({ queued: '排队中', running: '进行中', paused: '已暂停', success: '成功', failed: '失败', cancelled: '已取消' })[task.status] ?? task.status
+                return (
+                  <li key={task.id}>
+                    <strong>{({ character: '角色 / 能力验证', plan: '故事分镜', illustration: '插画', translation: '双语翻译', narration: '有声朗读' })[task.operation]}{target ? ` · ${target.pageNo === 0 ? '封面' : `第 ${target.pageNo} 页`}` : ''}</strong>
+                    <span data-status={task.status}>{statusLabel}</span>
+                    <small>{formatLocalTime(task.createdAt)} · 尝试 {task.attempt} · 重试 {task.retryCount}</small>
+                    {task.pageId && <button type="button" className="pa-secondary-button" disabled={!pages.some(p => p.id === task.pageId)} onClick={() => choosePage(task.pageId!)}>定位页面</button>}
+                    {task.errorMessage && <p className="pa-sb-error">{task.errorMessage}</p>}
+                  </li>
+                )
+              })}
             </ul>
           ) : <p>还没有提交任务。</p>}
         </details>

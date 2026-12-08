@@ -23,7 +23,7 @@ import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen
 import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
 import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
 import { StorybookExportService, type StorybookExportOptions, type StorybookPdfEngine } from './StorybookExportService'
-import { CustomHttpTtsProvider, parseVoiceKey, StorybookNarrationEngine } from './StorybookNarrationService'
+import { buildSpokenText, CustomHttpTtsProvider, parseVoiceKey, StorybookNarrationEngine } from './StorybookNarrationService'
 import { buildTranslationPrompt, parseTranslationResult } from './StorybookTranslationService'
 
 export interface StorybookPlanPayload {
@@ -436,16 +436,48 @@ export class StorybookService {
   async previewTts(input: { text: string; language: StorybookLanguage; voiceKey: string }) {
     const trimmed = input.text.trim()
     if (!trimmed || trimmed.length > 300) throw new StorybookError('试听文本须为 1–300 字符')
-    const result = await this.narrationEngine.synthesizeByVoiceKey({
-      text: trimmed,
-      language: input.language,
-      voiceKey: input.voiceKey,
+    const startedAt = Date.now()
+    const logTask = this.deps.tasks.start({
+      kind: 'audio',
+      modelId: input.voiceKey,
+      input: {
+        mode: 'tts-preview',
+        language: input.language,
+        voiceKey: input.voiceKey,
+        spokenText: trimmed,
+      },
     })
-    return {
-      mimeType: result.mimeType,
-      durationMs: result.durationMs,
-      isLocal: result.isLocal,
-      dataUrl: `data:${result.mimeType};base64,${result.data.toString('base64')}`,
+    try {
+      const result = await this.narrationEngine.synthesizeByVoiceKey({
+        text: trimmed,
+        language: input.language,
+        voiceKey: input.voiceKey,
+      })
+      const elapsedMs = Date.now() - startedAt
+      this.deps.tasks.markSuccess(logTask.id, {
+        audio: {
+          language: input.language,
+          voiceKey: input.voiceKey,
+          durationMs: result.durationMs,
+          mimeType: result.mimeType,
+          bytes: result.data.byteLength,
+          isLocal: result.isLocal,
+          spokenText: trimmed,
+        },
+        elapsedMs,
+      })
+      return {
+        mimeType: result.mimeType,
+        durationMs: result.durationMs,
+        isLocal: result.isLocal,
+        dataUrl: `data:${result.mimeType};base64,${result.data.toString('base64')}`,
+      }
+    } catch (error) {
+      const elapsedMs = Date.now() - startedAt
+      const code = error instanceof StorybookError ? error.code : 'storybook_tts_preview_failed'
+      const msg = error instanceof Error ? error.message : '语音试听失败'
+      this.deps.tasks.markFailed(logTask.id, code, msg, { elapsedMs })
+      throw error
     }
   }
 
@@ -657,13 +689,13 @@ export class StorybookService {
       const book = this.book(link.bookId)
       const payload = task.queuePayload as unknown as StorybookNarrationPayload
       const page = this.deps.books.getPage(book.id, payload.pageId)
-      let spokenText = `${page.title}。${page.text}`
+      let spokenText = buildSpokenText(page.title, page.text, 'zh-CN')
       if (payload.language === 'en-US') {
         const tr = this.deps.books.getTranslation(page.id, 'en-US')
         if (!tr || tr.status !== 'success' || tr.translationRevision !== payload.sourceTextRevision) {
           throw new StorybookError('英文译文已变化或不可用，请重新生成朗读', 409, 'storybook_stale')
         }
-        spokenText = `${tr.title}. ${tr.text}`
+        spokenText = buildSpokenText(tr.title, tr.text, 'en-US')
       } else if (page.textRevision !== payload.sourceTextRevision) {
         throw new StorybookError('页面正文已更新，旧朗读任务已过期', 409, 'storybook_stale')
       }
@@ -673,7 +705,7 @@ export class StorybookService {
         throw new StorybookError('未确认远程语音服务数据处理授权', 403, 'storybook_tts_remote_consent')
       }
       const startedAt = Date.now()
-      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(90_000)])
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(180_000)])
       const synth = await this.narrationEngine.synthesizeByVoiceKey({
         text: spokenText,
         language: payload.language,
@@ -695,6 +727,11 @@ export class StorybookService {
           language: payload.language,
           voiceKey: payload.voiceKey,
           durationMs: synth.durationMs,
+          mimeType: synth.mimeType,
+          bytes: synth.data.byteLength,
+          isLocal: provider.isLocal,
+          pageNo: page.pageNo,
+          spokenText,
         },
         elapsedMs: Date.now() - startedAt,
       }
@@ -950,8 +987,8 @@ export function storybookQueueError(error: unknown): QueueTaskError {
   const status = cause?.status ?? Number(/(?:HTTP|error)\s*(\d{3})/i.exec(message)?.[1] ?? 0)
   const retryable = status ? status === 429 || (status >= 500 && status < 600)
     : cause?.retryable ?? (/timeout|timed out|超时|fetch failed|network|ECONN|无法连接/i.test(message) || cause?.name === 'TimeoutError')
-  const isLocalComfyOom = /^ComfyUI 显存或系统虚拟内存不足/.test(message)
-  const safeMessage = isLocalComfyOom
+  const isSafeLocalDiagnostic = /^(ComfyUI 显存或系统虚拟内存不足|Windows 本地语音合成失败|Edge TTS 合成失败|TTS )/.test(message)
+  const safeMessage = isSafeLocalDiagnostic
     ? message
     : status ? `供应商返回 HTTP ${status}，${retryable ? '将按队列重试上限重试' : '请检查授权、模型或参数'}` : retryable ? '供应商连接失败或超时，将按队列上限重试' : '生成失败，请检查模型配置和参考图能力后重试'
   return new QueueTaskError(safeMessage, status ? `upstream_${status}` : 'storybook_generation', retryable, {}, Number.isFinite(cause?.retryAfterMs) ? Math.max(0, Math.min(cause.retryAfterMs!, 86_400_000)) : 0)

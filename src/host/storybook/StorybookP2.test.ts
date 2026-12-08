@@ -17,9 +17,10 @@ import type { LlmService } from '../textgen/types'
 import { StorybookService } from './StorybookService'
 import { findPdfBrowser, HeadlessChromiumPdfEngine, type StorybookPdfEngine } from './StorybookExportService'
 import {
-  buildVoiceKey, CustomHttpTtsProvider, EdgeOnlineTtsProvider, isLocalHttpUrl, parseWavDurationMs,
+  buildSpokenText, buildVoiceKey, CustomHttpTtsProvider, EdgeOnlineTtsProvider, isLocalHttpUrl, parseWavDurationMs,
   renderCustomTtsBody, StorybookNarrationEngine, WindowsSapiTtsProvider, type StorybookTtsProvider,
 } from './StorybookNarrationService'
+import { SerialGate } from '../queue/SerialGate'
 import { parseTranslationResult } from './StorybookTranslationService'
 
 const TINY_PNG = Buffer.from(
@@ -456,5 +457,74 @@ describe('Custom HTTP & OpenAI-compatible TTS backends', () => {
       server.close()
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('normalizes spoken text cleanly without duplicate punctuation or raw line-break glitches', () => {
+    expect(buildSpokenText('森林醒来了！', '大树舒展枝叶。\n小星笑了。', 'zh-CN')).toBe('森林醒来了！大树舒展枝叶。小星笑了。')
+    expect(buildSpokenText('草丛里的亮光', '小星沿着林间小路散步\n发现一颗种子', 'zh-CN')).toBe('草丛里的亮光。小星沿着林间小路散步，发现一颗种子')
+    expect(buildSpokenText('小星走进森林', '小星走进森林，看见小兔子。', 'zh-CN')).toBe('小星走进森林，看见小兔子。')
+    expect(buildSpokenText('Morning Light', 'Little Star woke up.\nBirds sang.', 'en-US')).toBe('Morning Light. Little Star woke up. Birds sang.')
+  })
+
+  it('strictly serializes concurrent local TTS synthesis (concurrency = 1) and supports aborting waiters', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const slowLocal: StorybookTtsProvider = {
+      id: 'local-slow',
+      label: 'Local Slow',
+      isLocal: true,
+      async listVoices() {
+        return [{ id: 'v1', providerId: 'local-slow', language: 'zh-CN', label: 'V1', isLocal: true, available: true }]
+      },
+      async getStatus() {
+        return { id: 'local-slow', label: 'Local Slow', isLocal: true, available: true, hint: '', voices: await this.listVoices() }
+      },
+      async synthesize() {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise((r) => setTimeout(r, 40))
+        inFlight--
+        return { data: makeTinyWav(300), mimeType: 'audio/wav', durationMs: 300 }
+      },
+    }
+    const engine = new StorybookNarrationEngine([slowLocal])
+    const key = buildVoiceKey('local-slow', 'v1', 1.0)
+    await Promise.all([
+      engine.synthesizeByVoiceKey({ text: '第一页测试文本', language: 'zh-CN', voiceKey: key }),
+      engine.synthesizeByVoiceKey({ text: '第二页测试文本', language: 'zh-CN', voiceKey: key }),
+      engine.synthesizeByVoiceKey({ text: '第三页测试文本', language: 'zh-CN', voiceKey: key }),
+    ])
+    expect(maxInFlight).toBe(1)
+
+    // Waiting task aborts cleanly without deadlocking the gate
+    const gate = new SerialGate()
+    const ac = new AbortController()
+    const first = gate.run(async () => { await new Promise((r) => setTimeout(r, 40)); return 'ok-1' })
+    const second = gate.run(async () => 'should-not-run', ac.signal)
+    ac.abort()
+    await expect(second).rejects.toThrow(/取消/)
+    expect(await first).toBe('ok-1')
+    expect(gate.isBusy).toBe(false)
+  })
+
+  it('records both success and failure logs in tasks table for TTS preview and narration', async () => {
+    const h = await setupP2Harness()
+    const zhKey = buildVoiceKey('mock-local', 'zh-local', 1.0)
+
+    const previewRes = await h.service.previewTts({ text: '小星试听一段故事。', language: 'zh-CN', voiceKey: zhKey })
+    expect(previewRes.durationMs).toBeGreaterThan(0)
+
+    await expect(
+      h.service.previewTts({ text: '无效引擎失败测试', language: 'zh-CN', voiceKey: buildVoiceKey('missing-tts', 'v1', 1.0) }),
+    ).rejects.toThrow(/不支持的语音引擎/)
+
+    const audioLogs = h.tasks.list('audio', undefined, 20)
+    const okLog = audioLogs.find((t) => t.status === 'success' && t.input.mode === 'tts-preview')
+    const failLog = audioLogs.find((t) => t.status === 'failed' && t.input.mode === 'tts-preview')
+    expect(okLog).toBeDefined()
+    expect((okLog?.result.audio as { spokenText?: string; isLocal?: boolean })?.spokenText).toBe('小星试听一段故事。')
+    expect((okLog?.result.audio as { isLocal?: boolean })?.isLocal).toBe(true)
+    expect(failLog).toBeDefined()
+    expect(failLog?.errorMessage).toBeTruthy()
   })
 })

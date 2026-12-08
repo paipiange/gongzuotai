@@ -50,6 +50,7 @@ export function StorybookReader({ detail, onClose }: {
   const touchStartX = useRef<number | null>(null)
   const autoPlayNextRef = useRef(autoPlayNext)
   autoPlayNextRef.current = autoPlayNext
+  const pendingAutoPlayRef = useRef(false)
 
   const translations = detail.translations ?? []
   const audioList = detail.audio ?? []
@@ -76,6 +77,7 @@ export function StorybookReader({ detail, onClose }: {
   const currentAudio = getCurrentAudio(currentPage, language)
 
   const stopAudio = useCallback(() => {
+    pendingAutoPlayRef.current = false
     const el = audioRef.current
     if (el) {
       try {
@@ -198,12 +200,39 @@ export function StorybookReader({ detail, onClose }: {
     ? spreads.find((s) => s.left?.id === currentPage.id || s.right?.id === currentPage.id) ?? spreads[0]
     : null
 
+  const selectAndSpeakPage = (targetPageId: string) => {
+    const targetIdx = ordered.findIndex((item) => item.id === targetPageId)
+    if (targetIdx < 0) return
+    const targetAudio = getCurrentAudio(ordered[targetIdx], language)
+    if (!targetAudio?.audioAssetId) {
+      stopAudio()
+      setIndex(targetIdx)
+      setAudioError(`${ordered[targetIdx].pageNo === 0 ? '封面' : `第 ${ordered[targetIdx].pageNo} 页`}暂无匹配音频。`)
+      return
+    }
+    setAudioError('')
+    if (targetIdx === index) {
+      void togglePlay()
+      return
+    }
+    stopAudio()
+    pendingAutoPlayRef.current = true
+    setIndex(targetIdx)
+  }
+
   const renderReaderPage = (p: StorybookPageRecord) => {
     const tr = getValidTranslation(p)
     const showEn = language === 'en-US' || language === 'bilingual'
     const showZh = language === 'zh-CN' || language === 'bilingual'
+    const isActiveAudioPage = currentPage?.id === p.id
+    const pageHasAudio = Boolean(getCurrentAudio(p, language)?.audioAssetId)
     return (
-      <article key={p.id} className="pa-sb-reader-page" aria-label={p.pageNo === 0 ? '封面' : `第 ${p.pageNo} 页`}>
+      <article
+        key={p.id}
+        className="pa-sb-reader-page"
+        data-active-audio={mode === 'spread' && isActiveAudioPage ? 'true' : undefined}
+        aria-label={p.pageNo === 0 ? '封面' : `第 ${p.pageNo} 页`}
+      >
         <div className="pa-sb-reader-art">
           {p.imageAssetId ? (
             <button
@@ -238,7 +267,19 @@ export function StorybookReader({ detail, onClose }: {
               <p className="pa-sb-hint">本页尚无与当前正文匹配的英文译文。</p>
             )
           )}
-          <small>{p.pageNo === 0 ? '封面' : String(p.pageNo).padStart(2, '0')}</small>
+          <div className="pa-sb-reader-page-foot">
+            <small>{p.pageNo === 0 ? '封面' : String(p.pageNo).padStart(2, '0')}</small>
+            {mode === 'spread' && pageHasAudio && (
+              <button
+                type="button"
+                className="pa-secondary-button"
+                onClick={() => selectAndSpeakPage(p.id)}
+              >
+                <SpeakerHigh size={14} aria-hidden="true" />
+                {isActiveAudioPage && playing ? '暂停此页' : '朗读此页'}
+              </button>
+            )}
+          </div>
         </div>
       </article>
     )
@@ -324,6 +365,11 @@ export function StorybookReader({ detail, onClose }: {
 
         <div className="pa-sb-reader-audio">
           <SpeakerHigh size={18} aria-hidden="true" />
+          {currentPage && (
+            <span className="pa-sb-hint">
+              当前音频：{currentPage.pageNo === 0 ? '封面' : `第 ${currentPage.pageNo} 页`}《{currentPage.title}》
+            </span>
+          )}
           {audioSrc ? (
             <>
               <button type="button" className="pa-primary-button" onClick={() => void togglePlay()}>
@@ -339,10 +385,21 @@ export function StorybookReader({ detail, onClose }: {
                 key={audioSrc}
                 src={audioSrc}
                 controls
-                preload="none"
+                preload="auto"
+                onCanPlay={() => {
+                  if (!pendingAutoPlayRef.current) return
+                  pendingAutoPlayRef.current = false
+                  const el = audioRef.current
+                  if (!el) return
+                  el.play().then(() => setPlaying(true)).catch(() => {
+                    setPlaying(false)
+                    setAudioError('自动连播被浏览器拦截或播放失败，请手动点击朗读。')
+                  })
+                }}
                 onPlay={() => setPlaying(true)}
                 onPause={() => setPlaying(false)}
                 onError={() => {
+                  pendingAutoPlayRef.current = false
                   setPlaying(false)
                   setAudioError('音频加载失败，已暂停连播，请重试或重新生成本页语音。')
                 }}
@@ -352,19 +409,13 @@ export function StorybookReader({ detail, onClose }: {
                   const nextIdx = index + 1
                   const nextPage = ordered[nextIdx]
                   const nextAudio = getCurrentAudio(nextPage, language)
-                  setIndex(nextIdx)
                   if (!nextAudio?.audioAssetId) {
+                    setIndex(nextIdx)
                     setAudioError(`第 ${nextPage.pageNo} 页暂无匹配音频，已停止连播。`)
                     return
                   }
-                  setTimeout(() => {
-                    const el = audioRef.current
-                    if (!el) return
-                    el.play().then(() => setPlaying(true)).catch(() => {
-                      setPlaying(false)
-                      setAudioError('自动连播被浏览器拦截或播放失败，请手动点击朗读。')
-                    })
-                  }, 150)
+                  pendingAutoPlayRef.current = true
+                  setIndex(nextIdx)
                 }}
               />
             </>

@@ -9,6 +9,7 @@ import {
   type StorybookTtsVoice,
 } from '../../shared/storybook/types'
 import type { Backend, TtsBackendConfig } from '../imagegen/types'
+import { SerialGate } from '../queue/SerialGate'
 import { EN_VOICES, hasEdgeTtsExecutable, probeDurationSec, synthesizeEdgeTtsBuffer, ZH_VOICES } from '../videogen/ttsService'
 
 export interface StorybookTtsProvider {
@@ -303,6 +304,35 @@ export class EdgeOnlineTtsProvider implements StorybookTtsProvider {
   }
 }
 
+/**
+ * Build clean, deterministic narration text from a page's title and body so
+ * local neural TTS models never stumble on duplicate punctuation, raw newlines,
+ * or repeated headings, keeping speech aligned with displayed text.
+ */
+export function buildSpokenText(title: string, text: string, language: StorybookLanguage): string {
+  const sep = language === 'en-US' ? '. ' : '。'
+  const lineBreakSep = language === 'en-US' ? '. ' : '，'
+  const cleanLine = (raw: string) => raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((seg) => seg.trim().replace(/\s+/g, ' '))
+    .filter(Boolean)
+    .reduce((acc, seg) => {
+      if (!acc) return seg
+      return /[。！？!?.,;；…]$/.test(acc) ? `${acc}${language === 'en-US' ? ' ' : ''}${seg}` : `${acc}${lineBreakSep}${seg}`
+    }, '')
+
+  const cleanTitle = cleanLine(title)
+  const cleanBody = cleanLine(text)
+  if (!cleanTitle) return cleanBody
+  if (!cleanBody) return cleanTitle
+  if (cleanBody.startsWith(cleanTitle)) return cleanBody
+  const titleHasEnd = /[。！？!?.,;；…]$/.test(cleanTitle)
+  return titleHasEnd
+    ? `${cleanTitle}${language === 'en-US' ? ' ' : ''}${cleanBody}`
+    : `${cleanTitle}${sep}${cleanBody}`
+}
+
 /** Only loopback addresses are treated as local offline TTS; all other hosts require remote consent. */
 export function isLocalHttpUrl(urlStr: string): boolean {
   try {
@@ -573,6 +603,9 @@ export class CustomHttpTtsProvider implements StorybookTtsProvider {
     const isWav = ct.includes('wav') || (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WAVE')
     const mimeType = isWav ? 'audio/wav' : ct.includes('ogg') ? 'audio/ogg' : 'audio/mpeg'
     const durationMs = await detectAudioDurationMs(data, mimeType)
+    if (trimmed.length >= 12 && durationMs < 250) {
+      throw new StorybookError(`TTS 返回音频过短（${durationMs}ms），疑似被截断或生成异常，请重试`, 502, 'storybook_tts_truncated')
+    }
     return { data, mimeType, durationMs }
   }
 }
@@ -580,6 +613,7 @@ export class CustomHttpTtsProvider implements StorybookTtsProvider {
 export class StorybookNarrationEngine {
   private readonly staticProviders: StorybookTtsProvider[]
   private readonly getDynamicProviders?: () => StorybookTtsProvider[]
+  private readonly localGate = new SerialGate()
 
   constructor(providers?: StorybookTtsProvider[], getDynamicProviders?: () => StorybookTtsProvider[]) {
     this.staticProviders = providers ?? [new WindowsSapiTtsProvider(), new EdgeOnlineTtsProvider()]
@@ -614,13 +648,18 @@ export class StorybookNarrationEngine {
   }): Promise<{ data: Buffer; mimeType: string; durationMs: number; isLocal: boolean }> {
     const { providerId, voiceId, rate } = parseVoiceKey(input.voiceKey)
     const provider = this.getProvider(providerId)
-    const res = await provider.synthesize({
+    const runSynth = () => provider.synthesize({
       text: input.text,
       language: input.language,
       voiceId,
       rate,
       signal: input.signal,
     })
+    // Local TTS engines (Windows SAPI & local GPU/CPU HTTP services like VoxCPM2)
+    // run strictly 1-at-a-time so ordinary PCs stay responsive and inference never races.
+    const res = provider.isLocal
+      ? await this.localGate.run(runSynth, input.signal)
+      : await runSynth()
     return { ...res, isLocal: provider.isLocal }
   }
 }

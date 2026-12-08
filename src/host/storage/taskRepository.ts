@@ -4,8 +4,9 @@ import type Database from 'better-sqlite3'
 const STORYBOOK_QUEUE_LIMIT = `
   AND (COALESCE(json_extract(input_json, '$.origin.kind'), '') != 'storybook'
     OR kind NOT IN ('image', 'audio')
-    OR (SELECT COUNT(*) FROM tasks active WHERE active.status = 'running' AND active.kind = tasks.kind
-      AND json_extract(active.input_json, '$.origin.kind') = 'storybook') < 2)
+    OR (kind = 'audio' AND (SELECT COUNT(*) FROM tasks active WHERE active.status = 'running' AND active.kind = 'audio') < 1)
+    OR (kind = 'image' AND (SELECT COUNT(*) FROM tasks active WHERE active.status = 'running' AND active.kind = 'image'
+      AND json_extract(active.input_json, '$.origin.kind') = 'storybook') < 2))
 `
 
 export type TaskKind = 'text' | 'image' | 'video' | 'audio'

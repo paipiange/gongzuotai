@@ -131,6 +131,9 @@
 .pa-root .pa-sb-reader-single { width: min(460px, 100%); animation: pa-sb-fade .22s ease; }
 .pa-root .pa-sb-reader-spread { width: min(920px, 100%); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; animation: pa-sb-fade .22s ease; }
 .pa-root .pa-sb-reader-page { background: var(--pa-panel-raised); border: 1px solid var(--pa-border); border-radius: var(--pa-radius-lg); overflow: hidden; display: flex; flex-direction: column; box-shadow: var(--pa-shadow); }
+.pa-root .pa-sb-reader-page[data-active-audio="true"] { border-color: var(--pa-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--pa-accent) 30%, transparent), var(--pa-shadow); }
+.pa-root .pa-sb-reader-page-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pa-root .pa-sb-tts-log { border-top: 1px solid var(--pa-border-soft); padding-top: 10px; display: grid; gap: 8px; }
 .pa-root .pa-sb-reader-art { aspect-ratio: 4 / 3.2; background: var(--pa-bg-soft); display: grid; place-items: center; overflow: hidden; }
 .pa-root .pa-sb-reader-art img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .pa-root .pa-sb-reader-copy { padding: 18px 22px; display: grid; gap: 8px; }
