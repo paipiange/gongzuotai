@@ -74,7 +74,10 @@ describe('storybook v9 migration', () => {
   it('upgrades a genuine v8 schema without losing legacy tables or records and enforces foreign keys', () => {
     const { db, path } = open()
     // Remove v9+ additions to reconstruct the full v8 schema, not a mock database.
-    db.exec(`DROP TABLE IF EXISTS storybook_exports;
+    db.exec(`DROP TABLE IF EXISTS storybook_reader_state;
+      DROP TABLE IF EXISTS storybook_page_audio;
+      DROP TABLE IF EXISTS storybook_page_translations;
+      DROP TABLE IF EXISTS storybook_exports;
       DROP TABLE IF EXISTS storybook_page_revisions;
       DROP INDEX idx_assets_private_book;
       ALTER TABLE assets DROP COLUMN private_purpose;

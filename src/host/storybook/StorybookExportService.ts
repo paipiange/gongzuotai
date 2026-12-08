@@ -411,6 +411,7 @@ export function buildStorybookHtml(options: {
     <span id="sb-counter">1 / ${pages.length}</span>
     <button type="button" id="sb-next">下一页</button>
     <button type="button" id="sb-mode">单页 / 全部</button>
+    <select id="sb-lang" aria-label="语言切换"><option value="bilingual">中英双语</option><option value="zh-CN">仅中文</option><option value="en-US">English</option></select>
   </div>
 </header>`
     : ''
@@ -422,11 +423,17 @@ export function buildStorybookHtml(options: {
   const prevBtn = document.getElementById('sb-prev');
   const nextBtn = document.getElementById('sb-next');
   const modeBtn = document.getElementById('sb-mode');
+  const langSel = document.getElementById('sb-lang');
   const counter = document.getElementById('sb-counter');
   let index = 0;
   let singleMode = true;
   function stopAllAudio() {
     document.querySelectorAll('audio').forEach((el) => { try { el.pause(); el.currentTime = 0; } catch {} });
+  }
+  function applyLang() {
+    const lang = langSel ? langSel.value : 'bilingual';
+    document.querySelectorAll('.sb-text[data-lang="primary"]').forEach((el) => { el.style.display = lang === 'en-US' ? 'none' : ''; });
+    document.querySelectorAll('.sb-text-en').forEach((el) => { el.style.display = lang === 'zh-CN' ? 'none' : ''; });
   }
   function render() {
     document.body.dataset.view = singleMode ? 'single' : 'all';
@@ -434,10 +441,12 @@ export function buildStorybookHtml(options: {
     if (counter) counter.textContent = (index + 1) + ' / ' + pages.length;
     if (prevBtn) prevBtn.disabled = !singleMode || index <= 0;
     if (nextBtn) nextBtn.disabled = !singleMode || index >= pages.length - 1;
+    applyLang();
   }
   prevBtn?.addEventListener('click', () => { if (index > 0) { stopAllAudio(); index--; render(); } });
   nextBtn?.addEventListener('click', () => { if (index < pages.length - 1) { stopAllAudio(); index++; render(); } });
   modeBtn?.addEventListener('click', () => { stopAllAudio(); singleMode = !singleMode; render(); });
+  langSel?.addEventListener('change', () => { stopAllAudio(); applyLang(); });
   window.addEventListener('keydown', (e) => {
     if (!singleMode || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '')) return;
     if (e.key === 'ArrowLeft' && index > 0) { stopAllAudio(); index--; render(); }

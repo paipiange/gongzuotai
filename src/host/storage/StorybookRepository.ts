@@ -3,10 +3,12 @@ import type Database from 'better-sqlite3'
 import type { PrivateAssetPurpose } from './assetRepository'
 import {
   StorybookError, type StorybookCharacter, type StorybookConsent, type StorybookDerivedStatus,
-  type StorybookExportFormat, type StorybookExportRecord, type StorybookExportVariant,
-  type StorybookLibraryItem, type StorybookOperation, type StorybookPagePatch,
-  type StorybookPageRecord, type StorybookPageRevision, type StorybookRecord,
-  type StorybookSettings, type StorybookSort, type StorybookTaskLink,
+  type StorybookDisplayLanguage, type StorybookExportFormat, type StorybookExportRecord,
+  type StorybookExportVariant, type StorybookLanguage, type StorybookLibraryItem,
+  type StorybookOperation, type StorybookPageAudio, type StorybookPagePatch,
+  type StorybookPageRecord, type StorybookPageRevision, type StorybookPageTranslation,
+  type StorybookReaderProgress, type StorybookRecord, type StorybookSettings,
+  type StorybookSort, type StorybookTaskLink, type StorybookViewMode,
 } from '../../shared/storybook/types'
 import { validatePagePatch, validateStoryBible, validateStorybookSettings, validateStorybookText, validateStoryPlan } from '../../shared/storybook/validation'
 
@@ -31,6 +33,12 @@ const revisionColumns = `id, book_id AS bookId, page_id AS pageId, revision_no A
 const exportColumns = `id, book_id AS bookId, format, variant, file_name AS fileName,
   relative_path AS relativePath, size_bytes AS sizeBytes, book_revision AS bookRevision,
   status, error_message AS errorMessage, missing_pages_json AS missingPagesJson, created_at AS createdAt`
+const translationColumns = `page_id AS pageId, language, source_text_revision AS sourceTextRevision,
+  translated_title AS title, translated_text AS text, translation_revision AS translationRevision,
+  status, task_id AS taskId, last_error AS lastError, updated_at AS updatedAt`
+const audioColumns = `page_id AS pageId, language, voice_key AS voiceKey,
+  source_text_revision AS sourceTextRevision, audio_asset_id AS audioAssetId, duration_ms AS durationMs,
+  status, task_id AS taskId, last_error AS lastError, updated_at AS updatedAt`
 
 const MAX_PAGE_REVISIONS = 20
 const MAX_STORY_PAGES = 40
@@ -341,6 +349,9 @@ export class StorybookRepository {
       if (page.pageNo === 0 && patch.title !== undefined) {
         this.db.prepare('UPDATE storybooks SET title = ? WHERE id = ?').run(nextTitle, bookId)
       }
+      if (textChanged) {
+        this.invalidateTextDependents(pageId, 'zh-CN')
+      }
       return this.bumpRevision(bookId)
     })
   }
@@ -382,6 +393,7 @@ export class StorybookRepository {
       if (page.pageNo === 0) {
         this.db.prepare('UPDATE storybooks SET title = ? WHERE id = ?').run(target.title, bookId)
       }
+      this.invalidateTextDependents(pageId, 'zh-CN')
       return this.bumpRevision(bookId)
     })
   }
@@ -599,6 +611,118 @@ export class StorybookRepository {
     return row ? mapExport(row) : null
   }
 
+  // ---- P2: Bilingual translations, per-page TTS audio & reader progress ----
+
+  listTranslations(bookId: string): StorybookPageTranslation[] {
+    this.requireBook(bookId)
+    return this.db.prepare(`SELECT t.page_id AS pageId, t.language, t.source_text_revision AS sourceTextRevision,
+      t.translated_title AS title, t.translated_text AS text, t.translation_revision AS translationRevision,
+      t.status, t.task_id AS taskId, t.last_error AS lastError, t.updated_at AS updatedAt
+      FROM storybook_page_translations t
+      JOIN storybook_pages p ON p.id = t.page_id
+      WHERE p.book_id = ? ORDER BY p.page_no, t.language`).all(bookId) as StorybookPageTranslation[]
+  }
+
+  getTranslation(pageId: string, language: StorybookLanguage): StorybookPageTranslation | null {
+    return this.db.prepare(`SELECT ${translationColumns} FROM storybook_page_translations
+      WHERE page_id = ? AND language = ?`).get(pageId, language) as StorybookPageTranslation | undefined ?? null
+  }
+
+  updateTranslation(
+    bookId: string,
+    pageId: string,
+    language: StorybookLanguage,
+    expectedRevision: number,
+    patch: { title: string; text: string },
+  ): StorybookRecord {
+    const title = validateStorybookText(patch.title, '译文标题', 180)
+    const text = validateStorybookText(patch.text, '译文正文', 1600)
+    return this.transaction(() => {
+      this.requireRevision(bookId, expectedRevision)
+      const page = this.getPage(bookId, pageId)
+      const existing = this.getTranslation(pageId, language)
+      const nextRev = (existing?.translationRevision ?? 0) + 1
+      this.db.prepare(`INSERT INTO storybook_page_translations (
+        page_id, language, source_text_revision, translated_title, translated_text,
+        translation_revision, status, task_id, last_error, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'success', NULL, NULL, ?)
+      ON CONFLICT(page_id, language) DO UPDATE SET
+        source_text_revision = excluded.source_text_revision,
+        translated_title = excluded.translated_title,
+        translated_text = excluded.translated_text,
+        translation_revision = excluded.translation_revision,
+        status = 'success',
+        task_id = NULL,
+        last_error = NULL,
+        updated_at = excluded.updated_at`)
+        .run(pageId, language, page.textRevision, title, text, nextRev, now())
+      // Editing a translation invalidates ONLY that language's audio, never the source text or other languages.
+      this.db.prepare(`UPDATE storybook_page_audio SET status = 'stale', updated_at = ?
+        WHERE page_id = ? AND language = ? AND status = 'success'`).run(now(), pageId, language)
+      return this.bumpRevision(bookId)
+    })
+  }
+
+  markTranslationQueued(pageId: string, language: StorybookLanguage, sourceTextRevision: number, taskId: string): void {
+    this.db.prepare(`INSERT INTO storybook_page_translations (
+      page_id, language, source_text_revision, translated_title, translated_text,
+      translation_revision, status, task_id, last_error, updated_at
+    ) VALUES (?, ?, ?, '', '', 0, 'queued', ?, NULL, ?)
+    ON CONFLICT(page_id, language) DO UPDATE SET
+      source_text_revision = excluded.source_text_revision,
+      status = 'queued',
+      task_id = excluded.task_id,
+      last_error = NULL,
+      updated_at = excluded.updated_at`).run(pageId, language, sourceTextRevision, taskId, now())
+  }
+
+  listAudio(bookId: string): StorybookPageAudio[] {
+    this.requireBook(bookId)
+    return this.db.prepare(`SELECT a.page_id AS pageId, a.language, a.voice_key AS voiceKey,
+      a.source_text_revision AS sourceTextRevision, a.audio_asset_id AS audioAssetId, a.duration_ms AS durationMs,
+      a.status, a.task_id AS taskId, a.last_error AS lastError, a.updated_at AS updatedAt
+      FROM storybook_page_audio a
+      JOIN storybook_pages p ON p.id = a.page_id
+      WHERE p.book_id = ? ORDER BY p.page_no, a.language, a.updated_at DESC`).all(bookId) as StorybookPageAudio[]
+  }
+
+  getAudio(pageId: string, language: StorybookLanguage, voiceKey: string): StorybookPageAudio | null {
+    return this.db.prepare(`SELECT ${audioColumns} FROM storybook_page_audio
+      WHERE page_id = ? AND language = ? AND voice_key = ?`).get(pageId, language, voiceKey) as StorybookPageAudio | undefined ?? null
+  }
+
+  markAudioQueued(pageId: string, language: StorybookLanguage, voiceKey: string, sourceTextRevision: number, taskId: string): void {
+    this.db.prepare(`INSERT INTO storybook_page_audio (
+      page_id, language, voice_key, source_text_revision, audio_asset_id, duration_ms,
+      status, task_id, last_error, updated_at
+    ) VALUES (?, ?, ?, ?, NULL, 0, 'queued', ?, NULL, ?)
+    ON CONFLICT(page_id, language, voice_key) DO UPDATE SET
+      source_text_revision = excluded.source_text_revision,
+      status = 'queued',
+      task_id = excluded.task_id,
+      last_error = NULL,
+      updated_at = excluded.updated_at`).run(pageId, language, voiceKey, sourceTextRevision, taskId, now())
+  }
+
+  getReaderProgress(bookId: string): StorybookReaderProgress | null {
+    this.requireBook(bookId)
+    return this.db.prepare(`SELECT page_no AS pageNo, language, mode, updated_at AS updatedAt
+      FROM storybook_reader_state WHERE book_id = ?`).get(bookId) as StorybookReaderProgress | undefined ?? null
+  }
+
+  saveReaderProgress(bookId: string, input: { pageNo: number; language: StorybookDisplayLanguage; mode: StorybookViewMode }): StorybookReaderProgress {
+    this.requireBook(bookId)
+    const timestamp = now()
+    this.db.prepare(`INSERT INTO storybook_reader_state (book_id, page_no, language, mode, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(book_id) DO UPDATE SET
+        page_no = excluded.page_no,
+        language = excluded.language,
+        mode = excluded.mode,
+        updated_at = excluded.updated_at`).run(bookId, Math.max(0, Math.trunc(input.pageNo)), input.language, input.mode, timestamp)
+    return this.getReaderProgress(bookId)!
+  }
+
   /** Call together with tasks.enqueue + linkTask inside transaction(). */
   reserveTarget(bookId: string, operation: StorybookOperation, pageId?: string): Target {
     if (!this.db.inTransaction) conflict('任务预留必须与任务入队和关联处于同一事务')
@@ -627,6 +751,14 @@ export class StorybookRepository {
       targetVersion = page.desiredImageVersion + 1
       this.db.prepare(`UPDATE storybook_pages SET desired_image_version = ?, image_status = 'queued',
         last_error = NULL, updated_at = ? WHERE id = ?`).run(targetVersion, now(), pageId)
+    } else if (operation === 'translation') {
+      if (!pageId) conflict('翻译任务必须指定页面')
+      const page = this.getPage(bookId, pageId)
+      targetVersion = page.textRevision
+    } else if (operation === 'narration') {
+      if (!pageId) conflict('朗读任务必须指定页面')
+      const page = this.getPage(bookId, pageId)
+      targetVersion = page.textRevision
     } else throw new StorybookError('不支持的童话书任务')
     return { targetVersion, inputRevision: book.revision, planRevision: book.planRevision, characterVersion: character.referenceVersion, characterId: character.id }
   }
@@ -637,14 +769,16 @@ export class StorybookRepository {
       const character = this.getCharacter(link.bookId)
       if (link.characterId !== null && link.characterId !== character.id) missing()
       if (link.pageId !== null) this.getPage(link.bookId, link.pageId)
-      if (!['character', 'plan', 'illustration'].includes(link.operation)
-        || (link.operation === 'illustration' ? !link.pageId : link.pageId !== null)
+      const pageScoped = link.operation === 'illustration' || link.operation === 'translation' || link.operation === 'narration'
+      if (!['character', 'plan', 'illustration', 'translation', 'narration'].includes(link.operation)
+        || (pageScoped ? !link.pageId : link.pageId !== null)
         || (link.operation === 'character' && !link.characterId)
         || ![link.inputRevision, link.targetVersion].every((n) => Number.isSafeInteger(n) && n > 0)
         || ![link.planRevision, link.characterVersion].every((n) => Number.isSafeInteger(n) && n >= 0)) throw new StorybookError('任务关联参数不合法')
       const task = this.db.prepare('SELECT kind FROM tasks WHERE id = ?').get(link.taskId) as { kind: string } | undefined
       if (!task) missing()
-      if (task.kind !== (link.operation === 'plan' ? 'text' : 'image')) throw new StorybookError('任务类型不匹配')
+      const expectedKind = link.operation === 'plan' || link.operation === 'translation' ? 'text' : link.operation === 'narration' ? 'audio' : 'image'
+      if (task.kind !== expectedKind) throw new StorybookError('任务类型不匹配')
       const old = this.getTaskLink(link.taskId)
       if (old) {
         if (Object.entries(link).every(([key, value]) => old[key as keyof StorybookTaskLink] === value)) return
@@ -670,6 +804,27 @@ export class StorybookRepository {
   isTaskCurrent(link: StorybookTaskLink): boolean {
     const book = this.getBook(link.bookId)
     if (!book) return false
+    if (link.operation === 'translation') {
+      if (!link.pageId) return false
+      const page = this.db.prepare('SELECT text_revision AS textRevision FROM storybook_pages WHERE id = ? AND book_id = ?')
+        .get(link.pageId, link.bookId) as { textRevision: number } | undefined
+      if (!page || page.textRevision !== link.targetVersion) return false
+      const row = this.db.prepare('SELECT task_id AS taskId FROM storybook_page_translations WHERE page_id = ? AND task_id = ?')
+        .get(link.pageId, link.taskId) as { taskId: string } | undefined
+      return Boolean(row)
+    }
+    if (link.operation === 'narration') {
+      if (!link.pageId) return false
+      const page = this.db.prepare('SELECT text_revision AS textRevision FROM storybook_pages WHERE id = ? AND book_id = ?')
+        .get(link.pageId, link.bookId) as { textRevision: number } | undefined
+      if (!page) return false
+      const row = this.db.prepare('SELECT language, source_text_revision AS rev FROM storybook_page_audio WHERE page_id = ? AND task_id = ?')
+        .get(link.pageId, link.taskId) as { language: StorybookLanguage; rev: number } | undefined
+      if (!row || row.rev !== link.targetVersion) return false
+      if (row.language === 'zh-CN') return page.textRevision === link.targetVersion
+      const tr = this.getTranslation(link.pageId, row.language)
+      return Boolean(tr && tr.status === 'success' && tr.translationRevision === link.targetVersion)
+    }
     const character = this.getCharacter(link.bookId)
     if (link.characterId !== null && link.characterId !== character.id) return false
     try {
@@ -705,13 +860,43 @@ export class StorybookRepository {
         if (['failed', 'cancelled'].includes(task.status)) this.markApplied(taskId)
         return false
       }
-      let result: { plan?: unknown; images?: Array<{ id?: unknown }> }
+      let result: {
+        plan?: unknown
+        images?: Array<{ id?: unknown }>
+        translation?: { pageId?: unknown; language?: unknown; title?: unknown; text?: unknown }
+        audio?: { assetId?: unknown; language?: unknown; voiceKey?: unknown; durationMs?: unknown }
+      }
       let plan: ReturnType<typeof validateStoryPlan> | undefined
       let imageId: string | undefined
+      let translationResult: { language: StorybookLanguage; title: string; text: string } | undefined
+      let audioResult: { language: StorybookLanguage; voiceKey: string; assetId: string; durationMs: number } | undefined
       try {
         result = JSON.parse(task.resultJson)
-        if (link.operation === 'plan') plan = validateStoryPlan(result?.plan, this.requireBook(link.bookId).settings.requestedPages)
-        else {
+        if (link.operation === 'plan') {
+          plan = validateStoryPlan(result?.plan, this.requireBook(link.bookId).settings.requestedPages)
+        } else if (link.operation === 'translation') {
+          const tr = result?.translation
+          if (!tr || tr.pageId !== link.pageId || (tr.language !== 'zh-CN' && tr.language !== 'en-US')) {
+            throw new StorybookError('翻译结果缺少页标识或语言', 422)
+          }
+          translationResult = {
+            language: tr.language,
+            title: validateStorybookText(tr.title, '译文标题', 180),
+            text: validateStorybookText(tr.text, '译文正文', 1600),
+          }
+        } else if (link.operation === 'narration') {
+          const au = result?.audio
+          if (!au || (au.language !== 'zh-CN' && au.language !== 'en-US') || typeof au.voiceKey !== 'string' || !au.voiceKey) {
+            throw new StorybookError('语音结果缺少语言或音色指纹', 422)
+          }
+          this.requireAudio(au.assetId, link.bookId)
+          audioResult = {
+            language: au.language,
+            voiceKey: au.voiceKey,
+            assetId: au.assetId as string,
+            durationMs: Math.max(0, Math.round(Number(au.durationMs) || 0)),
+          }
+        } else {
           if (!Array.isArray(result?.images) || result.images.length !== 1) throw new StorybookError('生成结果必须恰好包含一张图片', 422)
           const id = result.images[0]?.id
           this.requireImage(id, link.bookId, link.operation === 'character' ? 'reference' : 'illustration')
@@ -719,7 +904,7 @@ export class StorybookRepository {
         }
       } catch (error) {
         if (!(error instanceof StorybookError) && !(error instanceof SyntaxError)) throw error
-        this.failResult(link, '生成结果无效或图片素材已丢失，请重新生成')
+        this.failResult(link, '生成结果无效或关联素材已丢失，请重新生成')
         return false
       }
       if (plan) {
@@ -733,6 +918,20 @@ export class StorybookRepository {
           pageType: page.pageNo === 0 ? 'cover' : 'story', characterIds: JSON.stringify(page.characterIds), prompt: page.visualBrief, timestamp: now() })
         this.db.prepare(`UPDATE storybooks SET title = ?, story_bible_json = ?, plan_revision = ?,
           confirmed_plan_revision = 0, updated_at = ? WHERE id = ?`).run(plan.title, JSON.stringify(plan.storyBible), link.targetVersion, now(), link.bookId)
+      } else if (translationResult) {
+        const existing = this.getTranslation(link.pageId!, translationResult.language)
+        const nextRev = Math.max(1, (existing?.translationRevision ?? 0) + 1)
+        this.db.prepare(`UPDATE storybook_page_translations SET translated_title = ?, translated_text = ?,
+          translation_revision = ?, source_text_revision = ?, status = 'success', last_error = NULL, updated_at = ?
+          WHERE page_id = ? AND language = ? AND task_id = ?`)
+          .run(translationResult.title, translationResult.text, nextRev, link.targetVersion, now(), link.pageId, translationResult.language, taskId)
+        this.db.prepare(`UPDATE storybook_page_audio SET status = 'stale', updated_at = ?
+          WHERE page_id = ? AND language = ? AND status = 'success'`).run(now(), link.pageId, translationResult.language)
+      } else if (audioResult) {
+        this.db.prepare(`UPDATE storybook_page_audio SET audio_asset_id = ?, duration_ms = ?, source_text_revision = ?,
+          status = 'success', last_error = NULL, updated_at = ?
+          WHERE page_id = ? AND language = ? AND voice_key = ? AND task_id = ?`)
+          .run(audioResult.assetId, audioResult.durationMs, link.targetVersion, now(), link.pageId, audioResult.language, audioResult.voiceKey, taskId)
       } else if (link.operation === 'character') {
         this.db.prepare('UPDATE storybook_characters SET reference_asset_id = ?, updated_at = ? WHERE id = ?')
           .run(imageId, now(), link.characterId)
@@ -817,10 +1016,33 @@ export class StorybookRepository {
     }
   }
 
+  private requireAudio(id: unknown, bookId: string): void {
+    if (typeof id !== 'string' || !id || id.length > 200
+      || !this.db.prepare(`SELECT 1 FROM assets WHERE id = ? AND kind = 'file' AND deleted_at IS NULL
+        AND private_book_id = ? AND private_purpose = 'audio'`).get(id, bookId)) {
+      throw new StorybookError('音频素材不存在、已删除或不属于本书', 422, 'storybook_missing_audio')
+    }
+  }
+
+  private invalidateTextDependents(pageId: string, sourceLanguage: StorybookLanguage): void {
+    const timestamp = now()
+    this.db.prepare(`UPDATE storybook_page_translations SET status = 'stale', updated_at = ?
+      WHERE page_id = ? AND status = 'success'`).run(timestamp, pageId)
+    this.db.prepare(`UPDATE storybook_page_audio SET status = 'stale', updated_at = ?
+      WHERE page_id = ? AND language = ? AND status = 'success'`).run(timestamp, pageId, sourceLanguage)
+  }
+
   private projectStatus(link: StorybookTaskLink, status: string, error: string | null): void {
-    if (link.operation !== 'illustration') return
-    this.db.prepare('UPDATE storybook_pages SET image_status = ?, last_error = ?, updated_at = ? WHERE id = ? AND book_id = ?')
-      .run(status, error, now(), link.pageId, link.bookId)
+    if (link.operation === 'illustration') {
+      this.db.prepare('UPDATE storybook_pages SET image_status = ?, last_error = ?, updated_at = ? WHERE id = ? AND book_id = ?')
+        .run(status, error, now(), link.pageId, link.bookId)
+    } else if (link.operation === 'translation') {
+      this.db.prepare('UPDATE storybook_page_translations SET status = ?, last_error = ?, updated_at = ? WHERE page_id = ? AND task_id = ?')
+        .run(status, error, now(), link.pageId, link.taskId)
+    } else if (link.operation === 'narration') {
+      this.db.prepare('UPDATE storybook_page_audio SET status = ?, last_error = ?, updated_at = ? WHERE page_id = ? AND task_id = ?')
+        .run(status, error, now(), link.pageId, link.taskId)
+    }
   }
 
   private markApplied(taskId: string): void {

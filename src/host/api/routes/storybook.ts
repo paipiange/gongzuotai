@@ -1,4 +1,8 @@
-import { StorybookError, type StorybookExportFormat, type StorybookExportVariant, type StorybookLayoutId, type StorybookSort } from '../../../shared/storybook/types'
+import {
+  StorybookError, type StorybookDisplayLanguage, type StorybookExportFormat,
+  type StorybookExportVariant, type StorybookLanguage, type StorybookLayoutId,
+  type StorybookSort, type StorybookViewMode,
+} from '../../../shared/storybook/types'
 import { json, type ApiDeps, type RegisterRoute } from './shared'
 
 function object(value: unknown): Record<string, unknown> {
@@ -115,12 +119,75 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
     if (variant !== 'full' && variant !== 'images') throw new StorybookError('导出包类型不受支持')
     const layout = body.layout === undefined ? undefined : body.layout
     if (layout !== undefined && layout !== 'portrait-4x5' && layout !== 'square') throw new StorybookError('导出排版比例不受支持')
+    const bilingualMode = body.bilingualMode === undefined ? 'source' : body.bilingualMode
+    if (bilingualMode !== 'source' && bilingualMode !== 'en-US' && bilingualMode !== 'bilingual') throw new StorybookError('导出语言模式不受支持')
     const allowDraft = body.allowDraft === true
+    const includeAudio = body.includeAudio === true
     return storybooks.exportBook(id(body), {
       format: format as StorybookExportFormat,
       variant: variant as StorybookExportVariant,
       layout: layout as StorybookLayoutId | undefined,
       allowDraft,
+      bilingualMode,
+      includeAudio,
+    })
+  })
+  route('tts.engines', 'GET', async () => ({ engines: await storybooks.listTtsEngines() }))
+  route('tts.preview', 'POST', async (body) => {
+    if (typeof body.text !== 'string' || !body.text.trim()) throw new StorybookError('试听文本不能为空')
+    if (body.language !== 'zh-CN' && body.language !== 'en-US') throw new StorybookError('不支持的朗读语言')
+    if (typeof body.voiceKey !== 'string' || !body.voiceKey.trim()) throw new StorybookError('缺少音色指纹 voiceKey')
+    return storybooks.previewTts({ text: body.text, language: body.language, voiceKey: body.voiceKey })
+  })
+  route('translate', 'POST', (body) => {
+    if (body.targetLanguage !== 'zh-CN' && body.targetLanguage !== 'en-US') throw new StorybookError('不支持的目标翻译语言')
+    let pageIds: string[] | undefined
+    if (body.pageIds !== undefined) {
+      if (!Array.isArray(body.pageIds) || !body.pageIds.length || body.pageIds.length > 41) throw new StorybookError('翻译页列表须为 1–41 页')
+      pageIds = body.pageIds.map((value) => id({ pageId: value }, 'pageId'))
+    }
+    return storybooks.translate(id(body), {
+      pageIds,
+      targetLanguage: body.targetLanguage as StorybookLanguage,
+      protagonistAlias: typeof body.protagonistAlias === 'string' ? body.protagonistAlias : undefined,
+      clientRequestId: id(body, 'clientRequestId'),
+      force: body.force === true,
+    })
+  }, true)
+  route('translation', 'PATCH', (body) => {
+    if (body.language !== 'zh-CN' && body.language !== 'en-US') throw new StorybookError('不支持的译文语言')
+    if (typeof body.title !== 'string' || typeof body.text !== 'string') throw new StorybookError('译文标题和正文必须为字符串')
+    return storybooks.updateTranslation(id(body), id(body, 'pageId'), body.language, integer(body, 'expectedRevision'), {
+      title: body.title,
+      text: body.text,
+    })
+  })
+  route('narrate', 'POST', async (body) => {
+    if (body.language !== 'zh-CN' && body.language !== 'en-US') throw new StorybookError('不支持的朗读语言')
+    if (typeof body.voiceKey !== 'string' || !body.voiceKey.trim()) throw new StorybookError('缺少音色指纹 voiceKey')
+    let pageIds: string[] | undefined
+    if (body.pageIds !== undefined) {
+      if (!Array.isArray(body.pageIds) || !body.pageIds.length || body.pageIds.length > 41) throw new StorybookError('朗读页列表须为 1–41 页')
+      pageIds = body.pageIds.map((value) => id({ pageId: value }, 'pageId'))
+    }
+    return storybooks.narrate(id(body), {
+      pageIds,
+      language: body.language as StorybookLanguage,
+      voiceKey: body.voiceKey,
+      clientRequestId: id(body, 'clientRequestId'),
+      allowRemote: body.allowRemote === true,
+      force: body.force === true,
+    })
+  }, true)
+  route('reader', 'GET', (body) => storybooks.readerPayload(id(body)))
+  route('reader.progress', 'POST', (body) => {
+    const pageNo = integer(body, 'pageNo', 0)
+    if (body.language !== 'zh-CN' && body.language !== 'en-US' && body.language !== 'bilingual') throw new StorybookError('阅读语言无效')
+    if (body.mode !== 'single' && body.mode !== 'spread') throw new StorybookError('阅读模式无效')
+    return storybooks.saveReaderProgress(id(body), {
+      pageNo,
+      language: body.language as StorybookDisplayLanguage,
+      mode: body.mode as StorybookViewMode,
     })
   })
   route('export.download', 'GET', (body) => {

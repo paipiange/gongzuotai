@@ -23,15 +23,22 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
   const [format, setFormat] = useState<StorybookExportFormat>('pdf')
   const [variant, setVariant] = useState<StorybookExportVariant>('full')
   const [layout, setLayout] = useState<StorybookLayoutId>(detail.book.settings.pageLayout ?? 'portrait-4x5')
+  const [bilingualMode, setBilingualMode] = useState<'source' | 'en-US' | 'bilingual'>('source')
+  const [includeAudio, setIncludeAudio] = useState(true)
   const [allowDraft, setAllowDraft] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
   const [latest, setLatest] = useState<StorybookExportRecord | null>(null)
 
   const ordered = [...detail.pages].sort((a, b) => a.pageNo - b.pageNo)
+  const translations = detail.translations ?? []
   const missingPages = ordered.filter((p) => !p.imageAssetId || p.imageStatus !== 'success').map((p) => p.pageNo)
   const overflowChecks = ordered
-    .map((page) => computePageTypography(page, detail.book.settings.ageBand, layout))
+    .map((page) => {
+      const tr = translations.find((t) => t.pageId === page.id && t.language === 'en-US' && t.status === 'success' && t.sourceTextRevision === page.textRevision)
+      const secondary = bilingualMode === 'bilingual' ? tr?.text : undefined
+      return computePageTypography(page, detail.book.settings.ageBand, layout, secondary)
+    })
     .filter((c) => c.overflowed)
   const exportsList = detail.exports ?? []
 
@@ -46,6 +53,8 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
         variant: format === 'zip' ? variant : 'full',
         layout,
         allowDraft,
+        bilingualMode,
+        includeAudio: format === 'zip' && variant === 'full' ? includeAudio : false,
       })
       setLatest(record)
       await onExported()
@@ -98,6 +107,24 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
                   <option key={spec.id} value={spec.id}>{spec.label}</option>
                 ))}
               </select>
+            </label>
+          )}
+
+          {!(format === 'zip' && variant === 'images') && (
+            <label>
+              文本语言版本
+              <select value={bilingualMode} disabled={running} onChange={(e) => setBilingualMode(e.target.value as 'source' | 'en-US' | 'bilingual')}>
+                <option value="source">简体中文原文</option>
+                <option value="bilingual">中英双语上下对照（自动检查双语溢出）</option>
+                <option value="en-US">纯英文译本（需已生成译文）</option>
+              </select>
+            </label>
+          )}
+
+          {format === 'zip' && variant === 'full' && (
+            <label className="pa-sb-inline-check">
+              <input type="checkbox" checked={includeAudio} disabled={running} onChange={(e) => setIncludeAudio(e.target.checked)} />
+              <span>打包已生成且未过期的有声朗读（生成零外网请求的离线有声阅读器）</span>
             </label>
           )}
         </div>

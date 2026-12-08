@@ -117,6 +117,10 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
       if (!deps.storybooks) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
       return deps.storybooks.executePlan(task, context)
     }
+    if (task.queuePayload?.mode === 'storybook-translation') {
+      if (!deps.storybooks) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
+      return deps.storybooks.executeTranslation(task, context)
+    }
     const payload = task.queuePayload as unknown as TextQueuePayload
     if (!payload?.request?.topic) throw new Error('文字队列任务缺少主题')
     const startedAt = Date.now()
@@ -217,6 +221,14 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
       rounds: result.rounds,
       elapsedMs: Date.now() - startedAt,
     }
+  })
+
+  queue.register('audio', async (task, context) => {
+    if (task.queuePayload?.mode === 'storybook-narration') {
+      if (!deps.storybooks) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
+      return deps.storybooks.executeNarration(task, context)
+    }
+    throw new QueueTaskError('不支持的语音任务类型', 'audio_unsupported', false)
   })
 
   return queue

@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import type Database from 'better-sqlite3'
 import {
-  StorybookError, type StorybookDetail, type StorybookExportRecord, type StorybookOperation,
-  type StorybookPagePatch, type StorybookRecord, type StorybookSort, type StorybookTaskLink,
+  StorybookError, type StorybookDetail, type StorybookDisplayLanguage, type StorybookExportRecord,
+  type StorybookLanguage, type StorybookOperation, type StorybookPagePatch,
+  type StorybookReaderPayload, type StorybookRecord, type StorybookSort, type StorybookTaskLink,
+  type StorybookViewMode,
 } from '../../shared/storybook/types'
 import { validateStorybookSettings, parseStoryPlan } from '../../shared/storybook/validation'
 import { deriveStorybookStatus, type StorybookRepository } from '../storage/StorybookRepository'
@@ -21,11 +23,32 @@ import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen
 import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
 import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
 import { StorybookExportService, type StorybookExportOptions, type StorybookPdfEngine } from './StorybookExportService'
+import { parseVoiceKey, StorybookNarrationEngine } from './StorybookNarrationService'
+import { buildTranslationPrompt, parseTranslationResult } from './StorybookTranslationService'
 
 export interface StorybookPlanPayload {
   mode: 'storybook-plan'
   bookId: string
   configKey: string
+}
+
+export interface StorybookTranslationPayload {
+  mode: 'storybook-translation'
+  bookId: string
+  pageId: string
+  targetLanguage: StorybookLanguage
+  protagonistAlias?: string
+  configKey: string
+}
+
+export interface StorybookNarrationPayload {
+  mode: 'storybook-narration'
+  bookId: string
+  pageId: string
+  language: StorybookLanguage
+  voiceKey: string
+  sourceTextRevision: number
+  allowRemote?: boolean
 }
 
 export interface StorybookImagePayload extends ImageQueuePayload {
@@ -47,17 +70,20 @@ interface StorybookServiceDeps {
   exports?: ExportService
   paths?: StoragePaths
   pdfEngine?: StorybookPdfEngine
+  narration?: StorybookNarrationEngine
   llm?: LlmService
   decodeImage?: ImageDecoder
 }
 
 export class StorybookService {
   private readonly exportService: StorybookExportService | null
+  private readonly narrationEngine: StorybookNarrationEngine
 
   constructor(private readonly deps: StorybookServiceDeps) {
     this.exportService = deps.exports && deps.paths
       ? new StorybookExportService(deps.books, deps.assets, deps.exports, deps.paths, deps.pdfEngine)
       : null
+    this.narrationEngine = deps.narration ?? new StorybookNarrationEngine()
   }
 
   list(limit: number, offset: number, query: string, sort: StorybookSort = 'updated_desc', includeDeleted = false) {
@@ -99,6 +125,9 @@ export class StorybookService {
       imageCapability: this.capability(book),
       derivedStatus: deriveStorybookStatus(book, pages, active),
       exports: this.deps.books.listExports(id),
+      translations: this.deps.books.listTranslations(id),
+      audio: this.deps.books.listAudio(id),
+      readerProgress: this.deps.books.getReaderProgress(id),
     }
   }
 
@@ -325,9 +354,51 @@ export class StorybookService {
     return { ok: true, deletedAssets, retainedSharedAssets, deletedExports }
   }
 
-  async exportBook(id: string, options: StorybookExportOptions): Promise<StorybookExportRecord> {
+  async exportBook(
+    id: string,
+    options: StorybookExportOptions & { bilingualMode?: 'source' | 'en-US' | 'bilingual'; includeAudio?: boolean },
+  ): Promise<StorybookExportRecord> {
     if (!this.exportService) throw new StorybookError('导出服务未初始化', 500, 'storybook_export_unavailable')
-    return this.exportService.exportBook(id, options)
+    const bilingualMode = options.bilingualMode ?? 'source'
+    const includeAudio = options.includeAudio === true
+    let bilingual = options.bilingual
+    if (!bilingual && (bilingualMode !== 'source' || includeAudio)) {
+      const pages = this.deps.books.getPages(id)
+      const translations = new Map<string, { title: string; text: string }>()
+      for (const tr of this.deps.books.listTranslations(id)) {
+        const page = pages.find((p) => p.id === tr.pageId)
+        if (page && tr.language === 'en-US' && tr.status === 'success' && tr.sourceTextRevision === page.textRevision) {
+          translations.set(tr.pageId, { title: tr.title, text: tr.text })
+        }
+      }
+      const audioByPage = new Map<string, Array<{ language: string; mimeType: string; data: Buffer; durationMs: number }>>()
+      if (includeAudio) {
+        for (const row of this.deps.books.listAudio(id)) {
+          if (row.status !== 'success' || !row.audioAssetId) continue
+          const page = pages.find((p) => p.id === row.pageId)
+          if (!page) continue
+          // Only export audio matching current non-stale text revision.
+          const expectedRev = row.language === 'zh-CN'
+            ? page.textRevision
+            : (this.deps.books.getTranslation(page.id, row.language)?.translationRevision ?? -1)
+          if (row.sourceTextRevision !== expectedRev) continue
+          const asset = this.deps.assets.getById(row.audioAssetId)
+          if (!asset || asset.deletedAt || asset.privateBookId !== id || asset.privatePurpose !== 'audio') continue
+          try {
+            const abs = this.deps.assets.resolveAbsolutePath(asset)
+            if (!existsSync(abs)) continue
+            const list = audioByPage.get(page.id) ?? []
+            // Keep latest matching audio per language for each page.
+            if (!list.some((item) => item.language === row.language)) {
+              list.push({ language: row.language, mimeType: asset.mimeType, data: readFileSync(abs), durationMs: row.durationMs })
+              audioByPage.set(page.id, list)
+            }
+          } catch { /* skip unreadable audio */ }
+        }
+      }
+      bilingual = { mode: bilingualMode, translations, audioByPage }
+    }
+    return this.exportService.exportBook(id, { ...options, bilingual })
   }
 
   listExports(id: string): StorybookExportRecord[] {
@@ -337,6 +408,298 @@ export class StorybookService {
   downloadExport(exportId: string) {
     if (!this.exportService) throw new StorybookError('导出服务未初始化', 500, 'storybook_export_unavailable')
     return this.exportService.readExportFile(exportId)
+  }
+
+  // ---- P2: TTS, Bilingual Translation & Reader ----
+
+  listTtsEngines() {
+    return this.narrationEngine.listEngines()
+  }
+
+  async previewTts(input: { text: string; language: StorybookLanguage; voiceKey: string }) {
+    const trimmed = input.text.trim()
+    if (!trimmed || trimmed.length > 300) throw new StorybookError('试听文本须为 1–300 字符')
+    const result = await this.narrationEngine.synthesizeByVoiceKey({
+      text: trimmed,
+      language: input.language,
+      voiceKey: input.voiceKey,
+    })
+    return {
+      mimeType: result.mimeType,
+      durationMs: result.durationMs,
+      isLocal: result.isLocal,
+      dataUrl: `data:${result.mimeType};base64,${result.data.toString('base64')}`,
+    }
+  }
+
+  translate(
+    id: string,
+    input: {
+      pageIds?: string[]
+      targetLanguage: StorybookLanguage
+      protagonistAlias?: string
+      clientRequestId: string
+      force?: boolean
+    },
+  ) {
+    const existing = this.existing(id, 'translation', input.clientRequestId)
+    if (existing.length) return { taskIds: existing, accepted: existing.length, skipped: 0 }
+    const book = this.book(id)
+    this.requireConsent(book, 'text')
+    const pages = input.pageIds
+      ? [...new Set(input.pageIds)].map((pid) => this.deps.books.getPage(id, pid))
+      : this.deps.books.getPages(id)
+    if (!pages.length || pages.length > 41) throw new StorybookError('单批翻译须为 1–41 页')
+    const configKey = this.configKey(book, 'text')
+    let skipped = 0
+    const taskIds = this.deps.books.transaction(() => pages.flatMap((page) => {
+      const current = this.deps.books.getTranslation(page.id, input.targetLanguage)
+      if (!input.force && current?.status === 'success' && current.sourceTextRevision === page.textRevision) {
+        skipped++
+        return []
+      }
+      if (this.activeLink(id, 'translation', page.id)) {
+        skipped++
+        return []
+      }
+      const reservation = this.deps.books.reserveTarget(book.id, 'translation', page.id)
+      const payload: StorybookTranslationPayload = {
+        mode: 'storybook-translation',
+        bookId: id,
+        pageId: page.id,
+        targetLanguage: input.targetLanguage,
+        ...(input.protagonistAlias?.trim() ? { protagonistAlias: input.protagonistAlias.trim() } : {}),
+        configKey,
+      }
+      const task = this.deps.tasks.enqueue({
+        kind: 'text',
+        maxAttempts: 3,
+        clientRequestId: `storybook:${id}:translation:${input.clientRequestId}:${page.id}:${input.targetLanguage}`,
+        modelId: book.settings.textModel,
+        input: {
+          origin: {
+            kind: 'storybook',
+            id: book.id,
+            label: `专属童话书 · 翻译第 ${page.pageNo} 页`,
+            state: { operation: 'translation', pageId: page.id, targetVersion: reservation.targetVersion, language: input.targetLanguage },
+          },
+        },
+        queuePayload: payload as unknown as Record<string, unknown>,
+      })
+      this.deps.books.markTranslationQueued(page.id, input.targetLanguage, page.textRevision, task.id)
+      this.deps.books.linkTask({ ...reservation, taskId: task.id, bookId: id, operation: 'translation', pageId: page.id })
+      return [task.id]
+    }))
+    this.deps.queue.notify()
+    return { taskIds, accepted: taskIds.length, skipped }
+  }
+
+  updateTranslation(
+    id: string,
+    pageId: string,
+    language: StorybookLanguage,
+    expectedRevision: number,
+    patch: { title: string; text: string },
+  ) {
+    return this.deps.books.updateTranslation(id, pageId, language, expectedRevision, patch)
+  }
+
+  async narrate(
+    id: string,
+    input: {
+      pageIds?: string[]
+      language: StorybookLanguage
+      voiceKey: string
+      clientRequestId: string
+      allowRemote?: boolean
+      force?: boolean
+    },
+  ) {
+    const existing = this.existing(id, 'narration', input.clientRequestId)
+    if (existing.length) return { taskIds: existing, accepted: existing.length, skipped: 0 }
+    const book = this.book(id)
+    const { providerId, voiceId } = parseVoiceKey(input.voiceKey)
+    const provider = this.narrationEngine.getProvider(providerId)
+    if (!provider.isLocal && !input.allowRemote) {
+      throw new StorybookError('所选语音引擎为远程网络服务，请确认同意将故事正文发送至该语音服务，或改用本地离线语音', 403, 'storybook_tts_remote_consent')
+    }
+    const voices = await provider.listVoices()
+    const matchedVoice = voices.find((v) => v.id === voiceId)
+    if (!matchedVoice) throw new StorybookError('所选音色不存在或未安装', 422)
+    if (matchedVoice.language !== input.language) {
+      throw new StorybookError(`所选音色语言（${matchedVoice.language}）与朗读语言（${input.language}）不匹配，禁止混用跨语言音色`, 422, 'storybook_tts_language_mismatch')
+    }
+
+    const pages = input.pageIds
+      ? [...new Set(input.pageIds)].map((pid) => this.deps.books.getPage(id, pid))
+      : this.deps.books.getPages(id)
+    if (!pages.length || pages.length > 41) throw new StorybookError('单批朗读须为 1–41 页')
+
+    let skipped = 0
+    const taskIds = this.deps.books.transaction(() => pages.flatMap((page) => {
+      let sourceRev = page.textRevision
+      if (input.language === 'en-US') {
+        const tr = this.deps.books.getTranslation(page.id, 'en-US')
+        if (!tr || tr.status !== 'success' || !tr.text.trim()) {
+          throw new StorybookError(`第 ${page.pageNo} 页尚未完成英文翻译，请先翻译再生成英文朗读`, 422)
+        }
+        sourceRev = tr.translationRevision
+      }
+      const cached = this.deps.books.getAudio(page.id, input.language, input.voiceKey)
+      if (!input.force && cached?.status === 'success' && cached.sourceTextRevision === sourceRev && cached.audioAssetId && this.readableAsset(id, cached.audioAssetId)) {
+        skipped++
+        return []
+      }
+      if (cached && ['queued', 'running', 'paused'].includes(cached.status) && cached.taskId && this.deps.tasks.getById(cached.taskId)?.status !== 'failed') {
+        skipped++
+        return []
+      }
+      const payload: StorybookNarrationPayload = {
+        mode: 'storybook-narration',
+        bookId: id,
+        pageId: page.id,
+        language: input.language,
+        voiceKey: input.voiceKey,
+        sourceTextRevision: sourceRev,
+        allowRemote: input.allowRemote === true,
+      }
+      const task = this.deps.tasks.enqueue({
+        kind: 'audio',
+        maxAttempts: 3,
+        clientRequestId: `storybook:${id}:narration:${input.clientRequestId}:${page.id}:${input.language}:${input.voiceKey}`,
+        modelId: input.voiceKey,
+        input: {
+          origin: {
+            kind: 'storybook',
+            id: book.id,
+            label: `专属童话书 · 朗读第 ${page.pageNo} 页 (${input.language})`,
+            state: { operation: 'narration', pageId: page.id, targetVersion: sourceRev, language: input.language, voiceKey: input.voiceKey },
+          },
+        },
+        queuePayload: payload as unknown as Record<string, unknown>,
+      })
+      this.deps.books.markAudioQueued(page.id, input.language, input.voiceKey, sourceRev, task.id)
+      const character = this.deps.books.getCharacter(id)
+      this.deps.books.linkTask({
+        taskId: task.id,
+        bookId: id,
+        pageId: page.id,
+        characterId: character.id,
+        operation: 'narration',
+        inputRevision: book.revision,
+        targetVersion: sourceRev,
+        planRevision: book.planRevision,
+        characterVersion: character.referenceVersion,
+      })
+      return [task.id]
+    }))
+    this.deps.queue.notify()
+    return { taskIds, accepted: taskIds.length, skipped }
+  }
+
+  async executeTranslation(task: TaskRecord, context: QueueExecutionContext): Promise<Record<string, unknown>> {
+    try {
+      const link = this.requireCurrentTask(task)
+      const book = this.book(link.bookId)
+      this.requireConsent(book, 'text')
+      const payload = task.queuePayload as unknown as StorybookTranslationPayload
+      if (payload.configKey !== this.configKey(book, 'text')) throw new StorybookError('文字供应商配置已变化，请重新确认', 409)
+      const page = this.deps.books.getPage(book.id, payload.pageId)
+      const backend = this.backend(book, 'text')
+      const model = book.settings.textModel || backend.text?.model || ''
+      if (!model) throw new StorybookError('请选择文字模型', 422)
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(120_000)])
+      const call = async (repair?: string) => {
+        const prompts = buildTranslationPrompt(book, page, payload.targetLanguage, payload.protagonistAlias, repair)
+        if (backend.text?.baseUrl) return generateTextWithPromptDirect({ baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model }, prompts, { signal })
+        if (!this.deps.llm?.prepareCall || !backend.text?.provider) throw new StorybookError('Harness 文字模型尚未配置', 422)
+        return generateTextWithPrompt(this.deps.llm, { ...prompts, provider: backend.text.provider, model }, { signal })
+      }
+      let output = await call()
+      let translated
+      try {
+        translated = parseTranslationResult(output.text, page.id, payload.targetLanguage)
+      } catch {
+        signal.throwIfAborted()
+        output = await call(output.text)
+        translated = parseTranslationResult(output.text, page.id, payload.targetLanguage)
+      }
+      signal.throwIfAborted()
+      return {
+        translation: { ...translated, language: payload.targetLanguage },
+        usage: output.usage,
+      }
+    } catch (error) {
+      throw storybookQueueError(error)
+    }
+  }
+
+  async executeNarration(task: TaskRecord, context: QueueExecutionContext): Promise<Record<string, unknown>> {
+    try {
+      const link = this.requireCurrentTask(task)
+      const book = this.book(link.bookId)
+      const payload = task.queuePayload as unknown as StorybookNarrationPayload
+      const page = this.deps.books.getPage(book.id, payload.pageId)
+      let spokenText = `${page.title}。${page.text}`
+      if (payload.language === 'en-US') {
+        const tr = this.deps.books.getTranslation(page.id, 'en-US')
+        if (!tr || tr.status !== 'success' || tr.translationRevision !== payload.sourceTextRevision) {
+          throw new StorybookError('英文译文已变化或不可用，请重新生成朗读', 409, 'storybook_stale')
+        }
+        spokenText = `${tr.title}. ${tr.text}`
+      } else if (page.textRevision !== payload.sourceTextRevision) {
+        throw new StorybookError('页面正文已更新，旧朗读任务已过期', 409, 'storybook_stale')
+      }
+      const { providerId } = parseVoiceKey(payload.voiceKey)
+      const provider = this.narrationEngine.getProvider(providerId)
+      if (!provider.isLocal && !payload.allowRemote) {
+        throw new StorybookError('未确认远程语音服务数据处理授权', 403, 'storybook_tts_remote_consent')
+      }
+      const startedAt = Date.now()
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(90_000)])
+      const synth = await this.narrationEngine.synthesizeByVoiceKey({
+        text: spokenText,
+        language: payload.language,
+        voiceKey: payload.voiceKey,
+        signal,
+      })
+      signal.throwIfAborted()
+      const asset = this.deps.assets.save({
+        kind: 'file',
+        name: `storybook-p${page.pageNo}-${payload.language}${synth.mimeType.includes('wav') ? '.wav' : '.mp3'}`,
+        mimeType: synth.mimeType,
+        data: synth.data,
+        privateBookId: book.id,
+        privatePurpose: 'audio',
+      })
+      return {
+        audio: {
+          assetId: asset.id,
+          language: payload.language,
+          voiceKey: payload.voiceKey,
+          durationMs: synth.durationMs,
+        },
+        elapsedMs: Date.now() - startedAt,
+      }
+    } catch (error) {
+      throw storybookQueueError(error)
+    }
+  }
+
+  readerPayload(id: string): StorybookReaderPayload {
+    this.reconcile()
+    const book = this.book(id)
+    return {
+      book,
+      pages: this.deps.books.getPages(id),
+      translations: this.deps.books.listTranslations(id),
+      audio: this.deps.books.listAudio(id),
+      progress: this.deps.books.getReaderProgress(id),
+    }
+  }
+
+  saveReaderProgress(id: string, input: { pageNo: number; language: StorybookDisplayLanguage; mode: StorybookViewMode }) {
+    return this.deps.books.saveReaderProgress(id, input)
   }
 
   generate(id: string, planRevision: number, requestId: string, pageIds?: string[], force = false) {
@@ -387,7 +750,8 @@ export class StorybookService {
       const task = this.deps.tasks.getById(link.taskId)
       if (!task) continue
       if (action === 'retry' && task.status === 'failed') {
-        this.requireConsent(this.book(id), link.operation === 'plan' ? 'text' : 'image')
+        if (link.operation === 'plan' || link.operation === 'translation') this.requireConsent(this.book(id), 'text')
+        else if (link.operation === 'character' || link.operation === 'illustration') this.requireConsent(this.book(id), 'image')
         this.deps.books.transaction(() => {
           if (this.deps.tasks.retry(task.id)) {
             this.deps.db.prepare('UPDATE storybook_task_links SET applied_at = NULL WHERE task_id = ?').run(task.id)
@@ -409,7 +773,10 @@ export class StorybookService {
 
   readAsset(id: string, assetId: string) {
     this.book(id)
-    const asset = this.requireAsset(id, assetId)
+    const asset = this.deps.assets.getById(assetId)
+    if (!asset || asset.deletedAt || asset.privateBookId !== id || !['image', 'file'].includes(asset.kind) || !this.readableAsset(id, assetId)) {
+      throw new StorybookError('私有素材丢失、不可读或不属于当前作品', 422, 'storybook_asset_missing')
+    }
     return { data: readFileSync(this.deps.assets.resolveAbsolutePath(asset)), mimeType: asset.mimeType }
   }
 

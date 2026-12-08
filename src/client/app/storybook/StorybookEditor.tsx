@@ -1,18 +1,19 @@
 import {
-  ArrowDown, ArrowLeft, ArrowUp, BookOpen, CaretLeft, CaretRight,
-  ClockCounterClockwise, Export, FloppyDisk, Plus, Trash,
+  ArrowDown, ArrowLeft, ArrowUp, BookOpen, BookOpenText, CaretLeft, CaretRight,
+  ClockCounterClockwise, Export, FloppyDisk, Plus, SpeakerHigh, Translate, Trash,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { buildSpreadPairs, computePageTypography, resolveLayoutSpec, STORYBOOK_LAYOUTS } from '../../../shared/storybook/layout'
 import type {
-  StorybookLayoutId, StorybookPageRecord, StorybookPageRevision,
-  StorybookSettings, StorybookViewMode,
+  StorybookLanguage, StorybookLayoutId, StorybookPageRecord, StorybookPageRevision,
+  StorybookSettings, StorybookTtsEngineStatus, StorybookViewMode,
 } from '../../../shared/storybook/types'
 import type { Backend } from '../hostClient'
 import * as api from '../hostClient/storybook'
 import { formatLocalTime } from '../primitives'
 import { StorybookSetup } from './StorybookSetup'
 import { StorybookExportDialog } from './StorybookExportDialog'
+import { StorybookReader } from './StorybookReader'
 import {
   activeTask, derivedStatusLabels, estimateImages, generationBlock,
   imageStatusLabels, readStorybookUpload, selectedPage, settingsEqual, storybookError,
@@ -65,6 +66,16 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
   const [revisions, setRevisions] = useState<{ items: StorybookPageRevision[]; totalImageBytes: number } | null>(null)
   const [showRevisions, setShowRevisions] = useState(false)
   const [showExport, setShowExport] = useState(false)
+  const [showReader, setShowReader] = useState(false)
+  const [ttsEngines, setTtsEngines] = useState<StorybookTtsEngineStatus[]>([])
+  const [ttsLang, setTtsLang] = useState<StorybookLanguage>('zh-CN')
+  const [ttsVoiceKey, setTtsVoiceKey] = useState('')
+  const [ttsRate, setTtsRate] = useState(1.0)
+  const [ttsAllowRemote, setTtsAllowRemote] = useState(false)
+  const [ttsPreviewUrl, setTtsPreviewUrl] = useState('')
+  const [ttsPreviewBusy, setTtsPreviewBusy] = useState(false)
+  const [enAlias, setEnAlias] = useState('')
+  const [trDraft, setTrDraft] = useState<{ pageId: string; title: string; text: string } | null>(null)
   const [pageId, setPageId] = useState(initialPageId)
   const [tab, setTab] = useState<'canvas' | 'pages' | 'settings'>('canvas')
   const settingsRef = useRef<HTMLElement>(null)
@@ -90,6 +101,19 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
       setRevisions(null)
     }
   }, [bookId])
+
+  useEffect(() => {
+    let disposed = false
+    api.listStorybookTtsEngines().then((res) => {
+      if (disposed) return
+      setTtsEngines(res.engines)
+    }).catch(() => { /* optional until TTS panel used */ })
+    return () => { disposed = true }
+  }, [])
+
+  const availableVoicesForLang = ttsEngines.flatMap((eng) => eng.voices.filter((v) => v.language === ttsLang))
+  const selectedVoiceObj = availableVoicesForLang.find((v) => `${v.providerId}:${v.id}` === ttsVoiceKey) ?? availableVoicesForLang.find((v) => v.available) ?? availableVoicesForLang[0] ?? null
+  const activeVoiceKey = selectedVoiceObj ? `${selectedVoiceObj.providerId}:${selectedVoiceObj.id}:r${ttsRate.toFixed(2)}` : ''
 
   useEffect(() => {
     if (!showRevisions || !detail) return
@@ -296,7 +320,9 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
           <button type="button" className="pa-primary-button" disabled={blocked || !ordered.length} onClick={() => setShowExport(true)}>
             <Export size={16} aria-hidden="true" />导出 PDF / HTML / ZIP
           </button>
-          <button type="button" className="pa-secondary-button" disabled title="P2 开放翻页阅读与语音">有声阅读 · P2</button>
+          <button type="button" className="pa-secondary-button" disabled={blocked || !ordered.length} onClick={() => setShowReader(true)}>
+            <BookOpenText size={16} aria-hidden="true" />有声翻页阅读
+          </button>
         </div>
       </header>
 
@@ -622,6 +648,183 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
                     ) : <p className="pa-sb-hint">本页还没有历史修改记录。</p>
                   ) : <p className="pa-sb-hint">正在加载历史版本…</p>}
                 </details>
+
+                {(() => {
+                  const pageTr = (detail.translations ?? []).find((t) => t.pageId === page.id && t.language === 'en-US')
+                  const curTrTitle = trDraft?.pageId === page.id ? trDraft.title : (pageTr?.title ?? '')
+                  const curTrText = trDraft?.pageId === page.id ? trDraft.text : (pageTr?.text ?? '')
+                  const pageAudios = (detail.audio ?? []).filter((a) => a.pageId === page.id)
+                  const matchingAudio = pageAudios.find((a) => {
+                    if (a.language !== ttsLang || a.status !== 'success' || !a.audioAssetId) return false
+                    const expectedRev = ttsLang === 'zh-CN' ? page.textRevision : (pageTr?.translationRevision ?? -1)
+                    return a.sourceTextRevision === expectedRev
+                  })
+                  return (
+                    <>
+                      <details className="pa-sb-subdetails">
+                        <summary><Translate size={15} aria-hidden="true" />中英双语翻译（复用文字模型）</summary>
+                        <div className="pa-sb-fields">
+                          <label>
+                            主角英文拼写（可选，全书统一）
+                            <input value={enAlias} maxLength={40} disabled={blocked} placeholder="例如 Little Star" onChange={(e) => setEnAlias(e.target.value)} />
+                          </label>
+                          <div className="pa-sb-actions">
+                            <button
+                              type="button"
+                              className="pa-secondary-button"
+                              disabled={blocked || dirty || !book.consent?.text || !settings.textBackendId}
+                              onClick={() => void run(() => api.translateStorybook({ bookId, targetLanguage: 'en-US', pageIds: [page.id], protagonistAlias: enAlias || undefined, clientRequestId: crypto.randomUUID(), force: true }), '本页英文翻译任务已入队。')}
+                            >
+                              AI 翻译本页为英文
+                            </button>
+                            <button
+                              type="button"
+                              className="pa-secondary-button"
+                              disabled={blocked || dirty || !book.consent?.text || !settings.textBackendId}
+                              onClick={() => void run(() => api.translateStorybook({ bookId, targetLanguage: 'en-US', protagonistAlias: enAlias || undefined, clientRequestId: crypto.randomUUID() }), res => `已提交 ${res.accepted} 页英文翻译（跳过 ${res.skipped} 页已最新）。`)}
+                            >
+                              批量翻译全书为英文
+                            </button>
+                          </div>
+                          {pageTr && (
+                            <p className={pageTr.status === 'stale' ? 'pa-sb-warning' : pageTr.status === 'failed' ? 'pa-sb-error' : 'pa-sb-hint'}>
+                              译文状态：{imageStatusLabels[pageTr.status]}{pageTr.sourceTextRevision !== page.textRevision ? '（原文已修改，建议重新翻译）' : ''}{pageTr.lastError ? ` · ${pageTr.lastError}` : ''}
+                            </p>
+                          )}
+                          <label>
+                            英文标题（可直接编辑，仅失效英文语音）
+                            <input
+                              value={curTrTitle}
+                              maxLength={180}
+                              disabled={blocked}
+                              placeholder="English page title"
+                              onChange={(e) => setTrDraft({ pageId: page.id, title: e.target.value, text: curTrText })}
+                            />
+                          </label>
+                          <label>
+                            英文正文
+                            <textarea
+                              rows={3}
+                              value={curTrText}
+                              maxLength={1600}
+                              disabled={blocked}
+                              placeholder="English story paragraph"
+                              onChange={(e) => setTrDraft({ pageId: page.id, title: curTrTitle, text: e.target.value })}
+                            />
+                          </label>
+                          <div className="pa-sb-actions">
+                            <button
+                              type="button"
+                              className="pa-primary-button"
+                              disabled={blocked || !trDraft || trDraft.pageId !== page.id || !curTrTitle.trim() || !curTrText.trim()}
+                              onClick={() => trDraft && void run(() => api.updateStorybookTranslation({ ...revision, pageId: page.id, language: 'en-US', title: trDraft.title, text: trDraft.text }), '英文译文已保存（原中文正文与插画未改变）。', () => setTrDraft(null))}
+                            >
+                              保存英文译文
+                            </button>
+                            {trDraft && <button type="button" className="pa-secondary-button" onClick={() => setTrDraft(null)}>放弃译文修改</button>}
+                          </div>
+                        </div>
+                      </details>
+
+                      <details className="pa-sb-subdetails">
+                        <summary><SpeakerHigh size={15} aria-hidden="true" />有声绘本配音（TTS 逐页合成与缓存）</summary>
+                        <div className="pa-sb-fields">
+                          {ttsEngines.map((eng) => (
+                            <p key={eng.id} className={eng.available ? 'pa-sb-hint' : 'pa-sb-warning'}>
+                              <strong>{eng.label}</strong>：{eng.available ? '可用' : '不可用'} — {eng.hint}
+                            </p>
+                          ))}
+                          <div className="pa-sb-field-pair">
+                            <label>
+                              朗读语言
+                              <select value={ttsLang} onChange={(e) => { setTtsLang(e.target.value as StorybookLanguage); setTtsVoiceKey(''); setTtsPreviewUrl('') }}>
+                                <option value="zh-CN">简体中文朗读</option>
+                                <option value="en-US">English 朗读（匹配英文音色）</option>
+                              </select>
+                            </label>
+                            <label>
+                              语速（{ttsRate.toFixed(2)}x）
+                              <input type="range" min="0.8" max="1.2" step="0.05" value={ttsRate} onChange={(e) => setTtsRate(Number(e.target.value))} />
+                            </label>
+                          </div>
+                          <label>
+                            选择音色（严格按语言匹配）
+                            <select
+                              value={selectedVoiceObj ? `${selectedVoiceObj.providerId}:${selectedVoiceObj.id}` : ''}
+                              onChange={(e) => { setTtsVoiceKey(e.target.value); setTtsPreviewUrl('') }}
+                            >
+                              {availableVoicesForLang.length ? availableVoicesForLang.map((v) => (
+                                <option key={`${v.providerId}:${v.id}`} value={`${v.providerId}:${v.id}`} disabled={!v.available}>
+                                  {v.label}{v.available ? '' : '（未安装）'}
+                                </option>
+                              )) : <option value="">当前语言暂无已安装音色</option>}
+                            </select>
+                          </label>
+                          {selectedVoiceObj && !selectedVoiceObj.isLocal && (
+                            <label className="pa-sb-inline-check">
+                              <input type="checkbox" checked={ttsAllowRemote} onChange={(e) => setTtsAllowRemote(e.target.checked)} />
+                              <span>我知晓此音色为远程在线服务，同意将故事正文发送至该语音服务处理</span>
+                            </label>
+                          )}
+                          <div className="pa-sb-actions">
+                            <button
+                              type="button"
+                              className="pa-secondary-button"
+                              disabled={ttsPreviewBusy || !selectedVoiceObj?.available || !activeVoiceKey}
+                              onClick={async () => {
+                                if (!activeVoiceKey) return
+                                setTtsPreviewBusy(true)
+                                try {
+                                  const sample = ttsLang === 'en-US'
+                                    ? (pageTr?.text?.slice(0, 120) || 'Once upon a time, a little star walked into the warm forest.')
+                                    : (page.text.slice(0, 120) || '很久以前，小星走进了温暖的魔法森林。')
+                                  const res = await api.previewStorybookTts({ text: sample, language: ttsLang, voiceKey: activeVoiceKey })
+                                  setTtsPreviewUrl(res.dataUrl)
+                                } catch (cause) {
+                                  window.alert(storybookError(cause))
+                                } finally {
+                                  setTtsPreviewBusy(false)
+                                }
+                              }}
+                            >
+                              {ttsPreviewBusy ? '试听合成中…' : '试听当前音色'}
+                            </button>
+                            <button
+                              type="button"
+                              className="pa-primary-button"
+                              disabled={blocked || dirty || !selectedVoiceObj?.available || !activeVoiceKey || (!selectedVoiceObj.isLocal && !ttsAllowRemote)}
+                              onClick={() => void run(() => api.narrateStorybook({ bookId, language: ttsLang, voiceKey: activeVoiceKey, pageIds: [page.id], clientRequestId: crypto.randomUUID(), allowRemote: ttsAllowRemote, force: true }), '本页语音合成任务已提交。')}
+                            >
+                              生成本页语音
+                            </button>
+                            <button
+                              type="button"
+                              className="pa-secondary-button"
+                              disabled={blocked || dirty || !selectedVoiceObj?.available || !activeVoiceKey || (!selectedVoiceObj.isLocal && !ttsAllowRemote)}
+                              onClick={() => void run(() => api.narrateStorybook({ bookId, language: ttsLang, voiceKey: activeVoiceKey, clientRequestId: crypto.randomUUID(), allowRemote: ttsAllowRemote }), res => `已入队 ${res.accepted} 页语音（命中缓存跳过 ${res.skipped} 页）。`)}
+                            >
+                              批量配音全书
+                            </button>
+                          </div>
+                          {ttsPreviewUrl && (
+                            <div>
+                              <span className="pa-sb-hint">音色试听：</span>
+                              <audio controls src={ttsPreviewUrl} />
+                            </div>
+                          )}
+                          {matchingAudio?.audioAssetId ? (
+                            <div>
+                              <p className="pa-sb-notice">当前页已有匹配语音（{(matchingAudio.durationMs / 1000).toFixed(1)} 秒）</p>
+                              <audio controls preload="none" src={api.storybookAssetUrl(bookId, matchingAudio.audioAssetId)} />
+                            </div>
+                          ) : (
+                            <p className="pa-sb-hint">本页尚无与当前正文版本匹配的 {ttsLang} 语音。</p>
+                          )}
+                        </div>
+                      </details>
+                    </>
+                  )
+                })()}
               </section>
             </>
           ) : (
@@ -668,7 +871,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
             <ul className="pa-sb-task-list">
               {tasks.map(task => (
                 <li key={task.id}>
-                  <strong>{({ character: '角色 / 能力验证', plan: '故事分镜', illustration: '插画' })[task.operation]}</strong>
+                  <strong>{({ character: '角色 / 能力验证', plan: '故事分镜', illustration: '插画', translation: '双语翻译', narration: '有声朗读' })[task.operation]}</strong>
                   <span>{task.status} · 尝试 {task.attempt} · 重试 {task.retryCount}</span>
                   {task.pageId && <button type="button" className="pa-secondary-button" disabled={!pages.some(p => p.id === task.pageId)} onClick={() => choosePage(task.pageId!)}>定位页面</button>}
                   {task.errorMessage && <p className="pa-sb-error">{task.errorMessage}</p>}
@@ -684,6 +887,13 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
           detail={detail}
           onClose={() => setShowExport(false)}
           onExported={refresh}
+        />
+      )}
+
+      {showReader && (
+        <StorybookReader
+          detail={detail}
+          onClose={() => { setShowReader(false); void refresh() }}
         />
       )}
     </section>

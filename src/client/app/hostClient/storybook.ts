@@ -1,7 +1,9 @@
 import type {
-  StorybookDetail, StorybookExportFormat, StorybookExportRecord, StorybookExportVariant,
-  StorybookLayoutId, StorybookLibraryItem, StorybookPagePatch, StorybookPageRecord,
-  StorybookPageRevision, StorybookRecord, StorybookSettings, StorybookSort,
+  StorybookDetail, StorybookDisplayLanguage, StorybookExportFormat, StorybookExportRecord,
+  StorybookExportVariant, StorybookLanguage, StorybookLayoutId, StorybookLibraryItem,
+  StorybookPagePatch, StorybookPageRecord, StorybookPageRevision, StorybookReaderPayload,
+  StorybookReaderProgress, StorybookRecord, StorybookSettings, StorybookSort,
+  StorybookTtsEngineStatus, StorybookViewMode,
 } from '../../../shared/storybook/types'
 import { apiFetch, BASE } from './client'
 
@@ -48,9 +50,24 @@ export const deleteStorybookPage = (input: Revision & { pageId: string }) => sen
 export const duplicateStorybook = (bookId: string) => send<StorybookRecord>('duplicate', { bookId })
 export const restoreStorybook = (bookId: string) => send<StorybookRecord>('restore', { bookId })
 export const purgeStorybook = (bookId: string) => send<{ ok: true; deletedAssets: number; retainedSharedAssets: number; deletedExports: number }>('purge', { bookId, confirmBookId: bookId }, 'DELETE')
-export const exportStorybook = (input: { bookId: string; format: StorybookExportFormat; variant?: StorybookExportVariant; layout?: StorybookLayoutId; allowDraft?: boolean }) => send<StorybookExportRecord>('export', input)
+export const exportStorybook = (input: {
+  bookId: string
+  format: StorybookExportFormat
+  variant?: StorybookExportVariant
+  layout?: StorybookLayoutId
+  allowDraft?: boolean
+  bilingualMode?: 'source' | 'en-US' | 'bilingual'
+  includeAudio?: boolean
+}) => send<StorybookExportRecord>('export', input)
 export const listStorybookExports = (bookId: string) => apiFetch<{ exports: StorybookExportRecord[] }>(`.storybook.exports?${new URLSearchParams({ bookId })}`)
 export const storybookExportDownloadUrl = (exportId: string) => `${BASE}.storybook.export.download?${new URLSearchParams({ exportId })}`
+export const listStorybookTtsEngines = () => apiFetch<{ engines: StorybookTtsEngineStatus[] }>('.storybook.tts.engines')
+export const previewStorybookTts = (input: { text: string; language: StorybookLanguage; voiceKey: string }) => send<{ mimeType: string; durationMs: number; isLocal: boolean; dataUrl: string }>('tts.preview', input)
+export const translateStorybook = (input: { bookId: string; targetLanguage: StorybookLanguage; pageIds?: string[]; protagonistAlias?: string; clientRequestId: string; force?: boolean }) => send<Tasks & { accepted: number; skipped: number }>('translate', input)
+export const updateStorybookTranslation = (input: Revision & { pageId: string; language: StorybookLanguage; title: string; text: string }) => send<StorybookRecord>('translation', input, 'PATCH')
+export const narrateStorybook = (input: { bookId: string; language: StorybookLanguage; voiceKey: string; pageIds?: string[]; clientRequestId: string; allowRemote?: boolean; force?: boolean }) => send<Tasks & { accepted: number; skipped: number }>('narrate', input)
+export const getStorybookReader = (bookId: string) => apiFetch<StorybookReaderPayload>(`.storybook.reader?${new URLSearchParams({ bookId })}`)
+export const saveStorybookReaderProgress = (input: { bookId: string; pageNo: number; language: StorybookDisplayLanguage; mode: StorybookViewMode }) => send<StorybookReaderProgress>('reader.progress', input)
 export const generateStorybook = (input: { bookId: string; planRevision: number; clientRequestId: string; pageIds?: string[] }) => send<Tasks & { accepted: number; skipped: number }>('generate', input)
 export const regenerateStorybookPage = (input: Request & { pageId: string }) => send<Tasks>('regenerate', input)
 export const verifyStorybookReference = (input: Request) => send<Tasks>('reference.verify', input)

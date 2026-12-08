@@ -1,4 +1,6 @@
-export type StorybookOperation = 'character' | 'plan' | 'illustration'
+export type StorybookOperation = 'character' | 'plan' | 'illustration' | 'translation' | 'narration'
+export type StorybookLanguage = 'zh-CN' | 'en-US'
+export type StorybookDisplayLanguage = 'zh-CN' | 'en-US' | 'bilingual'
 export type StorybookImageStatus = 'idle' | 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled' | 'stale'
 export type StorybookLayoutId = 'portrait-4x5' | 'square'
 export type StorybookViewMode = 'single' | 'spread'
@@ -171,6 +173,65 @@ export interface StorybookExportRecord {
   createdAt: string
 }
 
+export interface StorybookPageTranslation {
+  pageId: string
+  language: StorybookLanguage
+  sourceTextRevision: number
+  title: string
+  text: string
+  translationRevision: number
+  status: StorybookImageStatus
+  taskId: string | null
+  lastError: string | null
+  updatedAt: string
+}
+
+export interface StorybookPageAudio {
+  pageId: string
+  language: StorybookLanguage
+  voiceKey: string
+  sourceTextRevision: number
+  audioAssetId: string | null
+  durationMs: number
+  status: StorybookImageStatus
+  taskId: string | null
+  lastError: string | null
+  updatedAt: string
+}
+
+export interface StorybookTtsVoice {
+  id: string
+  providerId: string
+  language: StorybookLanguage
+  label: string
+  isLocal: boolean
+  available: boolean
+}
+
+export interface StorybookTtsEngineStatus {
+  id: string
+  label: string
+  isLocal: boolean
+  available: boolean
+  hint: string
+  voices: StorybookTtsVoice[]
+}
+
+export interface StorybookReaderProgress {
+  pageNo: number
+  language: StorybookDisplayLanguage
+  mode: StorybookViewMode
+  updatedAt: string
+}
+
+export interface StorybookReaderPayload {
+  book: StorybookRecord
+  pages: StorybookPageRecord[]
+  translations: StorybookPageTranslation[]
+  audio: StorybookPageAudio[]
+  progress: StorybookReaderProgress | null
+}
+
 export interface StorybookDetail {
   book: StorybookRecord
   character: StorybookCharacter
@@ -180,6 +241,9 @@ export interface StorybookDetail {
   imageCapability: { supported: boolean; verified: boolean; reason: string }
   derivedStatus: StorybookDerivedStatus
   exports?: StorybookExportRecord[]
+  translations?: StorybookPageTranslation[]
+  audio?: StorybookPageAudio[]
+  readerProgress?: StorybookReaderProgress | null
 }
 
 export class StorybookError extends Error {

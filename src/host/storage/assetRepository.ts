@@ -7,7 +7,7 @@ import type { StoragePaths } from './paths'
 import { resolvePrivatePath } from './paths'
 
 export type AssetKind = 'image' | 'file' | 'prompt' | 'document'
-export type PrivateAssetPurpose = 'source' | 'reference' | 'illustration'
+export type PrivateAssetPurpose = 'source' | 'reference' | 'illustration' | 'audio'
 
 export function isPrivateAsset(asset: Pick<AssetRecord, 'privateBookId'> | null | undefined): boolean {
   return asset?.privateBookId != null
@@ -73,7 +73,7 @@ export class AssetRepository {
   save(input: SaveAssetInput): AssetRecord {
     if ((input.privatePurpose != null && input.privateBookId == null)
       || (input.privateBookId != null && !input.privateBookId.trim())
-      || (input.privatePurpose != null && !['source', 'reference', 'illustration'].includes(input.privatePurpose))) {
+      || (input.privatePurpose != null && !['source', 'reference', 'illustration', 'audio'].includes(input.privatePurpose))) {
       throw new Error('Invalid private asset ownership or purpose')
     }
     const now = new Date().toISOString()
@@ -398,6 +398,8 @@ function extensionFor(mimeType: string, name: string): string {
   if (known === 'jpeg' || known === 'jpg') return '.jpg'
   if (known === 'webp') return '.webp'
   if (known === 'svg+xml' || known === 'svg') return '.svg'
+  if (known === 'mpeg' || known === 'mp3') return '.mp3'
+  if (known === 'wav' || known === 'x-wav' || known === 'wave') return '.wav'
   const match = name.match(/\.[a-zA-Z0-9]+$/)
   return match ? match[0].toLowerCase() : '.bin'
 }

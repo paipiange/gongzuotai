@@ -1,4 +1,4 @@
-import { ClockCounterClockwise, ArrowClockwise, TextAa, ImageSquare, VideoCamera, CheckCircle, XCircle, CaretRight, Eye, ArrowSquareOut, MagnifyingGlass, Queue } from '@phosphor-icons/react'
+import { ClockCounterClockwise, ArrowClockwise, TextAa, ImageSquare, VideoCamera, SpeakerHigh, CheckCircle, XCircle, CaretRight, Eye, ArrowSquareOut, MagnifyingGlass, Queue } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { cancelTask, getTask, listTasks, pauseTask, resumeTask, setTaskPriority, assetUrl, type TaskKind, type TaskRecord, type TaskStatus } from './hostClient'
 import { Lightbox, absoluteAssetUrl } from './Lightbox'
@@ -6,7 +6,7 @@ import { storedTaskOrigin } from './taskResume'
 
 type Toast = (message: string, tone?: 'info' | 'success' | 'warning') => void
 
-const KIND_LABEL: Record<TaskKind, string> = { text: '文字', image: '图片', video: '视频' }
+const KIND_LABEL: Record<TaskKind, string> = { text: '文字', image: '图片', video: '视频', audio: '语音' }
 const STATUS_LABEL: Record<TaskStatus, string> = { queued: '排队中', running: '进行中', paused: '已暂停', success: '成功', failed: '失败', cancelled: '已取消' }
 
 function formatTime(value: string | null): string {
@@ -282,6 +282,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
           <button type="button" data-active={kindFilter === 'text'} onClick={() => setKindFilter('text')}>文字</button>
           <button type="button" data-active={kindFilter === 'image'} onClick={() => setKindFilter('image')}>图片</button>
           <button type="button" data-active={kindFilter === 'video'} onClick={() => setKindFilter('video')}>视频</button>
+          <button type="button" data-active={kindFilter === 'audio'} onClick={() => setKindFilter('audio')}>语音</button>
         </div>
         <div className="pa-segmented" aria-label="状态筛选">
           <button type="button" data-active={statusFilter === 'all'} onClick={() => setStatusFilter('all')}>全部状态</button>
@@ -328,7 +329,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
         <>
         <ul className="pa-task-list">
           {tasks.map((task) => {
-            const KindIcon = task.kind === 'text' ? TextAa : task.kind === 'image' ? ImageSquare : VideoCamera
+            const KindIcon = task.kind === 'text' ? TextAa : task.kind === 'image' ? ImageSquare : task.kind === 'audio' ? SpeakerHigh : VideoCamera
             return (
               <li key={task.id} className="pa-task-row">
                 <div className="pa-task-row__icon"><KindIcon aria-hidden="true" size={20} /></div>

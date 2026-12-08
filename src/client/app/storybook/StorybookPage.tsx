@@ -129,7 +129,7 @@ export function StorybookPage({ target, onOpenSettings, onDirtyChange }: {
         <div>
           <span className="pa-sb-eyebrow">专属童话书</span>
           <h1>让小小主角，走进自己的故事</h1>
-          <p>照片可选。先确认角色，再审核故事，逐页生成插画并导出 PDF / HTML / ZIP。</p>
+          <p>照片可选。先确认角色，再审核故事，逐页生成插画、双语配音并导出 PDF / HTML / 离线有声 ZIP。</p>
         </div>
         <div className="pa-sb-actions">
           <button
@@ -151,7 +151,7 @@ export function StorybookPage({ target, onOpenSettings, onDirtyChange }: {
           </button>
         </div>
       </header>
-      <p className="pa-sb-hint">项目保存在 Harness Host，不使用浏览器临时项目。请使用虚构昵称；有声阅读与双语功能将在下一阶段开放。</p>
+      <p className="pa-sb-hint">项目保存在 Harness Host，不使用浏览器临时项目。请使用虚构昵称；视频动画、批量订单与实体印刷将在前三阶段全部验收后再启动。</p>
       {error && <div className="pa-sb-error" role="alert">{error}<button type="button" className="pa-secondary-button" onClick={() => setReload(x => x + 1)}>重新连接</button></div>}
       {notice && <p className="pa-sb-notice" role="status">{notice}</p>}
       {modelError && <p className="pa-sb-warning" role="status">模型列表：{modelError}</p>}

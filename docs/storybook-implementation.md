@@ -793,20 +793,20 @@ pnpm build
 
 ### P2 — 阅读器、有声、双语（P1 验收后启动）
 
-- [ ] P2-01 新增翻译/音频数据迁移及关联缓存版本测试。
-- [ ] P2-02 实现阅读器单页/双页、页码、键盘、触控、全屏、减少动画。
-- [ ] P2-03 实现按需图片预加载、阅读进度保存及资源释放。
-- [ ] P2-04 梳理现有本地 TTS 和网络 TTS 接口，选择可验证引擎，实现逐页适配器及音色列表。
-- [ ] P2-05 增加 TTS 持久化任务类型和所有相关类型/路由/统计适配；不伪装成图片/视频。
-- [ ] P2-06 实现音色、语速、试听，远程处理提示、本地引擎未安装提示。
-- [ ] P2-07 实现每页音频/批量音频生成、缓存、暂停/取消/恢复、失败重试、音频素材落盘。
-- [ ] P2-08 实现阅读器语音播放、自动连播开关、翻页停止、当前页与音频同步。
-- [ ] P2-09 实现中英双语翻译 prompt、结构化返回校验、逐页翻译及失败恢复。
-- [ ] P2-10 实现语言切换、双语排版、英文音色、译文编辑与原文/译文变更失效逻辑。
-- [ ] P2-11 扩展 PDF 双语排版与 ZIP 有声离线阅读器；断网实测无外部请求。
-- [ ] P2-12 完成 TTS 实际引擎测试、阅读器端到端、双语 PDF、无障碍和旧功能回归。
-- [ ] P2-13 执行 typecheck/test/build、实机安装验证，写 `docs/storybook-acceptance.md`，记录 P2 Gate。
-- [ ] P2-14 复核 P0/P1/P2 所有未完成项与阻塞项，三阶段验收全部通过后才允许进入 P3。
+- [x] P2-01 新增翻译/音频数据迁移及关联缓存版本测试。证据：迁移 v11（`storybook_page_translations`、`storybook_page_audio`、`storybook_reader_state`、`storybook_task_links` 扩展 `translation/narration`、`assets` 扩展私有 `audio` 用途）；v8→v11 升级与缓存版本测试通过。
+- [x] P2-02 实现阅读器单页/双页、页码、键盘、触控、全屏、减少动画。证据：`StorybookReader.tsx` 支持单页/对页、方向键/Home/End/Space/Esc（不抢占表单输入）、触控滑屏、Fullscreen API 与 `prefers-reduced-motion: reduce`。
+- [x] P2-03 实现按需图片预加载、阅读进度保存及资源释放。证据：邻页按需预加载、`storybook.reader.progress` 持久化、退出释放 Audio 与事件监听器。
+- [x] P2-04 梳理现有本地 TTS 和网络 TTS 接口，选择可验证引擎，实现逐页适配器及音色列表。证据：`StorybookNarrationService.ts` 接入 `WindowsSapiTtsProvider`（本机完全离线，实测中文 Microsoft Huihui Desktop 与英文 Microsoft Zira Desktop 产出真实 WAV）并复用 `ttsService.ts` 封装 `EdgeOnlineTtsProvider`（明确标注在线非离线）。
+- [x] P2-05 增加 TTS 持久化任务类型和所有相关类型/路由/统计适配；不伪装成图片/视频。证据：`TaskKind` 扩展 `'audio'`，打通 `TaskRepository`（童话书语音并发上限 2）、`generationHandlers`、`/api/paipiange.tasks` 与 `GenerationLog.tsx` 语音筛选。
+- [x] P2-06 实现音色、语速、试听，远程处理提示、本地引擎未安装提示。证据：`storybook.tts.engines/preview` 支持 0.8–1.2x 语速与试听，远程引擎强制 `allowRemote` 授权，未安装显示指引。
+- [x] P2-07 实现每页音频/批量音频生成、缓存、暂停/取消/恢复、失败重试、音频素材落盘。证据：`storybook.narrate` 按 `(page_id, language, voice_key, source_text_revision)` 精确命中缓存，落盘私有 `audio` 素材并接入统一任务控制。
+- [x] P2-08 实现阅读器语音播放、自动连播开关、翻页停止、当前页与音频同步。证据：`StorybookReader.tsx` 需用户点击播放、翻页停播、末页停止、失败暂停提示，且旧版音频绝不冒充当前版本。
+- [x] P2-09 实现中英双语翻译 prompt、结构化返回校验、逐页翻译及失败恢复。证据：`StorybookTranslationService.ts` 复用文字后端，严格校验 `pageId`/语言/安全文本，格式失败至多自动修复一次，按页独立重试不改原文与插画。
+- [x] P2-10 实现语言切换、双语排版、英文音色、译文编辑与原文/译文变更失效逻辑。证据：`storybook.translation` 可直接编辑译文仅失效该语言音频；改原文失效译文与原语音频；跨语言音色硬拦截。
+- [x] P2-11 扩展 PDF 双语排版与 ZIP 有声离线阅读器；断网实测无外部请求。证据：`StorybookExportService` 实测生成 9 页中英双语 PDF 及含 `audio/zh-CN/`、`audio/en-US/` 与语言切换的离线有声 ZIP，零 `http(s)://` 外部请求。
+- [x] P2-12 完成 TTS 实际引擎测试、阅读器端到端、双语 PDF、无障碍和旧功能回归。证据：`StorybookP2.test.ts` + 全量 60 文件 514 项测试通过（含真实本地 SAPI 中英文合成与真实无头 Edge 双语 PDF）。
+- [x] P2-13 执行 typecheck/test/build、实机安装验证，写 `docs/storybook-acceptance.md`，记录 P2 Gate。证据：已生成 `docs/storybook-acceptance.md`，记录 `typecheck/test/build` 与实测证据；已安装 Harness 桌面端实机与付费生图/生文实测单独列为待确认项。
+- [ ] P2-14 复核 P0/P1/P2 所有未完成项与阻塞项，三阶段验收全部通过后才允许进入 P3。尚待用户确认付费模型预算并在已安装 DeepSeek Harness 中完成 P0-09/11/28 实机验收，**严格禁止提前开发 P3**。
 
 ### P3 — 后续功能（目前只规划，不提前开发）
 
@@ -853,6 +853,17 @@ pnpm build
 - 未验证：Harness 原生图片解码/EXIF 清除；真实 OpenAI edits 与 ComfyUI 工作流；真实 8/12 页生成、视觉抽样、耗时/失败/费用、生成中重启；Windows Electron 安装与 ABI 实机验证。
 - 模型调用授权与预算尚未确认，未发起付费生成，不用 mock 替代真实验收。
 - 是否允许下一阶段：**否**。P1/P2/P3 未开发；不得把本地提交视作完成阶段门禁。
+
+### P1 & P2 实施记录 · 2026-12-08
+
+- 状态：P0-27 补齐、P1-01～15 与 P2-01～13 全部落地并通过自动化及本机实测；P0-09/11/28 与 P2-14 待用户授权付费模型并在已安装 Harness 客户端实机复核，**P3 未开发**。
+- 数据库：v9 → v10（页版本历史、导出记录）→ v11（双语译文、逐页音频、阅读进度、私有音频用途）；v8→v11 升级与外键测试通过。
+- `pnpm typecheck`：通过（exit 0）。
+- `pnpm test`：60 个测试文件通过，514 项通过，1 项跳过（Windows 文件 symlink 权限限制）。
+- `pnpm build`：预览 `dist/` 与插件 `lib/index.js` + `lib/client.js` 均构建通过（exit 0）。
+- 真实能力实测：无头 `msedge.exe` CDP 实测导出 13 页中文 PDF、9 页中英双语 PDF 与零外网请求离线有声 ZIP；本机 Windows SAPI 实测离线合成中文（Microsoft Huihui Desktop）与英文（Microsoft Zira Desktop）真实 WAV；无头 Edge 实测 1280×774 / 390×844 / 375×812 均零横向溢出、按钮 ≥ 44px、减少动画与键盘聚焦生效。
+- 详细验收记录见 [docs/storybook-acceptance.md](./storybook-acceptance.md)。
+- 是否允许进入 P3：**否**（待 P0-09/11/28 实机与付费模型验收通过）。
 
 ```markdown
 ### P0 / P1 / P2 / P3

@@ -408,6 +408,102 @@ const migrations: Migration[] = [
       CREATE INDEX idx_storybook_exports_book ON storybook_exports(book_id, created_at DESC);
     `,
   },
+  {
+    version: 11,
+    name: 'storybook-p2-bilingual-audio',
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE assets_v11 (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('image','file','prompt','document')),
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        relative_path TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        width INTEGER,
+        height INTEGER,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        source_creation_id TEXT REFERENCES creations(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        deleted_at TEXT,
+        private_book_id TEXT REFERENCES storybooks(id),
+        private_purpose TEXT CHECK(private_purpose IN ('source','reference','illustration','audio'))
+      );
+      INSERT INTO assets_v11 (
+        id, kind, name, mime_type, relative_path, size_bytes, width, height,
+        tags_json, source_creation_id, created_at, deleted_at, private_book_id, private_purpose
+      ) SELECT
+        id, kind, name, mime_type, relative_path, size_bytes, width, height,
+        tags_json, source_creation_id, created_at, deleted_at, private_book_id, private_purpose
+      FROM assets;
+      DROP TABLE assets;
+      ALTER TABLE assets_v11 RENAME TO assets;
+      CREATE INDEX idx_assets_kind_time ON assets(kind, created_at DESC);
+      CREATE INDEX idx_assets_private_book ON assets(private_book_id);
+
+      CREATE TABLE storybook_task_links_v11 (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_id TEXT REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        character_id TEXT REFERENCES storybook_characters(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL CHECK(operation IN ('character','plan','illustration','translation','narration')),
+        input_revision INTEGER NOT NULL,
+        target_version INTEGER NOT NULL,
+        plan_revision INTEGER NOT NULL,
+        character_version INTEGER NOT NULL,
+        applied_at TEXT,
+        created_at TEXT NOT NULL,
+        CHECK((operation IN ('illustration','translation','narration') AND page_id IS NOT NULL)
+          OR (operation IN ('character','plan') AND page_id IS NULL)),
+        CHECK(operation != 'character' OR character_id IS NOT NULL)
+      );
+      INSERT INTO storybook_task_links_v11 SELECT * FROM storybook_task_links;
+      DROP TABLE storybook_task_links;
+      ALTER TABLE storybook_task_links_v11 RENAME TO storybook_task_links;
+      CREATE INDEX idx_storybook_tasks_book ON storybook_task_links(book_id, applied_at);
+      CREATE INDEX idx_storybook_tasks_page ON storybook_task_links(page_id, operation);
+
+      CREATE TABLE storybook_page_translations (
+        page_id TEXT NOT NULL REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        language TEXT NOT NULL CHECK(language IN ('zh-CN','en-US')),
+        source_text_revision INTEGER NOT NULL,
+        translated_title TEXT NOT NULL DEFAULT '',
+        translated_text TEXT NOT NULL DEFAULT '',
+        translation_revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (page_id, language)
+      );
+      CREATE INDEX idx_storybook_translations_page ON storybook_page_translations(page_id, language);
+
+      CREATE TABLE storybook_page_audio (
+        page_id TEXT NOT NULL REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        language TEXT NOT NULL CHECK(language IN ('zh-CN','en-US')),
+        voice_key TEXT NOT NULL,
+        source_text_revision INTEGER NOT NULL,
+        audio_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (page_id, language, voice_key)
+      );
+      CREATE INDEX idx_storybook_audio_page ON storybook_page_audio(page_id, language);
+
+      CREATE TABLE storybook_reader_state (
+        book_id TEXT PRIMARY KEY REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_no INTEGER NOT NULL DEFAULT 0 CHECK(page_no >= 0),
+        language TEXT NOT NULL DEFAULT 'zh-CN' CHECK(language IN ('zh-CN','en-US','bilingual')),
+        mode TEXT NOT NULL DEFAULT 'single' CHECK(mode IN ('single','spread')),
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0
