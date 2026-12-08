@@ -74,3 +74,4 @@ export const verifyStorybookReference = (input: Request) => send<Tasks>('referen
 export const controlStorybookTasks = (bookId: string, action: 'pause' | 'resume' | 'cancel' | 'retry', pageId?: string) => send<{ changed: number }>('tasks', { bookId, action, ...(pageId ? { pageId } : {}) })
 export const deleteStorybook = (input: Revision) => send<{ ok: true }>('delete', input, 'DELETE')
 export const storybookAssetUrl = (bookId: string, id: string) => `${BASE}.storybook.asset?${new URLSearchParams({ bookId, id })}`
+export const storybookThemeCoverUrl = (themeId: string) => `${BASE}.storybook.theme-cover?${new URLSearchParams({ id: themeId })}`

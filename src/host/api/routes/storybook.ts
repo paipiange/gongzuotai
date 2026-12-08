@@ -1,9 +1,46 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   StorybookError, type StorybookDisplayLanguage, type StorybookExportFormat,
   type StorybookExportVariant, type StorybookLanguage, type StorybookLayoutId,
   type StorybookSort, type StorybookViewMode,
 } from '../../../shared/storybook/types'
 import { json, type ApiDeps, type RegisterRoute } from './shared'
+
+const THEME_COVER_IDS = new Set([
+  'magical-forest',
+  'star-adventure',
+  'dinosaur-world',
+  'princess-castle',
+  'ocean-adventure',
+  'kindergarten-diary',
+])
+const themeCoverCache = new Map<string, Buffer>()
+
+function loadThemeCover(themeId: string): Buffer | null {
+  if (!THEME_COVER_IDS.has(themeId)) return null
+  const cached = themeCoverCache.get(themeId)
+  if (cached) return cached
+  const dir = dirname(fileURLToPath(import.meta.url))
+  const fileName = `${themeId}.png`
+  const candidates = [
+    join(dir, 'assets', 'storybook-themes', fileName),
+    join(dir, '..', 'assets', 'storybook-themes', fileName),
+    join(dir, '..', '..', 'assets', 'storybook-themes', fileName),
+    join(process.cwd(), 'lib', 'assets', 'storybook-themes', fileName),
+    join(process.cwd(), 'src', 'host', 'assets', 'storybook-themes', fileName),
+  ]
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue
+    try {
+      const data = readFileSync(candidate)
+      themeCoverCache.set(themeId, data)
+      return data
+    } catch { /* try next candidate */ }
+  }
+  return null
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new StorybookError('请求必须为对象')
@@ -75,6 +112,19 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
   route('asset', 'GET', (body) => {
     const asset = storybooks.readAsset(id(body), id(body, 'id'))
     return new Response(new Uint8Array(asset.data), { headers: { 'Content-Type': asset.mimeType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
+  })
+  route('theme-cover', 'GET', (body) => {
+    const themeId = typeof body.id === 'string' ? body.id.trim() : ''
+    if (!THEME_COVER_IDS.has(themeId)) throw new StorybookError('主题封面不存在', 404, 'storybook_theme_not_found')
+    const data = loadThemeCover(themeId)
+    if (!data) throw new StorybookError('主题封面资源缺失', 404, 'storybook_theme_missing')
+    return new Response(new Uint8Array(data), {
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    })
   })
   route('character.generate', 'POST', (body) => storybooks.generateCharacter(id(body), integer(body, 'expectedRevision'), id(body, 'clientRequestId')), true)
   route('reference.verify', 'POST', (body) => storybooks.generateCharacter(id(body), integer(body, 'expectedRevision'), id(body, 'clientRequestId'), true), true)

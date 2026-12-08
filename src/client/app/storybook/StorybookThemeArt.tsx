@@ -1,8 +1,39 @@
+import { useEffect, useState } from 'react'
+import { storybookThemeCoverUrl } from '../hostClient/storybook'
+
+const PHOTO_THEMES = new Set([
+  'magical-forest',
+  'star-adventure',
+  'dinosaur-world',
+  'princess-castle',
+  'ocean-adventure',
+  'kindergarten-diary',
+])
+
 /**
- * Original 4:3 storybook theme preview illustrations (copyright-free vector art).
- * Used only as visual preset cards in StorybookSetup; never as generated book covers.
+ * 4:3 storybook theme preview artwork.
+ * Loads local bundled theme PNGs via Host route (falls back to inline vector art if offline or for custom theme).
  */
 export function StorybookThemeArt({ themeId }: { themeId: string }) {
+  const [fallback, setFallback] = useState(false)
+  useEffect(() => { setFallback(false) }, [themeId])
+
+  if (PHOTO_THEMES.has(themeId) && !fallback) {
+    return (
+      <img
+        src={storybookThemeCoverUrl(themeId)}
+        alt=""
+        className="pa-sb-theme-img"
+        loading="lazy"
+        onError={() => setFallback(true)}
+      />
+    )
+  }
+
+  return <StorybookThemeFallbackSvg themeId={themeId} />
+}
+
+function StorybookThemeFallbackSvg({ themeId }: { themeId: string }) {
   switch (themeId) {
     case 'magical-forest':
       return (
