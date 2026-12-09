@@ -16,6 +16,7 @@ import { HomePage } from './HomePage'
 import { StudioPage } from './StudioPage'
 import { CreateHub, WorkspacePage } from './WorkspacePage'
 import { GraphicStudioPage } from './graphicStudio/GraphicStudioPage'
+import { ComicStudioPage } from './comicStudio/ComicStudioPage'
 import { ErrorBoundary } from './ErrorBoundary'
 import type { TaskRecord } from './hostClient'
 import type { ToastState } from './primitives'
@@ -47,6 +48,7 @@ export function PaipiangeRoot() {
   const [studioResumeTask, setStudioResumeTask] = useState<TaskRecord | null>(null)
   const [studioInitialPrompt, setStudioInitialPrompt] = useState<string | null>(null)
   const mainRef = useRef<HTMLElement>(null)
+  const [comicTargetProjectId, setComicTargetProjectId] = useState<string | null>(null)
 
   const showToast = (message: string, tone: ToastState['tone'] = 'info') => setToast({ message, tone })
 
@@ -129,6 +131,14 @@ export function PaipiangeRoot() {
   }, [activePage, studio])
 
   const navigate = (page: PageId) => {
+    if (page === 'comic') {
+      setActivePage('comic')
+      setStudio('comic')
+      setComicTargetProjectId(null)
+      setSelectedCreation(null)
+      setMobileOpen(false)
+      return
+    }
     if (page === 'graphic') {
       // 公众号创作是独立工作台，直接打开 graphic studio。
       setActivePage('create')
@@ -144,7 +154,8 @@ export function PaipiangeRoot() {
   }
 
   const openStudio = (id: StudioId) => {
-    setActivePage('create')
+    if (id === 'comic') setComicTargetProjectId(null)
+    setActivePage(id === 'comic' ? 'comic' : 'create')
     setStudio(id)
     setSelectedCreation(null)
     setStudioResumeTask(null)
@@ -166,6 +177,17 @@ export function PaipiangeRoot() {
   /** Resume a generation task: re-fill the matching studio form and open it. */
   const resumeTask = (task: TaskRecord) => {
     const destination = resolveTaskResume(task)
+    if (destination.kind === 'comic') {
+      setComicTargetProjectId(destination.projectId)
+      setSelectedCreation(null)
+      setStudioResumeTask(null)
+      setTemplateResumeTask(null)
+      setStudio('comic')
+      setActivePage('comic')
+      setMobileOpen(false)
+      showToast('已回到手绘漫画作品', 'info')
+      return
+    }
     const resumeState = storedTaskOrigin(task)?.state ?? {}
     if (destination.kind === 'template') {
       setSelectedCreation(null)
@@ -280,6 +302,12 @@ export function PaipiangeRoot() {
   }
 
   const goBack = () => {
+    if (studio === 'comic') {
+      setStudio(null)
+      setComicTargetProjectId(null)
+      setActivePage('home')
+      return
+    }
     if (studio) {
       setStudio(null)
       setSelectedCreation(null)
@@ -314,8 +342,9 @@ export function PaipiangeRoot() {
             {activePage === 'home' && !studio && <HomePage inspirationIndex={inspirationIndex} activeCategory={activeCategory} creations={creations} carouselImages={carouselImages} carouselIntervalMs={carouselIntervalMs} homeTemplates={homeTemplates} onCategory={setActiveCategory} onShuffle={shuffleInspiration} onOpenStudio={openStudio} onOpenCreation={openCreation} onNavigate={navigate} onToast={showToast} />}
             {activePage === 'create' && !studio && <CreateHub onOpenStudio={openStudio} />}
             {studio === 'graphic' && <GraphicStudioPage onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null) }} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {studio && studio !== 'graphic' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {activePage !== 'home' && activePage !== 'create' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onTemplatesChanged={setHomeTemplates} onUsePrompt={usePrompt} />}
+            {studio === 'comic' && <ComicStudioPage targetProjectId={comicTargetProjectId} onOpenSettings={() => navigate('settings')} onToast={showToast} />}
+            {studio && studio !== 'graphic' && studio !== 'comic' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
+            {activePage !== 'home' && activePage !== 'create' && activePage !== 'comic' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onTemplatesChanged={setHomeTemplates} onUsePrompt={usePrompt} />}
           </ErrorBoundary>
         </main>
       </div>

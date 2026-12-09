@@ -50,7 +50,13 @@
 
 两者均为 OFL-1.1，可免费用于商业与非商业视频分发。完整声明见 `src/host/videoEngine/packages/shared/fonts/LICENSES.md`。
 
-### 4. 许可证文本
+### 4. 可选 StoryDiffusion 推理集成（Apache-2.0）
+
+`engines/storydiffusion/` 面向 [HVision-NKU/StoryDiffusion](https://github.com/HVision-NKU/StoryDiffusion)（Apache-2.0）提供可选的独立 Python HTTP Worker 适配，详见 `engines/storydiffusion/NOTICE` 与 `engines/storydiffusion/README.md`。
+- 本仓库不内置、也不随 npm 包分发上游模型权重或 PyTorch 运行时。
+- 上游代码为 Apache-2.0 不代表第三方基础模型（如 SDXL、PhotoMaker 或自定义 LoRA）均可无条件商用，使用前请分别核验对应模型与服务商许可条款。
+
+### 5. 许可证文本
 
 各依赖的完整许可证文本位于 `node_modules/<包名>/LICENSE*`。分发二进制或再发布时，请保留上述许可证及其版权声明。
 

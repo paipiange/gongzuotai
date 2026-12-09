@@ -30,6 +30,18 @@ export interface GenerationQueueOptions {
 /** Persistent background dispatcher backed by TaskRepository's SQLite queue. */
 export class GenerationQueue {
   private readonly handlers = new Map<TaskKind, QueueTaskHandler>()
+  private readonly observers = new Set<(taskId: string) => void>()
+
+  onTaskChange(observer: (taskId: string) => void): () => void {
+    this.observers.add(observer)
+    return () => this.observers.delete(observer)
+  }
+
+  private changed(taskId: string): void {
+    for (const observer of this.observers) {
+      try { observer(taskId) } catch { console.warn('paipiange: task projection deferred', taskId) }
+    }
+  }
   private readonly controllers = new Map<string, AbortController>()
   private readonly concurrency: number
   private readonly retryBaseDelayMs: number
@@ -80,25 +92,37 @@ export class GenerationQueue {
 
   pause(taskId: string): boolean {
     const changed = this.tasks.pause(taskId)
-    if (changed) this.controllers.get(taskId)?.abort()
+    if (changed) {
+      this.controllers.get(taskId)?.abort()
+      this.changed(taskId)
+    }
     return changed
   }
 
   resume(taskId: string): boolean {
     const changed = this.tasks.resume(taskId)
-    if (changed) this.notify()
+    if (changed) {
+      this.changed(taskId)
+      this.notify()
+    }
     return changed
   }
 
   cancel(taskId: string): boolean {
     const changed = this.tasks.markCancelled(taskId)
-    if (changed) this.controllers.get(taskId)?.abort()
+    if (changed) {
+      this.controllers.get(taskId)?.abort()
+      this.changed(taskId)
+    }
     return changed
   }
 
   setPriority(taskId: string, priority: number): boolean {
     const changed = this.tasks.setPriority(taskId, priority)
-    if (changed) this.notify()
+    if (changed) {
+      this.changed(taskId)
+      this.notify()
+    }
     return changed
   }
 
@@ -132,7 +156,10 @@ export class GenerationQueue {
         updateProgress: (patch) => this.tasks.updateProgress(task.id, patch),
       })
       const current = this.started ? this.tasks.getById(task.id) : null
-      if (current?.status === 'running' && current.attempt === task.attempt) this.tasks.markSuccess(task.id, result)
+      if (current?.status === 'running' && current.attempt === task.attempt) {
+        this.tasks.markSuccess(task.id, result)
+        this.changed(task.id)
+      }
     } catch (error) {
       if (!this.started) return
       const current = this.tasks.getById(task.id)
@@ -146,6 +173,7 @@ export class GenerationQueue {
         const delay = this.retryBaseDelayMs * (2 ** Math.max(0, current.retryCount))
         this.tasks.retryOrFail(task.id, queueError.code, queueError.message, queueError.result, delay)
       }
+      this.changed(task.id)
     } finally {
       this.controllers.delete(task.id)
       this.active = Math.max(0, this.active - 1)

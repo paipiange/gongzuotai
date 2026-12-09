@@ -7,8 +7,9 @@ import type { TaskRecord } from '../storage/taskRepository'
 import { generateText, generateTextDirect, type TextGenRequest } from '../textgen/textGenService'
 import { providerRouteOf, type LlmService } from '../textgen/types'
 import { generateVideo, type VideoEngine, type VideoGenRequest } from '../videogen/videoGenService'
-import type { GenerationQueue } from './GenerationQueue'
+import { QueueTaskError, type GenerationQueue } from './GenerationQueue'
 import { SerialGate } from './SerialGate'
+import type { ComicGenService } from '../comicgen/ComicGenService'
 
 function isLocalHttpUrl(rawUrl: string): boolean {
   try {
@@ -56,6 +57,7 @@ export interface GenerationHandlerDeps {
     generateByBackend: (backendId: string, request: ImageGenRequest, signal?: AbortSignal) => Promise<Array<{ data: Buffer; mimeType: string }>>
   }
   llm?: LlmService
+  comics?: ComicGenService
 }
 
 export function registerGenerationHandlers(queue: GenerationQueue, deps: GenerationHandlerDeps): GenerationQueue {
@@ -227,6 +229,10 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
     }
   })
 
+  queue.register('comic', async (task, context) => {
+    if (!deps.comics) throw new QueueTaskError('手绘漫画服务不可用', 'comic_unavailable', false)
+    return deps.comics.executeTask(task, context)
+  })
   return queue
 }
 

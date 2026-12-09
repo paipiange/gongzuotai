@@ -17,6 +17,7 @@ export const studioLabels: Record<StudioId, string> = {
   marketing: '营销文案工作台',
   xiaohongshu: '小红书笔记工作台',
   graphic: '公众号创作',
+  comic: '手绘漫画',
 }
 
 export const statusLabels: Record<CreationStatus, string> = {

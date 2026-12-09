@@ -7,9 +7,10 @@ export type TaskResumeDestination =
   | { kind: 'studio'; studio: StudioDestination }
   | { kind: 'template'; templateId: string | null }
   | { kind: 'graphic'; sessionId: string | null }
+  | { kind: 'comic'; projectId: string | null }
 
 export interface StoredTaskOrigin {
-  kind: 'studio' | 'template' | 'graphic'
+  kind: 'studio' | 'template' | 'graphic' | 'comic'
   id: string
   label?: string
   state: Record<string, unknown>
@@ -44,7 +45,7 @@ export function storedTaskOrigin(task: TaskRecord): StoredTaskOrigin | null {
   const value = task.input.origin
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const raw = value as Record<string, unknown>
-  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic') return null
+  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic' && raw.kind !== 'comic') return null
   if (typeof raw.id !== 'string' || !raw.id) return null
   return {
     kind: raw.kind,
@@ -59,6 +60,10 @@ export function storedTaskOrigin(task: TaskRecord): StoredTaskOrigin | null {
 /** Resolve the exact workspace a task should reopen, with legacy-record fallbacks. */
 export function resolveTaskResume(task: TaskRecord): TaskResumeDestination {
   const origin = storedTaskOrigin(task)
+  if (origin?.kind === 'comic') return { kind: 'comic', projectId: origin.id }
+  if (task.kind === 'comic') {
+    return { kind: 'comic', projectId: typeof task.input.projectId === 'string' ? task.input.projectId : null }
+  }
   if (origin?.kind === 'template') return { kind: 'template', templateId: origin.id }
   if (origin?.kind === 'graphic') return { kind: 'graphic', sessionId: origin.id }
   if (origin?.kind === 'studio') {

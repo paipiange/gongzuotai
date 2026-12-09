@@ -29,7 +29,7 @@ import { storedTaskOrigin } from './taskResume'
 const VIDEO_REDIRECT_URL = 'https://github.com/Merziller/dsh-video-workbench'
 
 export function StudioPage({ studio, initialCreation, resumeTask = null, initialPrompt, onResumeConsumed, onBack, onSave, onToast, onOpenSettings }: {
-  studio: StudioId
+  studio: Exclude<StudioId, 'graphic' | 'comic'>
   initialCreation: CreationRecord | null
   resumeTask?: TaskRecord | null
   /** 打开图像工作台时的提示词预设（如从提示词库带入）。 */

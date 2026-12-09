@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 
-export type TaskKind = 'text' | 'image' | 'video'
+export type TaskKind = 'text' | 'image' | 'video' | 'comic'
 export type TaskStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
 
 export interface TaskRecord {

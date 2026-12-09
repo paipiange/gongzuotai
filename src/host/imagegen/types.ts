@@ -43,6 +43,8 @@ export interface ImageGenRequest {
    * more deviation from the reference. Default 0.7 when an image is supplied.
    */
   denoise?: number
+  /** When true, caller manages retries in the durable queue instead of provider-level retries. */
+  queueManagedRetry?: boolean
 }
 
 export interface GeneratedImage {
@@ -128,6 +130,7 @@ export interface TtsBackendConfig {
 export interface LlmBackendConfig {
   baseUrl: string
   apiKey: string
+  hasApiKey?: boolean
   model: string
   /** Optional extra models under this backend (a "group" of models). */
   models?: string[]
@@ -146,6 +149,7 @@ export interface LlmTextBackendConfig {
   baseUrl?: string
   /** API key for direct mode (secret, host-only). */
   apiKey?: string
+  hasApiKey?: boolean
   model: string
   /** Optional extra models under this backend (a "group" of models). */
   models?: string[]

@@ -27,6 +27,9 @@ import { normalizeTaskOrigin } from './taskOrigin'
 import type { BackupPolicy } from './storage/SettingsRepository'
 import { GenerationQueue } from './queue/GenerationQueue'
 import { registerGenerationHandlers } from './queue/generationHandlers'
+import { ComicRepository } from './storage/comicRepository'
+import { ComicStyleRepository } from './storage/comicStyleRepository'
+import { ComicGenService } from './comicgen/ComicGenService'
 
 export const name = 'paipiange'
 
@@ -124,10 +127,25 @@ export async function apply(ctx: Context, config: Config = {}) {
       backends: settings.listBackendsWithSecrets(),
     })
 
-  const generationQueue = registerGenerationHandlers(
-    new GenerationQueue(tasks, { concurrency: config.queueConcurrency ?? 2 }),
-    { assets, settings, buildImageGen, llm: host.llm },
-  )
+  const generationQueue = new GenerationQueue(tasks, { concurrency: config.queueConcurrency ?? 2 })
+  const comicRepo = new ComicRepository(storage.db)
+  const comicStyles = new ComicStyleRepository(storage.db)
+  const comics = new ComicGenService({
+    comics: comicRepo,
+    comicStyles,
+    assets,
+    settings,
+    tasks,
+    queue: generationQueue,
+    paths: storage.paths,
+    buildImageGen,
+    wechat,
+    llm: host.llm,
+  })
+  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, comics })
+  generationQueue.onTaskChange(() => {
+    comics.reconcile()
+  })
 
   // Trust gate: when the `connection` service exposes `requestRejection`, use it
   // to reject any request the host does not trust. When absent, fall back to the
@@ -847,7 +865,7 @@ export async function apply(ctx: Context, config: Config = {}) {
     )
 
     registerApiRoutes(
-      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, analytics, wechat, buildImageGen, llm: host.llm },
+      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, comics, comicRepo, analytics, wechat, buildImageGen, llm: host.llm },
       (path, methods, handler) => {
         disposers.push(
           webServer.register({
@@ -888,7 +906,9 @@ export async function apply(ctx: Context, config: Config = {}) {
     throw error
   }
 
+  comics.reconcile()
   generationQueue.start()
+  comics.reconcile()
 
   ctx.effect(() => () => {
     generationQueue.stop()

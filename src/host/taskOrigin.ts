@@ -1,4 +1,4 @@
-export type TaskOriginKind = 'studio' | 'template' | 'graphic'
+export type TaskOriginKind = 'studio' | 'template' | 'graphic' | 'comic'
 
 export interface TaskOrigin {
   kind: TaskOriginKind
@@ -37,7 +37,7 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
 export function normalizeTaskOrigin(value: unknown): TaskOrigin | undefined {
   if (!value || typeof value !== 'object') return undefined
   const raw = value as Record<string, unknown>
-  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic') return undefined
+  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic' && raw.kind !== 'comic') return undefined
   if (typeof raw.id !== 'string' || !raw.id.trim()) return undefined
   const state = sanitizeValue(raw.state)
   return {

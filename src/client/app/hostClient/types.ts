@@ -62,8 +62,8 @@ export interface Backend {
   id: string
   name: string
   kind: BackendKind
-  llm?: { baseUrl: string; model: string; apiKey?: string; models?: string[] }
-  text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
+  llm?: { baseUrl: string; model: string; apiKey?: string; hasApiKey?: boolean; models?: string[] }
+  text?: { provider?: string; baseUrl?: string; apiKey?: string; hasApiKey?: boolean; model: string; models?: string[] }
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
   tts?: TtsBackendConfig
   createdAt: string
@@ -77,7 +77,7 @@ export interface GeneratedImageResult {
   sizeBytes: number
 }
 
-export type GenerationOriginKind = 'studio' | 'template' | 'graphic'
+export type GenerationOriginKind = 'studio' | 'template' | 'graphic' | 'comic'
 
 /** Stable resume contract persisted with every generation task. Never contains credentials or image data URLs. */
 export interface GenerationOrigin {
@@ -390,7 +390,7 @@ export interface HomeCarouselConfig {
   includeDefault: boolean
 }
 
-export type TaskKind = 'text' | 'image' | 'video'
+export type TaskKind = 'text' | 'image' | 'video' | 'comic'
 export type TaskStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
 
 export interface TaskRecord {
