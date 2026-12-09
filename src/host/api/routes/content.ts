@@ -8,7 +8,14 @@ import { error, json, type ApiDeps, type RegisterRoute } from './shared'
 export function registerContentRoutes(deps: ApiDeps, register: RegisterRoute) {
   const { templates, inspirations, publish, exports, creations, settings, llm } = deps
 
-  register('/api/paipiange.templates', ['GET', 'POST'], async (request) => {
+  register('/api/paipiange.templates', ['GET', 'POST', 'DELETE'], async (request) => {
+      if (request.method === 'DELETE') {
+        const id = new URL(request.url).searchParams.get('id')?.trim()
+        if (!id) return error('缺少模板 id')
+        const removed = templates.remove(id)
+        if (!removed) return error('模板不存在或已删除', 404)
+        return json({ ok: true, id })
+      }
       if (request.method === 'POST') {
         const body = await request.json().catch(() => null) as {
           category?: string

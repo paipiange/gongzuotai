@@ -1,7 +1,7 @@
 import { CloudArrowUp, FolderOpen, GearSix } from '@phosphor-icons/react'
 import { pageMeta, quickActions, type PageId, type StudioId } from './data'
 import type { CreationRecord, CreationStatus } from './workspaceStore'
-import type { TaskRecord } from './hostClient'
+import type { TaskRecord, TemplateRecord } from './hostClient'
 import { PageIntro, SectionHeading, studioLabels, type ToastState } from './primitives'
 import { QuickCard } from './HomePage'
 import { HistoryPage } from './history'
@@ -37,7 +37,7 @@ export function CreateHub({ onOpenStudio }: { onOpenStudio: (studio: StudioId) =
   )
 }
 
-export function WorkspacePage({ page, creations, storageSource, onNavigate, onOpenStudio, onOpenCreation, onStatus, onDelete, onToast, onRefresh, theme, onThemeChange, onResumeTask, templateResumeTask, onTemplateResumeConsumed, onUsePrompt }: {
+export function WorkspacePage({ page, creations, storageSource, onNavigate, onOpenStudio, onOpenCreation, onStatus, onDelete, onToast, onRefresh, theme, onThemeChange, onResumeTask, templateResumeTask, onTemplateResumeConsumed, onTemplatesChanged, onUsePrompt }: {
   page: Exclude<PageId, 'home' | 'create'>
   creations: CreationRecord[]
   storageSource: 'host' | 'local' | 'loading'
@@ -53,6 +53,7 @@ export function WorkspacePage({ page, creations, storageSource, onNavigate, onOp
   onResumeTask: (task: TaskRecord) => void
   templateResumeTask: TaskRecord | null
   onTemplateResumeConsumed: () => void
+  onTemplatesChanged?: (templates: TemplateRecord[]) => void
   onUsePrompt: (preset: PromptPreset) => void
 }) {
   const meta = pageMeta[page]
@@ -80,7 +81,7 @@ export function WorkspacePage({ page, creations, storageSource, onNavigate, onOp
     return (
       <div className="pa-page">
         <PageIntro title={meta.title} description={meta.description} />
-        <TemplateUsePanel onToast={onToast} resumeTask={templateResumeTask} onResumeConsumed={onTemplateResumeConsumed} onOpenSettings={() => onNavigate('settings')} />
+        <TemplateUsePanel onToast={onToast} resumeTask={templateResumeTask} onResumeConsumed={onTemplateResumeConsumed} onOpenSettings={() => onNavigate('settings')} onTemplatesChanged={onTemplatesChanged} />
       </div>
     )
   }

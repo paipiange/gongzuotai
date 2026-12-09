@@ -44,6 +44,12 @@ export async function createTemplate(input: { category: string; name: string; de
   return data.template
 }
 
+export async function deleteTemplate(id: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(`.templates?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
 /** Export templates (all, or a subset by ids) as a shareable JSON object. */
 export async function exportTemplates(ids?: string[]): Promise<TemplateExportPayload> {
   const query = ids?.length ? `?ids=${encodeURIComponent(ids.join(','))}` : ''
