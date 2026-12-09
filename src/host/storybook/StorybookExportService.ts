@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { computePageTypography, resolveLayoutSpec } from '../../shared/storybook/layout'
 import {
@@ -23,6 +23,7 @@ import type { StorybookRepository } from '../storage/StorybookRepository'
 
 const MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024
 const PDF_TIMEOUT_MS = 60_000
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 export interface StorybookPdfEngine {
   renderHtmlToPdf(options: {
@@ -32,6 +33,14 @@ export interface StorybookPdfEngine {
     fontFiles?: Map<string, Buffer>
     timeoutMs?: number
   }): Promise<Buffer>
+  renderHtmlToPageImages?(options: {
+    html: string
+    widthMm: number
+    heightMm: number
+    fontFiles?: Map<string, Buffer>
+    timeoutMs?: number
+    deviceScaleFactor?: number
+  }): Promise<Buffer[]>
 }
 
 export interface StorybookExportOptions {
@@ -132,16 +141,19 @@ class MinimalCdpClient {
 }
 
 export class HeadlessChromiumPdfEngine implements StorybookPdfEngine {
-  async renderHtmlToPdf(options: {
-    html: string
-    widthMm: number
-    heightMm: number
-    fontFiles?: Map<string, Buffer>
-    timeoutMs?: number
-  }): Promise<Buffer> {
+  private async withRenderedPage<T>(
+    options: {
+      html: string
+      fontFiles?: Map<string, Buffer>
+      timeoutMs?: number
+      viewport?: { width: number; height: number; deviceScaleFactor: number }
+      purposeLabel: string
+    },
+    callback: (cdp: MinimalCdpClient, deadline: number) => Promise<T>,
+  ): Promise<T> {
     const browser = findPdfBrowser()
     if (!browser) {
-      throw new StorybookError('未检测到可用的 Edge/Chrome 无头浏览器，无法生成 PDF；请安装 Microsoft Edge 或 Google Chrome', 422, 'storybook_pdf_engine_missing')
+      throw new StorybookError(`未检测到可用的 Edge/Chrome 无头浏览器，无法生成${options.purposeLabel}；请安装 Microsoft Edge 或 Google Chrome`, 422, 'storybook_pdf_engine_missing')
     }
     const timeoutMs = options.timeoutMs ?? PDF_TIMEOUT_MS
     const userDataDir = mkdtempSync(join(tmpdir(), 'paipiange-pdf-'))
@@ -211,7 +223,7 @@ export class HeadlessChromiumPdfEngine implements StorybookPdfEngine {
         }
         await new Promise((r) => setTimeout(r, 80))
       }
-      if (devPort <= 0) throw new StorybookError('无头 PDF 浏览器启动超时', 502, 'storybook_pdf_timeout')
+      if (devPort <= 0) throw new StorybookError('无头渲染浏览器启动超时', 502, 'storybook_pdf_timeout')
 
       let wsUrl = ''
       while (Date.now() < deadline && !wsUrl) {
@@ -223,10 +235,18 @@ export class HeadlessChromiumPdfEngine implements StorybookPdfEngine {
         } catch { /* retry */ }
         if (!wsUrl) await new Promise((r) => setTimeout(r, 80))
       }
-      if (!wsUrl) throw new StorybookError('无法连接无头 PDF 浏览器调试通道', 502, 'storybook_pdf_timeout')
+      if (!wsUrl) throw new StorybookError('无法连接无头渲染浏览器调试通道', 502, 'storybook_pdf_timeout')
 
       cdp = new MinimalCdpClient(wsUrl)
       await cdp.send('Page.enable')
+      if (options.viewport) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: options.viewport.width,
+          height: options.viewport.height,
+          deviceScaleFactor: options.viewport.deviceScaleFactor,
+          mobile: false,
+        })
+      }
       await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
 
       // Wait for DOM complete, all images decoded, and fonts ready.
@@ -247,27 +267,9 @@ export class HeadlessChromiumPdfEngine implements StorybookPdfEngine {
         if (readyCheck.result?.value === true) break
         await new Promise((r) => setTimeout(r, 100))
       }
-      if (Date.now() >= deadline) throw new StorybookError('PDF 页面资源加载超时', 502, 'storybook_pdf_timeout')
+      if (Date.now() >= deadline) throw new StorybookError(`${options.purposeLabel}页面资源加载超时`, 502, 'storybook_pdf_timeout')
 
-      const mmToInch = (mm: number) => Number((mm / 25.4).toFixed(4))
-      const printed = await cdp.send<{ data?: string }>('Page.printToPDF', {
-        landscape: false,
-        displayHeaderFooter: false,
-        printBackground: true,
-        preferCSSPageSize: true,
-        paperWidth: mmToInch(options.widthMm),
-        paperHeight: mmToInch(options.heightMm),
-        marginTop: 0,
-        marginBottom: 0,
-        marginLeft: 0,
-        marginRight: 0,
-      })
-      if (!printed.data) throw new StorybookError('PDF 渲染器未返回有效数据', 502, 'storybook_pdf_empty')
-      const pdf = Buffer.from(printed.data, 'base64')
-      if (!pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
-        throw new StorybookError('PDF 产物头签名无效', 502, 'storybook_pdf_invalid')
-      }
-      return pdf
+      return await callback(cdp, deadline)
     } finally {
       cdp?.close()
       if (proc) {
@@ -278,6 +280,103 @@ export class HeadlessChromiumPdfEngine implements StorybookPdfEngine {
       }
       try { rmSync(userDataDir, { recursive: true, force: true }) } catch { /* ignore */ }
     }
+  }
+
+  async renderHtmlToPdf(options: {
+    html: string
+    widthMm: number
+    heightMm: number
+    fontFiles?: Map<string, Buffer>
+    timeoutMs?: number
+  }): Promise<Buffer> {
+    return this.withRenderedPage(
+      { html: options.html, fontFiles: options.fontFiles, timeoutMs: options.timeoutMs, purposeLabel: 'PDF' },
+      async (cdp) => {
+        const mmToInch = (mm: number) => Number((mm / 25.4).toFixed(4))
+        const printed = await cdp.send<{ data?: string }>('Page.printToPDF', {
+          landscape: false,
+          displayHeaderFooter: false,
+          printBackground: true,
+          preferCSSPageSize: true,
+          paperWidth: mmToInch(options.widthMm),
+          paperHeight: mmToInch(options.heightMm),
+          marginTop: 0,
+          marginBottom: 0,
+          marginLeft: 0,
+          marginRight: 0,
+        })
+        if (!printed.data) throw new StorybookError('PDF 渲染器未返回有效数据', 502, 'storybook_pdf_empty')
+        const pdf = Buffer.from(printed.data, 'base64')
+        if (!pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+          throw new StorybookError('PDF 产物头签名无效', 502, 'storybook_pdf_invalid')
+        }
+        return pdf
+      },
+    )
+  }
+
+  async renderHtmlToPageImages(options: {
+    html: string
+    widthMm: number
+    heightMm: number
+    fontFiles?: Map<string, Buffer>
+    timeoutMs?: number
+    deviceScaleFactor?: number
+  }): Promise<Buffer[]> {
+    const cssWidth = Math.ceil((options.widthMm * 96) / 25.4)
+    const cssHeight = Math.ceil((options.heightMm * 96) / 25.4)
+    const scale = options.deviceScaleFactor ?? 2
+    return this.withRenderedPage(
+      {
+        html: options.html,
+        fontFiles: options.fontFiles,
+        timeoutMs: options.timeoutMs,
+        viewport: { width: cssWidth, height: cssHeight, deviceScaleFactor: scale },
+        purposeLabel: '带文字页面图片',
+      },
+      async (cdp, deadline) => {
+        const rectsEval = await cdp.send<{ result?: { value?: Array<{ x: number; y: number; width: number; height: number }> } }>('Runtime.evaluate', {
+          expression: `Array.from(document.querySelectorAll('.sb-page')).map((el) => {
+            const r = el.getBoundingClientRect();
+            return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
+          })`,
+          returnByValue: true,
+        })
+        const rects = rectsEval.result?.value ?? []
+        if (!rects.length) {
+          throw new StorybookError('未能识别绘本页面元素，无法渲染带文字图片', 502, 'storybook_page_images_empty')
+        }
+        const images: Buffer[] = []
+        for (const rect of rects) {
+          if (Date.now() >= deadline) {
+            throw new StorybookError('带文字页面图片渲染超时', 502, 'storybook_pdf_timeout')
+          }
+          if (rect.width <= 0 || rect.height <= 0) {
+            throw new StorybookError('绘本页面渲染尺寸无效', 502, 'storybook_page_images_invalid')
+          }
+          const shot = await cdp.send<{ data?: string }>('Page.captureScreenshot', {
+            format: 'png',
+            captureBeyondViewport: true,
+            clip: {
+              x: rect.x,
+              y: rect.y,
+              width: rect.width,
+              height: rect.height,
+              scale: 1,
+            },
+          })
+          if (!shot.data) {
+            throw new StorybookError('页面图片渲染器未返回有效数据', 502, 'storybook_page_images_empty')
+          }
+          const png = Buffer.from(shot.data, 'base64')
+          if (!png.subarray(0, 8).equals(PNG_SIGNATURE)) {
+            throw new StorybookError('渲染的 PNG 图片头签名无效', 502, 'storybook_page_images_invalid')
+          }
+          images.push(png)
+        }
+        return images
+      },
+    )
   }
 }
 
@@ -355,7 +454,7 @@ export function buildStorybookHtml(options: {
   book: StorybookRecord
   pages: readonly SnapshotPage[]
   layoutId?: StorybookLayoutId
-  mode: 'pdf' | 'standalone' | 'zip-static' | 'zip-interactive'
+  mode: 'pdf' | 'page-images' | 'standalone' | 'zip-static' | 'zip-interactive'
   bilingualMode?: 'source' | 'en-US' | 'bilingual'
   useLoopbackFonts?: boolean
 }): string {
@@ -472,7 +571,7 @@ ${fontFaceCss}
 html, body {
   margin: 0;
   padding: 0;
-  background: ${mode === 'pdf' ? '#faf5ec' : '#1e1610'};
+  background: ${mode === 'pdf' || mode === 'page-images' ? '#faf5ec' : '#1e1610'};
   color: #2b2118;
   font-family: 'StorybookSans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
   -webkit-print-color-adjust: exact;
@@ -490,21 +589,21 @@ html, body {
 }
 .sb-reader-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
 .sb-book {
-  display: flex; flex-direction: column; align-items: center;
-  gap: ${mode === 'pdf' ? '0' : '24px'};
-  padding: ${mode === 'pdf' ? '0' : '24px 12px 48px'};
+  display: flex; flex-direction: column; align-items: ${mode === 'page-images' ? 'flex-start' : 'center'};
+  gap: ${mode === 'pdf' ? '0' : mode === 'page-images' ? '8px' : '24px'};
+  padding: ${mode === 'pdf' || mode === 'page-images' ? '0' : '24px 12px 48px'};
 }
 .sb-page {
   width: ${spec.widthMm}mm;
   height: ${spec.heightMm}mm;
-  max-width: ${mode === 'pdf' ? 'none' : '100%'};
+  max-width: ${mode === 'pdf' || mode === 'page-images' ? 'none' : '100%'};
   background: #faf5ec;
   padding: ${spec.marginMm}mm;
   position: relative;
   overflow: hidden;
   page-break-after: always;
   break-after: page;
-  ${mode === 'pdf' ? '' : 'box-shadow: 0 12px 32px rgba(0,0,0,.35); border-radius: 6px;'}
+  ${mode === 'pdf' || mode === 'page-images' ? '' : 'box-shadow: 0 12px 32px rgba(0,0,0,.35); border-radius: 6px;'}
 }
 .sb-page:last-child { page-break-after: auto; break-after: auto; }
 .sb-frame {
@@ -566,6 +665,29 @@ ${interactiveScript}
 </html>`
 }
 
+export type StorybookOpenTarget = 'file' | 'folder'
+
+export function openLocalExportPath(absolutePath: string, target: StorybookOpenTarget): void {
+  if (process.platform === 'win32') {
+    const normalized = win32.normalize(absolutePath)
+    const args = target === 'folder'
+      ? (normalized.includes(',') ? [win32.dirname(normalized)] : [`/select,${normalized}`])
+      : [normalized]
+    const child = spawn('explorer.exe', args, { detached: true, stdio: 'ignore' })
+    child.unref()
+    return
+  }
+  if (process.platform === 'darwin') {
+    const args = target === 'folder' ? ['-R', absolutePath] : [absolutePath]
+    const child = spawn('open', args, { detached: true, stdio: 'ignore' })
+    child.unref()
+    return
+  }
+  const args = target === 'folder' ? [dirname(absolutePath)] : [absolutePath]
+  const child = spawn('xdg-open', args, { detached: true, stdio: 'ignore' })
+  child.unref()
+}
+
 export class StorybookExportService {
   private readonly activeBookExports = new Set<string>()
 
@@ -575,6 +697,7 @@ export class StorybookExportService {
     private readonly exports: ExportService,
     private readonly paths: StoragePaths,
     private readonly pdfEngine: StorybookPdfEngine = new HeadlessChromiumPdfEngine(),
+    private readonly openLocalPath: (absolutePath: string, target: StorybookOpenTarget) => void = openLocalExportPath,
   ) {}
 
   isExporting(bookId: string): boolean {
@@ -603,6 +726,23 @@ export class StorybookExportService {
     return { record, data: readFileSync(absolute), mimeType: mimeMap[record.format] }
   }
 
+  openExportFile(exportId: string, target: StorybookOpenTarget): { ok: true; target: StorybookOpenTarget; fileName: string } {
+    const record = this.books.getExportById(exportId)
+    if (!record || record.status !== 'success' || !record.relativePath) {
+      throw new StorybookError('导出记录不存在或尚未完成', 404, 'storybook_export_not_found')
+    }
+    const absolute = resolvePrivatePath(this.paths.root, record.relativePath)
+    if (!existsSync(absolute)) {
+      throw new StorybookError('导出文件已丢失，请重新导出', 404, 'storybook_export_missing')
+    }
+    try {
+      this.openLocalPath(absolute, target)
+    } catch {
+      throw new StorybookError(target === 'folder' ? '无法打开文件所在目录' : '无法打开本地文件', 500, 'storybook_export_open_failed')
+    }
+    return { ok: true, target, fileName: record.fileName }
+  }
+
   async exportBook(bookId: string, options: StorybookExportOptions): Promise<StorybookExportRecord> {
     const book = this.books.getBook(bookId)
     if (!book) throw new StorybookError('童话书不存在或已删除', 404)
@@ -610,7 +750,9 @@ export class StorybookExportService {
     if (!orderedPages.length) throw new StorybookError('请先生成故事分镜，再导出童话书', 422)
 
     const format = options.format
-    const variant: StorybookExportVariant = options.variant === 'images' ? 'images' : 'full'
+    const variant: StorybookExportVariant = options.variant === 'images' || options.variant === 'rendered-images'
+      ? options.variant
+      : 'full'
     const layoutId: StorybookLayoutId = options.layout ?? book.settings.pageLayout ?? 'portrait-4x5'
     const bilingualMode = options.bilingual?.mode ?? 'source'
 
@@ -619,7 +761,10 @@ export class StorybookExportService {
     const exportId = randomUUID()
     const baseName = sanitizeExportFileName(book.title || `${book.settings.protagonistName}的童话书`)
     const ext = format === 'markdown' ? '.md' : `.${format}`
-    const fileName = `${baseName}${variant === 'images' && format === 'zip' ? '-images' : ''}${ext}`
+    const zipSuffix = format === 'zip'
+      ? (variant === 'images' ? '-images' : variant === 'rendered-images' ? '-pages' : '')
+      : ''
+    const fileName = `${baseName}${zipSuffix}${ext}`
     let recordCreated = false
 
     try {
@@ -670,7 +815,7 @@ export class StorybookExportService {
         })
       }
 
-      if ((format === 'zip' && variant === 'full') && missingPages.length > 0 && !options.allowDraft) {
+      if ((format === 'zip' && (variant === 'full' || variant === 'rendered-images')) && missingPages.length > 0 && !options.allowDraft) {
         throw new StorybookError(
           `仍有 ${missingPages.length} 页缺少插画（页码：${missingPages.join(', ')}）。请先完成插画生成，或勾选「允许导出草稿包」后重试。`,
           422,
@@ -725,6 +870,77 @@ export class StorybookExportService {
           fontFiles: fonts,
         })
         writeFileSync(absolutePath, outputBytes)
+      } else if (variant === 'rendered-images') {
+        if (!this.pdfEngine.renderHtmlToPageImages) {
+          throw new StorybookError('当前导出引擎不支持逐页渲染带文字图片', 501, 'storybook_page_images_unsupported')
+        }
+        const fonts = loadBundledOflFonts()
+        const pageImagesHtml = buildStorybookHtml({
+          book,
+          pages: snapshotPages,
+          layoutId,
+          mode: 'page-images',
+          bilingualMode,
+          useLoopbackFonts: fonts.size > 0,
+        })
+        const renderedPngs = await this.pdfEngine.renderHtmlToPageImages({
+          html: pageImagesHtml,
+          widthMm: spec.widthMm,
+          heightMm: spec.heightMm,
+          fontFiles: fonts,
+        })
+        if (renderedPngs.length !== snapshotPages.length) {
+          throw new StorybookError(
+            `渲染页数与绘本页数不一致（期望 ${snapshotPages.length} 页，实际 ${renderedPngs.length} 页）`,
+            502,
+            'storybook_page_images_mismatch',
+          )
+        }
+        const entries: Array<{ name: string; data: Uint8Array }> = []
+        const pageRecords = snapshotPages.map((item, idx) => {
+          const stem = item.page.pageNo === 0 ? '000-cover' : String(item.page.pageNo).padStart(3, '0')
+          const renderedImagePath = `pages/${stem}.png`
+          entries.push({ name: renderedImagePath, data: renderedPngs[idx] })
+          return {
+            pageNo: item.page.pageNo,
+            pageType: item.page.pageType,
+            title: item.page.title,
+            renderedImagePath,
+            ...(item.translatedTitle ? { translatedTitle: item.translatedTitle } : {}),
+          }
+        })
+        const manifest = {
+          schemaVersion: 1,
+          title: book.title || `${book.settings.protagonistName}的童话书`,
+          protagonistName: book.settings.protagonistName,
+          ageBand: book.settings.ageBand,
+          theme: book.settings.theme,
+          style: book.settings.style,
+          layout: spec.id,
+          variant,
+          bilingualMode,
+          draft: missingPages.length > 0,
+          missingPages,
+          bookRevision: book.revision,
+          exportedAt: new Date().toISOString(),
+          pages: pageRecords,
+        }
+        entries.unshift({ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') })
+
+        const totalUncompressed = entries.reduce((sum, e) => sum + e.data.byteLength, 0)
+        if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+          throw new StorybookError('导出包超过 200MB 安全上限，请先缩减图片或分批导出', 413, 'storybook_export_too_large')
+        }
+
+        const exported = this.exports.exportZip(`storybook-${exportId}-${baseName}`, entries)
+        const finished = this.books.finishExportRecord(exportId, {
+          status: 'success',
+          relativePath: exported.relativePath,
+          sizeBytes: exported.sizeBytes,
+          fileName,
+          missingPages,
+        })
+        return finished!
       } else {
         // ZIP (full or images-only)
         const entries: Array<{ name: string; data: Uint8Array }> = []

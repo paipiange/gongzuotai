@@ -70,6 +70,7 @@ interface StorybookServiceDeps {
   exports?: ExportService
   paths?: StoragePaths
   pdfEngine?: StorybookPdfEngine
+  openLocalPath?: (absolutePath: string, target: 'file' | 'folder') => void
   narration?: StorybookNarrationEngine
   llm?: LlmService
   decodeImage?: ImageDecoder
@@ -81,7 +82,7 @@ export class StorybookService {
 
   constructor(private readonly deps: StorybookServiceDeps) {
     this.exportService = deps.exports && deps.paths
-      ? new StorybookExportService(deps.books, deps.assets, deps.exports, deps.paths, deps.pdfEngine)
+      ? new StorybookExportService(deps.books, deps.assets, deps.exports, deps.paths, deps.pdfEngine, deps.openLocalPath)
       : null
     this.narrationEngine = deps.narration ?? new StorybookNarrationEngine(undefined, () =>
       deps.settings.listBackendsWithSecrets()
@@ -425,6 +426,11 @@ export class StorybookService {
   downloadExport(exportId: string) {
     if (!this.exportService) throw new StorybookError('导出服务未初始化', 500, 'storybook_export_unavailable')
     return this.exportService.readExportFile(exportId)
+  }
+
+  openExport(exportId: string, target: 'file' | 'folder') {
+    if (!this.exportService) throw new StorybookError('导出服务未初始化', 500, 'storybook_export_unavailable')
+    return this.exportService.openExportFile(exportId, target)
   }
 
   // ---- P2: TTS, Bilingual Translation & Reader ----

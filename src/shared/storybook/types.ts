@@ -7,7 +7,7 @@ export type StorybookViewMode = 'single' | 'spread'
 export type StorybookDerivedStatus = 'empty' | 'editing' | 'generating' | 'partial_failure' | 'ready' | 'deleted'
 export type StorybookSort = 'updated_desc' | 'updated_asc' | 'created_desc' | 'title_asc'
 export type StorybookExportFormat = 'pdf' | 'html' | 'zip' | 'markdown'
-export type StorybookExportVariant = 'full' | 'images'
+export type StorybookExportVariant = 'full' | 'images' | 'rendered-images'
 
 export interface StorybookSettings {
   protagonistName: string

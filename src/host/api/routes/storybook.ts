@@ -178,7 +178,7 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
     const format = body.format
     if (format !== 'pdf' && format !== 'html' && format !== 'zip' && format !== 'markdown') throw new StorybookError('导出格式不受支持')
     const variant = body.variant === undefined ? 'full' : body.variant
-    if (variant !== 'full' && variant !== 'images') throw new StorybookError('导出包类型不受支持')
+    if (variant !== 'full' && variant !== 'images' && variant !== 'rendered-images') throw new StorybookError('导出包类型不受支持')
     const layout = body.layout === undefined ? undefined : body.layout
     if (layout !== undefined && layout !== 'portrait-4x5' && layout !== 'square') throw new StorybookError('导出排版比例不受支持')
     const bilingualMode = body.bilingualMode === undefined ? 'source' : body.bilingualMode
@@ -262,6 +262,11 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
         'X-Content-Type-Options': 'nosniff',
       },
     })
+  })
+  route('export.open', 'POST', (body) => {
+    const target = body.target
+    if (target !== 'file' && target !== 'folder') throw new StorybookError('打开方式仅支持 file 或 folder')
+    return storybooks.openExport(id(body, 'exportId'), target)
   })
   route('generate', 'POST', (body) => {
     let pageIds: string[] | undefined

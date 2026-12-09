@@ -15,7 +15,7 @@
 .pa-root .pa-sb-error, .pa-root .pa-sb-warning, .pa-root .pa-sb-notice { padding: 10px 12px; border-left: 2px solid currentColor; background: var(--pa-bg-soft); border-radius: 4px; font-size: 12px; }
 .pa-root .pa-sb-error { color: var(--pa-danger); }
 .pa-root .pa-sb-warning { color: var(--pa-accent); }
-.pa-root .pa-sb-notice { color: var(--pa-success); }
+.pa-root .pa-sb-notice { color: var(--pa-success); display: grid; gap: 8px; }
 .pa-root .pa-sb-wizard { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; margin-bottom: 14px; }
 .pa-root .pa-sb-steps { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; }
 .pa-root .pa-sb-steps li button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--pa-border-soft); background: var(--pa-bg-soft); color: var(--pa-muted); font-size: 12px; cursor: pointer; }

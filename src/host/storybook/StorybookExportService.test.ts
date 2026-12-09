@@ -60,7 +60,12 @@ function makePlan(storyPages = 12): StoryPlan {
   }
 }
 
-async function setupBook(storyPages = 12, fillImages = true, pdfEngine?: StorybookPdfEngine) {
+async function setupBook(
+  storyPages = 12,
+  fillImages = true,
+  pdfEngine?: StorybookPdfEngine,
+  openLocalPath?: (absolutePath: string, target: 'file' | 'folder') => void,
+) {
   const root = mkdtempSync(join(tmpdir(), 'paipiange-sb-p1-'))
   dirs.push(root)
   const storage = await PaipiangeDatabase.open({ dataRoot: root, seedBuiltin: false })
@@ -73,7 +78,7 @@ async function setupBook(storyPages = 12, fillImages = true, pdfEngine?: Storybo
   const queue = new GenerationQueue(tasks, { concurrency: 2 })
   const service = new StorybookService({
     db: storage.db, books, tasks, queue, assets, settings,
-    exports, paths: storage.paths, pdfEngine,
+    exports, paths: storage.paths, pdfEngine, openLocalPath,
   })
 
   const book = books.createBook({ ...defaultStorybookSettings, requestedPages: storyPages })
@@ -225,6 +230,10 @@ describe('P1 real PDF / HTML / Markdown / ZIP export', () => {
     async renderHtmlToPdf({ html }) {
       return Buffer.from(`%PDF-1.4\n% synthetic length=${html.length}\n%%EOF`, 'utf8')
     },
+    async renderHtmlToPageImages({ html }) {
+      const count = (html.match(/class="sb-page\b/g) ?? []).length
+      return Array.from({ length: count }, () => Buffer.from(TINY_PNG))
+    },
   }
 
   it('exports safe offline HTML, Markdown and ZIP (full + images-only) with draft guard and zero private leakage', async () => {
@@ -251,6 +260,19 @@ describe('P1 real PDF / HTML / Markdown / ZIP export', () => {
     expect(mdContent).toContain('# 小星的魔法森林')
     expect(mdContent).toContain('## 封面')
     expect(mdContent).not.toContain(sourceAsset.id)
+
+    // Rendered-images ZIP enforces draft guard and packages pages/*.png + manifest.json
+    await expect(service.exportBook(bookId, { format: 'zip', variant: 'rendered-images' })).rejects.toThrow(/缺少插画/)
+    const renderedDraftZip = await service.exportBook(bookId, { format: 'zip', variant: 'rendered-images', allowDraft: true })
+    expect(renderedDraftZip.status).toBe('success')
+    expect(renderedDraftZip.variant).toBe('rendered-images')
+    expect(renderedDraftZip.fileName).toMatch(/-pages\.zip$/)
+    const renderedRaw = service.downloadExport(renderedDraftZip.id).data.toString('latin1')
+    expect(renderedRaw).toContain('manifest.json')
+    expect(renderedRaw).toContain('pages/000-cover.png')
+    expect(renderedRaw).toContain('pages/008.png')
+    expect(renderedRaw).not.toContain(sourceAsset.id)
+    expect(renderedRaw).not.toContain(refAsset.id)
   })
 
   it('renders a real 13-page Chinese PDF via headless Edge/Chrome CDP (cover + 12 story pages)', async () => {
@@ -285,4 +307,72 @@ describe('P1 real PDF / HTML / Markdown / ZIP export', () => {
     expect(zipRaw).not.toContain(sourceAsset.id)
     expect(zipRaw).not.toContain(refAsset.id)
   }, 45_000)
+
+  it('renders real high-DPI Chinese PNG page images with text via headless Edge/Chrome CDP', async () => {
+    const browser = findPdfBrowser()
+    if (!browser) return
+    const engine = new HeadlessChromiumPdfEngine()
+    const { service, bookId, sourceAsset, refAsset } = await setupBook(4, true, engine)
+
+    const pagesZipRec = await service.exportBook(bookId, {
+      format: 'zip',
+      variant: 'rendered-images',
+      layout: 'portrait-4x5',
+    })
+    expect(pagesZipRec.status).toBe('success')
+    expect(pagesZipRec.variant).toBe('rendered-images')
+    expect(pagesZipRec.fileName).toMatch(/-pages\.zip$/)
+    expect(pagesZipRec.missingPages).toEqual([])
+    expect(pagesZipRec.sizeBytes).toBeGreaterThan(20_000)
+
+    const { data, mimeType } = service.downloadExport(pagesZipRec.id)
+    expect(mimeType).toBe('application/zip')
+    const zipRaw = data.toString('latin1')
+    expect(zipRaw).toContain('manifest.json')
+    expect(zipRaw).toContain('pages/000-cover.png')
+    expect(zipRaw).toContain('pages/001.png')
+    expect(zipRaw).toContain('pages/002.png')
+    expect(zipRaw).toContain('pages/003.png')
+    expect(zipRaw).toContain('pages/004.png')
+    expect(zipRaw).not.toContain(sourceAsset.id)
+    expect(zipRaw).not.toContain(refAsset.id)
+
+    // Also verify direct page image dimensions from PNG IHDR (2x 4:5 portrait ~1210x1512)
+    const rendered = await engine.renderHtmlToPageImages({
+      html: `<!doctype html><html><body style="margin:0"><section class="sb-page" style="width:160mm;height:200mm;background:#faf5ec;">测试中文标题</section></body></html>`,
+      widthMm: 160,
+      heightMm: 200,
+    })
+    expect(rendered).toHaveLength(1)
+    const png = rendered[0]
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    const width = png.readUInt32BE(16)
+    const height = png.readUInt32BE(20)
+    expect(width).toBeGreaterThanOrEqual(1200)
+    expect(height).toBeGreaterThanOrEqual(1500)
+  }, 45_000)
+
+  it('opens exported local file and containing folder safely while rejecting missing exports', async () => {
+    const opened: Array<{ path: string; target: 'file' | 'folder' }> = []
+    const { service, storage, bookId } = await setupBook(4, false, fakePdfEngine, (path, target) => {
+      opened.push({ path, target })
+    })
+    const mdRec = await service.exportBook(bookId, { format: 'markdown' })
+
+    const fileRes = service.openExport(mdRec.id, 'file')
+    expect(fileRes).toEqual({ ok: true, target: 'file', fileName: mdRec.fileName })
+    const folderRes = service.openExport(mdRec.id, 'folder')
+    expect(folderRes).toEqual({ ok: true, target: 'folder', fileName: mdRec.fileName })
+
+    expect(opened).toHaveLength(2)
+    expect(opened[0].target).toBe('file')
+    expect(opened[1].target).toBe('folder')
+    expect(opened[0].path).toBe(opened[1].path)
+    expect(existsSync(opened[0].path)).toBe(true)
+    expect(opened[0].path.startsWith(storage.paths.root)).toBe(true)
+
+    expect(() => service.openExport('non-existent-id', 'file')).toThrow(/导出记录不存在/)
+    rmSync(opened[0].path, { force: true })
+    expect(() => service.openExport(mdRec.id, 'folder')).toThrow(/导出文件已丢失/)
+  })
 })

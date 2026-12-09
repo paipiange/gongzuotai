@@ -64,6 +64,7 @@ export const exportStorybook = (input: {
 }) => send<StorybookExportRecord>('export', input)
 export const listStorybookExports = (bookId: string) => apiFetch<{ exports: StorybookExportRecord[] }>(`.storybook.exports?${new URLSearchParams({ bookId })}`)
 export const storybookExportDownloadUrl = (exportId: string) => `${BASE}.storybook.export.download?${new URLSearchParams({ exportId })}`
+export const openStorybookExport = (exportId: string, target: 'file' | 'folder') => send<{ ok: true; target: 'file' | 'folder'; fileName: string }>('export.open', { exportId, target })
 export const listStorybookTtsEngines = () => apiFetch<{ engines: StorybookTtsEngineStatus[] }>('.storybook.tts.engines')
 export const previewStorybookTts = (input: { text: string; language: StorybookLanguage; voiceKey: string }) => send<{ mimeType: string; durationMs: number; isLocal: boolean; dataUrl: string }>('tts.preview', input)
 export const translateStorybook = (input: { bookId: string; targetLanguage: StorybookLanguage; pageIds?: string[]; protagonistAlias?: string; clientRequestId: string; force?: boolean }) => send<Tasks & { accepted: number; skipped: number }>('translate', input)

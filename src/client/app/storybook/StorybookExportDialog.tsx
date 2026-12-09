@@ -1,4 +1,4 @@
-import { DownloadSimple, Export, MagnifyingGlassPlus, Warning, X } from '@phosphor-icons/react'
+import { ArrowSquareOut, DownloadSimple, Export, FolderOpen, MagnifyingGlassPlus, Warning, X } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
 import { computePageTypography, STORYBOOK_LAYOUTS } from '../../../shared/storybook/layout'
 import type {
@@ -16,21 +16,33 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+type ExportTarget = 'pdf' | 'rendered-images' | 'html' | 'zip' | 'markdown'
+
 export function StorybookExportDialog({ detail, onClose, onExported }: {
   detail: StorybookDetail
   onClose: () => void
   onExported: () => Promise<void>
 }) {
-  const [format, setFormat] = useState<StorybookExportFormat>('pdf')
-  const [variant, setVariant] = useState<StorybookExportVariant>('full')
+  const [exportTarget, setExportTarget] = useState<ExportTarget>('pdf')
+  const [variant, setVariant] = useState<'full' | 'images'>('full')
   const [layout, setLayout] = useState<StorybookLayoutId>(detail.book.settings.pageLayout ?? 'portrait-4x5')
   const [bilingualMode, setBilingualMode] = useState<'source' | 'en-US' | 'bilingual'>('source')
   const [includeAudio, setIncludeAudio] = useState(true)
   const [allowDraft, setAllowDraft] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
+  const [openFeedback, setOpenFeedback] = useState('')
+  const [openingKey, setOpeningKey] = useState<string | null>(null)
   const [latest, setLatest] = useState<StorybookExportRecord | null>(null)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+
+  const effectiveFormat: StorybookExportFormat = exportTarget === 'rendered-images' ? 'zip' : exportTarget
+  const effectiveVariant: StorybookExportVariant = exportTarget === 'rendered-images'
+    ? 'rendered-images'
+    : (exportTarget === 'zip' ? variant : 'full')
+  const needsLayout = exportTarget === 'pdf' || exportTarget === 'rendered-images' || exportTarget === 'html' || (exportTarget === 'zip' && variant === 'full')
+  const needsLanguage = !(exportTarget === 'zip' && variant === 'images')
+  const needsDraftCheck = exportTarget === 'rendered-images' || (exportTarget === 'zip' && variant === 'full')
 
   const ordered = useMemo(() => [...detail.pages].sort((a, b) => a.pageNo - b.pageNo), [detail.pages])
   const lightboxItems = useMemo<StorybookLightboxItem[]>(() => ordered
@@ -56,15 +68,16 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
     if (running) return
     setRunning(true)
     setError('')
+    setOpenFeedback('')
     try {
       const record = await api.exportStorybook({
         bookId: detail.book.id,
-        format,
-        variant: format === 'zip' ? variant : 'full',
+        format: effectiveFormat,
+        variant: effectiveVariant,
         layout,
         allowDraft,
         bilingualMode,
-        includeAudio: format === 'zip' && variant === 'full' ? includeAudio : false,
+        includeAudio: exportTarget === 'zip' && variant === 'full' ? includeAudio : false,
       })
       setLatest(record)
       await onExported()
@@ -72,6 +85,22 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
       setError(storybookError(cause))
     } finally {
       setRunning(false)
+    }
+  }
+
+  const openLocal = async (exportId: string, target: 'file' | 'folder') => {
+    const key = `${exportId}:${target}`
+    if (openingKey) return
+    setOpeningKey(key)
+    setError('')
+    setOpenFeedback('')
+    try {
+      const res = await api.openStorybookExport(exportId, target)
+      setOpenFeedback(target === 'folder' ? `已打开文件所在目录：${res.fileName}` : `已打开本地文件：${res.fileName}`)
+    } catch (cause) {
+      setError(storybookError(cause))
+    } finally {
+      setOpeningKey(null)
     }
   }
 
@@ -116,25 +145,30 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
         <div className="pa-sb-fields">
           <label>
             导出格式
-            <select value={format} disabled={running} onChange={(e) => setFormat(e.target.value as StorybookExportFormat)}>
+            <select value={exportTarget} disabled={running} onChange={(e) => setExportTarget(e.target.value as ExportTarget)}>
               <option value="pdf">PDF 绘本（逐页独立版面，文字可选可搜索）</option>
+              <option value="rendered-images">图文图片包（每页渲染为带文字 PNG 图片，解压可直接上传）</option>
               <option value="html">离线静态 HTML（单文件可离线打开）</option>
-              <option value="zip">ZIP 完整包 / 纯图片包（含 manifest）</option>
+              <option value="zip">ZIP 完整包 / 纯插画包（含 manifest）</option>
               <option value="markdown">Markdown 故事正文（story.md）</option>
             </select>
           </label>
 
-          {format === 'zip' && (
+          {exportTarget === 'rendered-images' && (
+            <p className="pa-sb-hint">每页将插画与排版文字合成为高清 PNG（pages/000-cover.png、001.png…），打包为 ZIP 下载，解压即可直接上传发布。</p>
+          )}
+
+          {exportTarget === 'zip' && (
             <label>
               ZIP 打包模式
-              <select value={variant} disabled={running} onChange={(e) => setVariant(e.target.value as StorybookExportVariant)}>
+              <select value={variant} disabled={running} onChange={(e) => setVariant(e.target.value as 'full' | 'images')}>
                 <option value="full">完整包（含 book.pdf + index.html + story.md + images/ + manifest.json）</option>
-                <option value="images">纯图片包（images/ + manifest.json）</option>
+                <option value="images">纯插画包（仅原始插画 images/ + manifest.json，不含文字）</option>
               </select>
             </label>
           )}
 
-          {(format === 'pdf' || format === 'html' || (format === 'zip' && variant === 'full')) && (
+          {needsLayout && (
             <label>
               排版尺寸
               <select value={layout} disabled={running} onChange={(e) => setLayout(e.target.value as StorybookLayoutId)}>
@@ -145,7 +179,7 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
             </label>
           )}
 
-          {!(format === 'zip' && variant === 'images') && (
+          {needsLanguage && (
             <label>
               文本语言版本
               <select value={bilingualMode} disabled={running} onChange={(e) => setBilingualMode(e.target.value as 'source' | 'en-US' | 'bilingual')}>
@@ -156,7 +190,7 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
             </label>
           )}
 
-          {format === 'zip' && variant === 'full' && (
+          {exportTarget === 'zip' && variant === 'full' && (
             <label className="pa-sb-inline-check">
               <input type="checkbox" checked={includeAudio} disabled={running} onChange={(e) => setIncludeAudio(e.target.checked)} />
               <span>打包已生成且未过期的有声朗读（生成零外网请求的离线有声阅读器）</span>
@@ -167,7 +201,7 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
         {missingPages.length > 0 && (
           <div className="pa-sb-warning" role="status">
             <p><Warning size={16} aria-hidden="true" /> 当前有 {missingPages.length} 页缺少可用插画（页码：{missingPages.map((n) => n === 0 ? '封面' : `P${n}`).join('、')}）。</p>
-            {format === 'zip' && variant === 'full' && (
+            {needsDraftCheck && (
               <label className="pa-sb-inline-check">
                 <input type="checkbox" checked={allowDraft} disabled={running} onChange={(e) => setAllowDraft(e.target.checked)} />
                 <span>允许导出草稿包（将在 manifest.json 中明确标明缺页，不冒充完本）</span>
@@ -188,12 +222,31 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
         )}
 
         {error && <div className="pa-sb-error" role="alert">{error}</div>}
+        {openFeedback && <div className="pa-sb-notice" role="status">{openFeedback}</div>}
         {latest && latest.status === 'success' && (
           <div className="pa-sb-notice" role="status">
             <span>导出完成：{latest.fileName}（{formatBytes(latest.sizeBytes)}）</span>
-            <a className="pa-primary-button" href={api.storybookExportDownloadUrl(latest.id)} download={latest.fileName}>
-              <DownloadSimple size={16} aria-hidden="true" />立即下载
-            </a>
+            <div className="pa-sb-actions">
+              <a className="pa-primary-button" href={api.storybookExportDownloadUrl(latest.id)} download={latest.fileName}>
+                <DownloadSimple size={16} aria-hidden="true" />立即下载
+              </a>
+              <button
+                type="button"
+                className="pa-secondary-button"
+                disabled={openingKey !== null}
+                onClick={() => void openLocal(latest.id, 'file')}
+              >
+                <ArrowSquareOut size={16} aria-hidden="true" />{openingKey === `${latest.id}:file` ? '正在打开…' : '打开本地文件'}
+              </button>
+              <button
+                type="button"
+                className="pa-secondary-button"
+                disabled={openingKey !== null}
+                onClick={() => void openLocal(latest.id, 'folder')}
+              >
+                <FolderOpen size={16} aria-hidden="true" />{openingKey === `${latest.id}:folder` ? '正在打开…' : '打开所在目录'}
+              </button>
+            </div>
           </div>
         )}
 
@@ -201,7 +254,7 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
           <button
             type="button"
             className="pa-primary-button"
-            disabled={running || !ordered.length || (format === 'zip' && variant === 'full' && missingPages.length > 0 && !allowDraft)}
+            disabled={running || !ordered.length || (needsDraftCheck && missingPages.length > 0 && !allowDraft)}
             onClick={() => void runExport()}
           >
             <Export size={16} aria-hidden="true" />{running ? '正在渲染并打包…' : '开始导出'}
@@ -215,13 +268,31 @@ export function StorybookExportDialog({ detail, onClose, onExported }: {
             <ul className="pa-sb-task-list">
               {exportsList.map((rec) => (
                 <li key={rec.id}>
-                  <strong>{rec.format.toUpperCase()}{rec.format === 'zip' ? ` · ${rec.variant === 'images' ? '纯图' : '完整'}` : ''}</strong>
+                  <strong>{rec.format.toUpperCase()}{rec.format === 'zip' ? ` · ${rec.variant === 'rendered-images' ? '图文图片' : rec.variant === 'images' ? '纯图' : '完整'}` : ''}</strong>
                   <span>{rec.fileName} · {rec.status === 'success' ? formatBytes(rec.sizeBytes) : rec.status} · v{rec.bookRevision}</span>
                   <small>{formatLocalTime(rec.createdAt)}</small>
                   {rec.status === 'success' && (
-                    <a className="pa-secondary-button" href={api.storybookExportDownloadUrl(rec.id)} download={rec.fileName}>
-                      <DownloadSimple size={15} aria-hidden="true" />下载
-                    </a>
+                    <div className="pa-sb-actions">
+                      <a className="pa-secondary-button" href={api.storybookExportDownloadUrl(rec.id)} download={rec.fileName}>
+                        <DownloadSimple size={15} aria-hidden="true" />下载
+                      </a>
+                      <button
+                        type="button"
+                        className="pa-secondary-button"
+                        disabled={openingKey !== null}
+                        onClick={() => void openLocal(rec.id, 'file')}
+                      >
+                        <ArrowSquareOut size={15} aria-hidden="true" />{openingKey === `${rec.id}:file` ? '打开中…' : '打开文件'}
+                      </button>
+                      <button
+                        type="button"
+                        className="pa-secondary-button"
+                        disabled={openingKey !== null}
+                        onClick={() => void openLocal(rec.id, 'folder')}
+                      >
+                        <FolderOpen size={15} aria-hidden="true" />{openingKey === `${rec.id}:folder` ? '打开中…' : '打开目录'}
+                      </button>
+                    </div>
                   )}
                   {rec.errorMessage && <p className="pa-sb-error">{rec.errorMessage}</p>}
                 </li>

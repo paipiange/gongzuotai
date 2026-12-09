@@ -504,6 +504,37 @@ const migrations: Migration[] = [
       );
     `,
   },
+  {
+    version: 12,
+    name: 'storybook-export-rendered-images',
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE storybook_exports_v12 (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        format TEXT NOT NULL CHECK(format IN ('pdf','html','zip','markdown')),
+        variant TEXT NOT NULL DEFAULT 'full' CHECK(variant IN ('full','images','rendered-images')),
+        file_name TEXT NOT NULL,
+        relative_path TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        book_revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','success','failed')),
+        error_message TEXT,
+        missing_pages_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO storybook_exports_v12 (
+        id, book_id, format, variant, file_name, relative_path,
+        size_bytes, book_revision, status, error_message, missing_pages_json, created_at
+      ) SELECT
+        id, book_id, format, variant, file_name, relative_path,
+        size_bytes, book_revision, status, error_message, missing_pages_json, created_at
+      FROM storybook_exports;
+      DROP TABLE storybook_exports;
+      ALTER TABLE storybook_exports_v12 RENAME TO storybook_exports;
+      CREATE INDEX idx_storybook_exports_book ON storybook_exports(book_id, created_at DESC);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0
