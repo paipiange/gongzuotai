@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowUpRight, CheckCircle, ImageSquare, PaperPlaneTilt, Plus, Sparkle, TextT, UploadSimple, X } from '@phosphor-icons/react'
+import { ArrowLeft, ArrowUpRight, CheckCircle, ImageSquare, PaperPlaneTilt, Plus, Sparkle, TextT, Trash, UploadSimple, X } from '@phosphor-icons/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   assetUrl,
   cancelTask,
+  deleteTemplate,
   enqueueImages,
   enqueueTextGeneration,
   listAssets,
@@ -66,15 +67,18 @@ function formatElapsed(elapsedMs: number): string {
  * 1. 首页卡片宫格：封面图 + 名称 + 描述 + 分类标签，点击进入详情。
  * 2. 详情页左右双栏：左侧创作设置表单，右侧实时预览。
  */
-export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed, onOpenSettings }: {
+export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed, onOpenSettings, onTemplatesChanged }: {
   onToast: Toast
   resumeTask?: TaskRecord | null
   onResumeConsumed?: () => void
   onOpenSettings?: () => void
+  onTemplatesChanged?: (templates: TemplateRecord[]) => void
 }) {
   const [templates, setTemplates] = useState<TemplateRecord[]>([])
   const [loaded, setLoaded] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [categoryFilter, setCategoryFilter] = useState('全部模板')
   const [values, setValues] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
@@ -558,6 +562,27 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
     void cancelTask(control.taskId ? { id: control.taskId } : { clientRequestId: control.clientRequestId }).catch(() => undefined)
   }
 
+  const handleDeleteTemplate = async (tpl: TemplateRecord) => {
+    if (deletingId) return
+    setDeletingId(tpl.id)
+    try {
+      await deleteTemplate(tpl.id)
+      const next = templates.filter((item) => item.id !== tpl.id)
+      setTemplates(next)
+      onTemplatesChanged?.(next)
+      setConfirmDeleteId(null)
+      if (activeId === tpl.id) closeDetail()
+      if (categoryFilter !== '全部模板' && !next.some((item) => (item.category || '未分类') === categoryFilter)) {
+        setCategoryFilter('全部模板')
+      }
+      onToast(`已删除模板：${tpl.name}`, 'success')
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : '删除模板失败', 'warning')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   if (!loaded && templates.length === 0) {
     return <section className="pa-panel pa-template-center"><p className="pa-template-center__empty">加载模板中…</p></section>
   }
@@ -572,9 +597,42 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
     return (
       <>
       <section className="pa-template-center">
-        <button type="button" className="pa-template-center__back" onClick={closeDetail}>
-          <ArrowLeft aria-hidden="true" size={16} />返回模板中心
-        </button>
+        <div className="pa-template-center__detail-bar">
+          <button type="button" className="pa-template-center__back" onClick={closeDetail}>
+            <ArrowLeft aria-hidden="true" size={16} />返回模板中心
+          </button>
+          <div className="pa-template-center__card-actions">
+            {confirmDeleteId === active.id ? (
+              <>
+                <button
+                  type="button"
+                  className="pa-template-center__confirm-delete"
+                  disabled={deletingId === active.id}
+                  onClick={() => void handleDeleteTemplate(active)}
+                >
+                  {deletingId === active.id ? '删除中…' : '确认删除'}
+                </button>
+                <button
+                  type="button"
+                  className="pa-template-center__confirm-cancel"
+                  disabled={deletingId === active.id}
+                  onClick={() => setConfirmDeleteId(null)}
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="pa-template-center__detail-delete"
+                disabled={busy || deletingId !== null}
+                onClick={() => setConfirmDeleteId(active.id)}
+              >
+                <Trash aria-hidden="true" size={15} />删除模板
+              </button>
+            )}
+          </div>
+        </div>
 
         <div className="pa-template-detail">
           {/* 左栏：创作设置表单 */}
@@ -907,26 +965,80 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
           {visibleTemplates.map((tpl) => {
             const isImg = isImageTemplate(tpl.category)
             const isComicTpl = isComicTemplate(tpl.category, tpl.name)
+            const confirming = confirmDeleteId === tpl.id
+            const deleting = deletingId === tpl.id
             return (
-              <button key={tpl.id} type="button" className="pa-template-center__card" onClick={() => openTemplate(tpl)}>
-                <span className="pa-template-center__card-cover">
-                  {tpl.coverAssetId ? (
-                    <img src={assetUrl(tpl.coverAssetId)} alt={tpl.name} loading="lazy" />
-                  ) : (
-                    <span className="pa-template-center__card-cover-fallback">
-                      {isImg ? <ImageSquare aria-hidden="true" size={30} weight="duotone" /> : <TextT aria-hidden="true" size={30} weight="duotone" />}
-                    </span>
-                  )}
-                </span>
-                <span className="pa-template-center__card-body">
-                  <strong>{tpl.name}</strong>
-                  <small>{tpl.description || '按模板提示词快速生成内容'}</small>
-                  <span className="pa-template-center__card-foot">
-                    <span className="pa-template-center__card-tag">{isComicTpl ? '漫画' : isImg ? '图片' : '图文'}</span>
-                    <ArrowUpRight aria-hidden="true" size={16} />
+              <article key={tpl.id} className="pa-template-center__card">
+                <button
+                  type="button"
+                  className="pa-template-center__card-main"
+                  onClick={() => {
+                    setConfirmDeleteId(null)
+                    openTemplate(tpl)
+                  }}
+                >
+                  <span className="pa-template-center__card-cover">
+                    {tpl.coverAssetId ? (
+                      <img src={assetUrl(tpl.coverAssetId)} alt={tpl.name} loading="lazy" />
+                    ) : (
+                      <span className="pa-template-center__card-cover-fallback">
+                        {isImg ? <ImageSquare aria-hidden="true" size={30} weight="duotone" /> : <TextT aria-hidden="true" size={30} weight="duotone" />}
+                      </span>
+                    )}
                   </span>
-                </span>
-              </button>
+                  <span className="pa-template-center__card-body">
+                    <strong>{tpl.name}</strong>
+                    <small>{tpl.description || '按模板提示词快速生成内容'}</small>
+                  </span>
+                </button>
+                <div className="pa-template-center__card-foot">
+                  <span className="pa-template-center__card-tag">{isComicTpl ? '漫画' : isImg ? '图片' : '图文'}</span>
+                  <div className="pa-template-center__card-actions">
+                    {confirming ? (
+                      <>
+                        <button
+                          type="button"
+                          className="pa-template-center__confirm-delete"
+                          disabled={deleting}
+                          onClick={() => void handleDeleteTemplate(tpl)}
+                        >
+                          {deleting ? '删除中…' : '确认删除'}
+                        </button>
+                        <button
+                          type="button"
+                          className="pa-template-center__confirm-cancel"
+                          disabled={deleting}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="pa-template-center__card-delete"
+                          aria-label={`删除模板：${tpl.name}`}
+                          title="删除模板"
+                          disabled={deletingId !== null}
+                          onClick={() => setConfirmDeleteId(tpl.id)}
+                        >
+                          <Trash aria-hidden="true" size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="pa-template-center__card-open"
+                          aria-label={`打开模板：${tpl.name}`}
+                          title="使用模板"
+                          onClick={() => openTemplate(tpl)}
+                        >
+                          <ArrowUpRight aria-hidden="true" size={16} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </article>
             )
           })}
         </div>
