@@ -10,6 +10,8 @@ const WECHAT_ACCOUNTS_KEY = 'channel.wechat.accounts'
 const WECHAT_ACTIVE_KEY = 'channel.wechat.active'
 const BACKUP_POLICY_KEY = 'backup.policy'
 const HOME_CAROUSEL_KEY = 'home.carousel'
+const STORYDIFFUSION_KEY = 'comic.storydiffusion'
+const COMIC_PREFS_KEY = 'comic.prefs'
 
 /** 一个公众号账号（多账号管理单元）。appSecret 仅存 Host 侧，前端永远拿不到明文。 */
 export interface WechatAccount {
@@ -298,6 +300,64 @@ export class SettingsRepository {
 
   clearHomeCarousel(): void {
     this.db.prepare('DELETE FROM app_settings WHERE key = ?').run(HOME_CAROUSEL_KEY)
+  }
+
+  /** StoryDiffusion Worker 完整配置（含本地 token，仅限 Host 进程内调用，严禁返回给前端）。 */
+  getStoryDiffusionConfig(): { endpoint: string; token: string; modelId: string; mode: 'text-only' | 'photomaker'; lowVram: boolean; installDir: string; pythonPath: string } {
+    const value = readJson(this.db, STORYDIFFUSION_KEY) as Record<string, unknown> | undefined
+    return {
+      endpoint: typeof value?.endpoint === 'string' && value.endpoint.trim() ? value.endpoint.trim() : 'http://127.0.0.1:8196',
+      token: typeof value?.token === 'string' ? value.token : '',
+      modelId: typeof value?.modelId === 'string' && value.modelId.trim() ? value.modelId.trim() : 'SG161222/RealVisXL_V4.0',
+      mode: value?.mode === 'photomaker' ? 'photomaker' : 'text-only',
+      lowVram: value?.lowVram !== false,
+      installDir: typeof value?.installDir === 'string' ? value.installDir.trim() : '',
+      pythonPath: typeof value?.pythonPath === 'string' ? value.pythonPath.trim() : '',
+    }
+  }
+
+  /** StoryDiffusion 脱敏摘要（供前端显示，不泄露 token）。 */
+  getStoryDiffusionSummary(): { endpoint: string; hasToken: boolean; modelId: string; mode: 'text-only' | 'photomaker'; lowVram: boolean; installDir: string; pythonPath: string } {
+    const cfg = this.getStoryDiffusionConfig()
+    return {
+      endpoint: cfg.endpoint,
+      hasToken: Boolean(cfg.token.trim()),
+      modelId: cfg.modelId,
+      mode: cfg.mode,
+      lowVram: cfg.lowVram,
+      installDir: cfg.installDir,
+      pythonPath: cfg.pythonPath,
+    }
+  }
+
+  setStoryDiffusionConfig(patch: Partial<{ endpoint: string; token: string; modelId: string; mode: 'text-only' | 'photomaker'; lowVram: boolean; installDir: string; pythonPath: string }>): ReturnType<SettingsRepository['getStoryDiffusionSummary']> {
+    const current = this.getStoryDiffusionConfig()
+    const next = {
+      endpoint: typeof patch.endpoint === 'string' && patch.endpoint.trim() ? patch.endpoint.trim().replace(/\/+$/, '') : current.endpoint,
+      // 传空字符串且未明确替换时保留既有 token，避免前端脱敏表单覆盖密钥。
+      token: typeof patch.token === 'string' && patch.token.length > 0 ? patch.token : current.token,
+      modelId: typeof patch.modelId === 'string' && patch.modelId.trim() ? patch.modelId.trim() : current.modelId,
+      mode: patch.mode === 'photomaker' || patch.mode === 'text-only' ? patch.mode : current.mode,
+      lowVram: typeof patch.lowVram === 'boolean' ? patch.lowVram : current.lowVram,
+      installDir: typeof patch.installDir === 'string' ? patch.installDir.trim() : current.installDir,
+      pythonPath: typeof patch.pythonPath === 'string' ? patch.pythonPath.trim() : current.pythonPath,
+    }
+    writeJson(this.db, STORYDIFFUSION_KEY, next)
+    return this.getStoryDiffusionSummary()
+  }
+
+  /** 记忆手绘漫画上次使用的非敏感偏好（模型 ID / 引擎 / 比例等，不含密钥）。 */
+  getComicPrefs(): Record<string, unknown> {
+    const value = readJson(this.db, COMIC_PREFS_KEY)
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  }
+
+  setComicPrefs(patch: Record<string, unknown>): Record<string, unknown> {
+    const merged = { ...this.getComicPrefs(), ...patch }
+    delete merged.apiKey
+    delete merged.token
+    writeJson(this.db, COMIC_PREFS_KEY, merged)
+    return merged
   }
 
   /** Non-secret summary for the client to know what backends are configured. */

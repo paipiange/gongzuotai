@@ -332,6 +332,20 @@ export class AssetRepository {
       const rows = this.db.prepare(`SELECT * FROM "${name.replace(/"/g, '""')}"`).all()
       for (const match of JSON.stringify(rows).matchAll(/"([0-9a-f-]{36})"/g)) referenced.add(match[1])
     }
+
+    // Protect assets referenced by active (non-deleted) comic projects, panels, styles, and characters.
+    const comicTables = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'comic_*'").all() as Array<{ name: string }>
+    for (const { name } of comicTables) {
+      const hasDeletedAt = (this.db.pragma(`table_info("${name.replace(/"/g, '""')}")`) as Array<{ name: string }>)
+        .some((col) => col.name === 'deleted_at')
+      const sql = hasDeletedAt
+        ? `SELECT * FROM "${name.replace(/"/g, '""')}" WHERE deleted_at IS NULL`
+        : name === 'comic_panels'
+          ? 'SELECT cp.* FROM comic_panels cp INNER JOIN comic_projects p ON p.id = cp.project_id WHERE p.deleted_at IS NULL'
+          : `SELECT * FROM "${name.replace(/"/g, '""')}"`
+      const rows = this.db.prepare(sql).all()
+      for (const match of JSON.stringify(rows).matchAll(/"([0-9a-f-]{36})"/g)) referenced.add(match[1])
+    }
     return referenced
   }
 

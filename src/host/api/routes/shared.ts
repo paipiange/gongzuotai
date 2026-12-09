@@ -13,6 +13,8 @@ import type { LlmService } from '../../textgen/types'
 import type { WechatPublishService } from '../../publish/WechatPublishService'
 import type { GenerationQueue } from '../../queue/GenerationQueue'
 import type { StorybookService } from '../../storybook/StorybookService'
+import type { ComicGenService } from '../../comicgen/ComicGenService'
+import type { ComicRepository } from '../../storage/comicRepository'
 
 /**
  * Shared types and helpers for the Host HTTP API route modules. Kept separate
@@ -31,6 +33,8 @@ export type ApiDeps = {
   queue: GenerationQueue
   graphicSessions: GraphicSessionRepository
   storybooks: StorybookService
+  comics: ComicGenService
+  comicRepo: ComicRepository
   analytics: AnalyticsRepository
   wechat: WechatPublishService
   /** Builds a fresh image-gen service so a newly saved backend takes effect without a restart. */

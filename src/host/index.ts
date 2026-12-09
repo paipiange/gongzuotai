@@ -29,6 +29,9 @@ import { GenerationQueue } from './queue/GenerationQueue'
 import { registerGenerationHandlers } from './queue/generationHandlers'
 import { StorybookRepository } from './storage/StorybookRepository'
 import { StorybookService } from './storybook/StorybookService'
+import { ComicRepository } from './storage/comicRepository'
+import { ComicStyleRepository } from './storage/comicStyleRepository'
+import { ComicGenService } from './comicgen/ComicGenService'
 
 export const name = 'paipiange'
 
@@ -138,8 +141,25 @@ export async function apply(ctx: Context, config: Config = {}) {
     paths: storage.paths,
     llm: host.llm,
   })
-  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks })
-  generationQueue.onTaskChange(() => storybooks.reconcile())
+  const comicRepo = new ComicRepository(storage.db)
+  const comicStyles = new ComicStyleRepository(storage.db)
+  const comics = new ComicGenService({
+    comics: comicRepo,
+    comicStyles,
+    assets,
+    settings,
+    tasks,
+    queue: generationQueue,
+    paths: storage.paths,
+    buildImageGen,
+    wechat,
+    llm: host.llm,
+  })
+  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks, comics })
+  generationQueue.onTaskChange(() => {
+    storybooks.reconcile()
+    comics.reconcile()
+  })
 
   // Trust gate: when the `connection` service exposes `requestRejection`, use it
   // to reject any request the host does not trust. When absent, fall back to the
@@ -870,7 +890,7 @@ export async function apply(ctx: Context, config: Config = {}) {
     )
 
     registerApiRoutes(
-      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, storybooks, analytics, wechat, buildImageGen, llm: host.llm },
+      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, storybooks, comics, comicRepo, analytics, wechat, buildImageGen, llm: host.llm },
       (path, methods, handler) => {
         disposers.push(
           webServer.register({
@@ -912,8 +932,10 @@ export async function apply(ctx: Context, config: Config = {}) {
   }
 
   storybooks.reconcile()
+  comics.reconcile()
   generationQueue.start()
   storybooks.reconcile()
+  comics.reconcile()
 
   ctx.effect(() => () => {
     generationQueue.stop()

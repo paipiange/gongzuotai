@@ -1,6 +1,115 @@
 import { COMFYUI_DEFAULT_MODELS, type ComfyUiConfig, type GeneratedImage, type ImageGenProvider, type ImageGenRequest } from './types'
 import { composeSideBySide } from './pngCompose'
 import { imageReferenceCapability } from './referenceCapability'
+import type { ComfyWorkflowMapping } from '../../shared/comic/types'
+
+export interface MappedWorkflowParams {
+  positivePrompt: string
+  negativePrompt?: string
+  width?: number
+  height?: number
+  seed?: number
+  steps?: number
+  cfg?: number
+  denoise?: number
+  referenceImageDataUrl?: string
+  styleImageDataUrl?: string
+  characterImageDataUrl?: string
+  /** 若服务重启后已有 prompt_id，则优先恢复查询而不再重复提交。 */
+  existingPromptId?: string
+  onPromptSubmitted?: (promptId: string) => void
+}
+
+/** 校验 ComfyUI API 格式工作流（拒绝 UI 导出图格式 `nodes/links`）。 */
+export function validateComfyApiWorkflow(workflow: unknown): { ok: true; nodes: Record<string, { class_type: string; inputs: Record<string, unknown> }> } | { ok: false; message: string } {
+  if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow)) {
+    return { ok: false, message: 'ComfyUI 工作流必须是 JSON 对象' }
+  }
+  const obj = workflow as Record<string, unknown>
+  if (Array.isArray(obj.nodes) && Array.isArray(obj.links)) {
+    return { ok: false, message: '检测到 ComfyUI 界面版工作流（含 nodes/links）；请在 ComfyUI 中开启 Dev Mode 并导出「API Format」JSON' }
+  }
+  const entries = Object.entries(obj)
+  if (entries.length === 0) {
+    return { ok: false, message: 'ComfyUI 工作流为空' }
+  }
+  const nodes: Record<string, { class_type: string; inputs: Record<string, unknown> }> = {}
+  for (const [nodeId, rawNode] of entries) {
+    if (!rawNode || typeof rawNode !== 'object' || Array.isArray(rawNode)) {
+      return { ok: false, message: `节点 ${nodeId} 格式无效` }
+    }
+    const rec = rawNode as Record<string, unknown>
+    if (typeof rec.class_type !== 'string' || !rec.class_type.trim()) {
+      return { ok: false, message: `节点 ${nodeId} 缺少 class_type（非 API 格式工作流）` }
+    }
+    if (!rec.inputs || typeof rec.inputs !== 'object' || Array.isArray(rec.inputs)) {
+      return { ok: false, message: `节点 ${nodeId} 缺少 inputs 对象` }
+    }
+    nodes[nodeId] = {
+      class_type: rec.class_type,
+      inputs: { ...(rec.inputs as Record<string, unknown>) },
+    }
+  }
+  return { ok: true, nodes }
+}
+
+/** 根据节点映射向 API 工作流安全注入参数（深拷贝，不修改原模板）。 */
+export function applyComfyWorkflowMapping(
+  workflow: Record<string, unknown>,
+  mapping: ComfyWorkflowMapping,
+  values: {
+    positivePrompt: string
+    negativePrompt?: string
+    width?: number
+    height?: number
+    seed?: number
+    steps?: number
+    cfg?: number
+    denoise?: number
+    referenceImageName?: string
+    styleImageName?: string
+    characterImageName?: string
+  },
+): Record<string, unknown> {
+  const checked = validateComfyApiWorkflow(workflow)
+  if (!checked.ok) throw new Error(checked.message)
+  const cloned = JSON.parse(JSON.stringify(checked.nodes)) as Record<string, { class_type: string; inputs: Record<string, unknown> }>
+
+  const setInput = (ref: { nodeId: string; input: string } | undefined, val: unknown, required = false) => {
+    if (!ref) return
+    if (val === undefined) return
+    const node = cloned[ref.nodeId]
+    if (!node) {
+      if (required) throw new Error(`工作流映射节点不存在：nodeId=${ref.nodeId} (${ref.input})`)
+      return
+    }
+    node.inputs[ref.input] = val
+  }
+
+  setInput(mapping.inputs.positivePrompt, values.positivePrompt, true)
+  setInput(mapping.inputs.negativePrompt, values.negativePrompt)
+  setInput(mapping.inputs.width, values.width)
+  setInput(mapping.inputs.height, values.height)
+  setInput(mapping.inputs.seed, values.seed)
+  setInput(mapping.inputs.steps, values.steps)
+  setInput(mapping.inputs.cfg, values.cfg)
+  setInput(mapping.inputs.denoise, values.denoise)
+  setInput(mapping.inputs.referenceImage, values.referenceImageName)
+  setInput(mapping.inputs.styleImage, values.styleImageName)
+  setInput(mapping.inputs.characterImage, values.characterImageName)
+  return cloned
+}
+
+function isValidImageBuffer(buf: Buffer): boolean {
+  if (buf.length < 12) return false
+  // PNG
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true
+  // JPEG
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true
+  // WebP
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return true
+  return false
+}
 
 /**
  * Local ComfyUI provider. Builds a minimal txt2img workflow, submits it to
@@ -52,6 +161,95 @@ export class ComfyUIProvider implements ImageGenProvider {
 
     if (images.length === 0) throw new Error('ComfyUI 未产出图片')
     return images.map((data) => ({ data, mimeType: 'image/png', meta: { seed, promptId } }))
+  }
+
+  /** 使用用户验证/绑定的 ComfyUI API 格式工作流与节点映射执行生成（支持重启后 promptId 恢复）。 */
+  async executeMappedWorkflow(
+    workflow: Record<string, unknown>,
+    mapping: ComfyWorkflowMapping,
+    params: MappedWorkflowParams,
+    signal?: AbortSignal,
+  ): Promise<GeneratedImage[]> {
+    const timeoutSignal = this.withTimeout(signal)
+    const seed = params.seed ?? Math.floor(Math.random() * 0xffffffff)
+
+    let promptId = params.existingPromptId?.trim() || ''
+    if (promptId) {
+      // 检查重启前记录的 prompt_id 是否仍在历史中，存在则直接恢复查询。
+      const checkRes = await fetch(`${this.base}/history/${promptId}`, { ...(timeoutSignal ? { signal: timeoutSignal } : {}) }).catch(() => null)
+      if (!checkRes?.ok) promptId = ''
+      else {
+        const hist = (await checkRes.json().catch(() => ({}))) as Record<string, unknown>
+        if (!hist[promptId]) promptId = ''
+      }
+    }
+
+    if (!promptId) {
+      const referenceImageName = params.referenceImageDataUrl && mapping.inputs.referenceImage
+        ? await this.uploadImage(params.referenceImageDataUrl, timeoutSignal)
+        : undefined
+      const styleImageName = params.styleImageDataUrl && mapping.inputs.styleImage
+        ? await this.uploadImage(params.styleImageDataUrl, timeoutSignal)
+        : undefined
+      const characterImageName = params.characterImageDataUrl && mapping.inputs.characterImage
+        ? await this.uploadImage(params.characterImageDataUrl, timeoutSignal)
+        : undefined
+
+      const prepared = applyComfyWorkflowMapping(workflow, mapping, {
+        positivePrompt: params.positivePrompt,
+        negativePrompt: params.negativePrompt,
+        width: params.width,
+        height: params.height,
+        seed,
+        steps: params.steps,
+        cfg: params.cfg,
+        denoise: params.denoise,
+        referenceImageName,
+        styleImageName,
+        characterImageName,
+      })
+
+      promptId = await this.submit(prepared, timeoutSignal)
+      params.onPromptSubmitted?.(promptId)
+    }
+
+    const outputs = await this.poll(promptId, timeoutSignal)
+    const images = await this.fetchOutputs(outputs, timeoutSignal, mapping.outputNodeIds)
+    if (images.length === 0) throw new Error('ComfyUI 工作流未从指定输出节点产出图片，请检查 outputNodeIds 映射')
+    for (const img of images) {
+      if (!isValidImageBuffer(img)) throw new Error('ComfyUI 返回的文件不是有效的 PNG/JPEG/WebP 图片')
+    }
+    return images.map((data) => ({ data, mimeType: 'image/png', meta: { seed, promptId } }))
+  }
+
+  /** 检测目标 ComfyUI 服务器是否具备工作流所需的全部节点（不自动安装自定义节点）。 */
+  async inspectWorkflowNodes(
+    workflow: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; missingNodes: string[]; totalNodes: number; message: string }> {
+    const checked = validateComfyApiWorkflow(workflow)
+    if (!checked.ok) return { ok: false, missingNodes: [], totalNodes: 0, message: checked.message }
+    const requiredTypes = Array.from(new Set(Object.values(checked.nodes).map((n) => n.class_type)))
+    const response = await fetch(`${this.base}/object_info`, { signal: signal ?? AbortSignal.timeout(10_000) })
+    if (!response.ok) {
+      return { ok: false, missingNodes: [], totalNodes: requiredTypes.length, message: `无法查询 ComfyUI 节点目录（HTTP ${response.status}）` }
+    }
+    const catalog = (await response.json()) as Record<string, unknown>
+    const missing = requiredTypes.filter((t) => !(t in catalog))
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        missingNodes: missing,
+        totalNodes: requiredTypes.length,
+        message: `ComfyUI 缺少以下节点：${missing.join('、')}。请在本地 ComfyUI 中手动安装对应插件节点后再启用该工作流（工作台不会自动下载安装第三方节点）。`,
+      }
+    }
+    return {
+      ok: true,
+      missingNodes: [],
+      totalNodes: requiredTypes.length,
+      message: `节点核验通过（共 ${requiredTypes.length} 类节点均已就绪）`,
+    }
   }
 
   /** Combine the caller's abort signal with a hard upper bound (10 min, matches the poll deadline). */
@@ -125,10 +323,12 @@ export class ComfyUIProvider implements ImageGenProvider {
     throw new Error('ComfyUI 生成超时')
   }
 
-  private async fetchOutputs(entry: Record<string, unknown>, signal?: AbortSignal): Promise<Buffer[]> {
+  private async fetchOutputs(entry: Record<string, unknown>, signal?: AbortSignal, outputNodeIds?: string[]): Promise<Buffer[]> {
     const outputs = (entry as { outputs?: Record<string, { images?: Array<{ filename: string; type: string; subfolder: string }> }> }).outputs ?? {}
+    const allowedIds = outputNodeIds && outputNodeIds.length > 0 ? new Set(outputNodeIds) : null
     const images: Buffer[] = []
-    for (const node of Object.values(outputs)) {
+    for (const [nodeId, node] of Object.entries(outputs)) {
+      if (allowedIds && !allowedIds.has(nodeId)) continue
       for (const image of node.images ?? []) {
         const query = new URLSearchParams({
           filename: image.filename,

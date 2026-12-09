@@ -535,6 +535,105 @@ const migrations: Migration[] = [
       CREATE INDEX idx_storybook_exports_book ON storybook_exports(book_id, created_at DESC);
     `,
   },
+  {
+    version: 13,
+    name: 'comic-studio-v1',
+    sql: `
+      CREATE TABLE IF NOT EXISTS comic_projects (
+        id TEXT PRIMARY KEY,
+        creation_id TEXT REFERENCES creations(id) ON DELETE SET NULL,
+        title TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        source_json TEXT NOT NULL DEFAULT '[]',
+        vision_json TEXT,
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        style_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        plan_json TEXT,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN
+          ('draft','queued','running','paused','awaiting_confirm','completed','failed','cancelled')),
+        stage TEXT NOT NULL DEFAULT 'idle',
+        stage_detail TEXT NOT NULL DEFAULT '',
+        error_code TEXT,
+        error_message TEXT,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_projects_updated ON comic_projects(deleted_at, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_comic_projects_task ON comic_projects(task_id);
+
+      CREATE TABLE IF NOT EXISTS comic_panels (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES comic_projects(id) ON DELETE CASCADE,
+        panel_index INTEGER NOT NULL CHECK(panel_index >= 1),
+        scene TEXT NOT NULL DEFAULT '',
+        caption TEXT NOT NULL DEFAULT '',
+        dialogues_json TEXT NOT NULL DEFAULT '[]',
+        prompt_json TEXT NOT NULL DEFAULT '{}',
+        character_ids_json TEXT NOT NULL DEFAULT '[]',
+        raw_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        composed_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        text_placement TEXT NOT NULL DEFAULT 'bottom' CHECK(text_placement IN ('none','bottom','bubble','top')),
+        history_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN
+          ('pending','generating','composing','completed','failed','cancelled')),
+        error_code TEXT,
+        error_message TEXT,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        seed INTEGER,
+        version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(project_id, panel_index)
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_panels_project ON comic_panels(project_id, panel_index ASC);
+
+      CREATE TABLE IF NOT EXISTS comic_styles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '自定义',
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        style_json TEXT NOT NULL,
+        preview_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        is_favorite INTEGER NOT NULL DEFAULT 0 CHECK(is_favorite IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_styles_updated ON comic_styles(deleted_at, is_favorite DESC, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS comic_workflows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        purpose TEXT NOT NULL DEFAULT 'textToImage' CHECK(purpose IN
+          ('textToImage','imageToImage','styleRef','characterRef','multiRef')),
+        backend_id TEXT,
+        workflow_json TEXT NOT NULL,
+        mapping_json TEXT NOT NULL,
+        capabilities_json TEXT NOT NULL DEFAULT '["textToImage"]',
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+        verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_workflows_backend ON comic_workflows(backend_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS comic_characters (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        reference_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_comic_characters_updated ON comic_characters(deleted_at, updated_at DESC);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

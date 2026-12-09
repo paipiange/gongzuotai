@@ -11,6 +11,7 @@ import { QueueTaskError, type GenerationQueue } from './GenerationQueue'
 import { SerialGate } from './SerialGate'
 import { isLocalHttpUrl } from '../storybook/StorybookNarrationService'
 import { storybookQueueError, type StorybookService } from '../storybook/StorybookService'
+import type { ComicGenService } from '../comicgen/ComicGenService'
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
   referenceAssetIds?: string[]
@@ -49,6 +50,7 @@ export interface GenerationHandlerDeps {
   }
   llm?: LlmService
   storybooks?: StorybookService
+  comics?: ComicGenService
 }
 
 export function registerGenerationHandlers(queue: GenerationQueue, deps: GenerationHandlerDeps): GenerationQueue {
@@ -247,6 +249,11 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
       return deps.storybooks.executeNarration(task, context)
     }
     throw new QueueTaskError('不支持的语音任务类型', 'audio_unsupported', false)
+  })
+
+  queue.register('comic', async (task, context) => {
+    if (!deps.comics) throw new QueueTaskError('手绘漫画服务不可用', 'comic_unavailable', false)
+    return deps.comics.executeTask(task, context)
   })
 
   return queue

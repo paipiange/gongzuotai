@@ -638,7 +638,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       const limit = Number(url.searchParams.get('limit') ?? '100') || 100
       const offset = Number(url.searchParams.get('offset') ?? '0') || 0
       const rows = tasks.list(
-        kind === 'text' || kind === 'image' || kind === 'video' || kind === 'audio' ? kind : undefined,
+        kind === 'text' || kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'comic' ? kind : undefined,
         status === 'queued' || status === 'running' || status === 'paused' || status === 'success' || status === 'failed' || status === 'cancelled' ? status : undefined,
         limit,
         offset,
