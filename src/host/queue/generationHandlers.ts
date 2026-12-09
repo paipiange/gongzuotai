@@ -8,6 +8,17 @@ import { generateText, generateTextDirect, type TextGenRequest } from '../textge
 import { providerRouteOf, type LlmService } from '../textgen/types'
 import { generateVideo, type VideoEngine, type VideoGenRequest } from '../videogen/videoGenService'
 import type { GenerationQueue } from './GenerationQueue'
+import { SerialGate } from './SerialGate'
+
+function isLocalHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.hostname.toLowerCase()
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0'
+  } catch {
+    return false
+  }
+}
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
   referenceAssetIds?: string[]
@@ -48,6 +59,19 @@ export interface GenerationHandlerDeps {
 }
 
 export function registerGenerationHandlers(queue: GenerationQueue, deps: GenerationHandlerDeps): GenerationQueue {
+  const localImageGate = new SerialGate()
+
+  const isLocalImageBackend = (backendId?: string, provider?: ProviderId): boolean => {
+    if (backendId) {
+      const b = deps.settings.listBackends().find((item) => item.id === backendId)
+      if (!b) return false
+      if (b.kind === 'comfyui') return true
+      if (b.kind === 'llm-image' && b.llm?.baseUrl) return isLocalHttpUrl(b.llm.baseUrl)
+      return false
+    }
+    return provider === 'comfyui'
+  }
+
   queue.register('image', async (task, context) => {
     const payload = task.queuePayload as unknown as ImageQueuePayload
     if (!payload || !Array.isArray(payload.requests) || payload.requests.length === 0) {
@@ -68,9 +92,13 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
         ...(referenceDataUrls.length === 1 ? { image: referenceDataUrls[0] } : {}),
         ...(referenceDataUrls.length > 0 ? { images: referenceDataUrls } : {}),
       } as ImageGenRequest
-      const generated = payload.backendId
-        ? await imageGen.generateByBackend(payload.backendId, request, context.signal)
-        : await imageGen.generate(payload.provider ?? 'llm', request, context.signal)
+      const runImageCall = () => (payload.backendId
+        ? imageGen.generateByBackend(payload.backendId, request, context.signal)
+        : imageGen.generate(payload.provider ?? 'llm', request, context.signal))
+      const generated = isLocalImageBackend(payload.backendId, payload.provider)
+        ? await localImageGate.run(runImageCall, context.signal)
+        : await runImageCall()
+      context.signal.throwIfAborted()
       for (const image of generated) {
         const asset = deps.assets.save({
           kind: 'image',
