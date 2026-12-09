@@ -95,10 +95,34 @@ export interface ComfyUiConfig {
 }
 
 /**
- * A user-managed generation backend. Text and image backends are both stored
+ * A user-managed generation backend. Text, image, and TTS backends are stored
  * in the same list so the user can add/edit/remove/switch them freely.
  */
-export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui'
+export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
+
+export type TtsProtocol = 'openai' | 'custom-http'
+export type TtsLanguageScope = 'zh-CN' | 'en-US' | 'both'
+
+/** User-configured TTS backend (OpenAI-compatible /audio/speech or custom HTTP JSON). */
+export interface TtsBackendConfig {
+  protocol: TtsProtocol
+  /** OpenAI mode: base URL (e.g. https://api.example.com/v1); custom-http mode: full POST endpoint URL. */
+  baseUrl: string
+  /** Optional bearer API key (secret, host-only). */
+  apiKey?: string
+  /** Non-secret indicator set on redacted projections. */
+  hasApiKey?: boolean
+  /** Model name (required for OpenAI-compatible TTS; optional for custom HTTP). */
+  model?: string
+  /** Static voice IDs available under this backend (e.g. ['paipian', 'queen'] or ['alloy', 'nova']). */
+  voices?: string[]
+  /** Optional GET endpoint returning voice list JSON (e.g. http://127.0.0.1:8000/api/voices). */
+  voicesUrl?: string
+  /** Custom HTTP JSON body template supporting {{text}}, {{voice}}, {{model}}, {{rate}}, {{language}}. */
+  bodyTemplate?: string
+  /** Supported language scope for strict language-voice matching (defaults to 'zh-CN'). */
+  language?: TtsLanguageScope
+}
 
 /** LLM image backend config (OpenAI-compatible images endpoint). */
 export interface LlmBackendConfig {
@@ -139,6 +163,8 @@ export interface Backend {
   text?: LlmTextBackendConfig
   /** `comfyui` backend carries its server + model references. */
   comfyui?: ComfyUiConfig
+  /** `tts` backend carries OpenAI-compatible or custom HTTP voice synthesis settings. */
+  tts?: TtsBackendConfig
   createdAt: string
   updatedAt: string
 }

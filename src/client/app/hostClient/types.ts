@@ -41,8 +41,22 @@ export interface ImageGenSummary {
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
 }
 
-/** A user-managed generation backend (text or image). */
-export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui'
+/** A user-managed generation backend (text, image, or TTS). */
+export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
+export type TtsProtocol = 'openai' | 'custom-http'
+export type TtsLanguageScope = 'zh-CN' | 'en-US' | 'both'
+
+export interface TtsBackendConfig {
+  protocol: TtsProtocol
+  baseUrl: string
+  apiKey?: string
+  hasApiKey?: boolean
+  model?: string
+  voices?: string[]
+  voicesUrl?: string
+  bodyTemplate?: string
+  language?: TtsLanguageScope
+}
 
 export interface Backend {
   id: string
@@ -51,6 +65,7 @@ export interface Backend {
   llm?: { baseUrl: string; model: string; apiKey?: string; models?: string[] }
   text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+  tts?: TtsBackendConfig
   createdAt: string
   updatedAt: string
 }

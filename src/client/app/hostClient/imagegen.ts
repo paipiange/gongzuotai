@@ -4,7 +4,7 @@
  */
 
 import { apiFetch } from './client'
-import type { Backend, BackendKind, BackendTestResult, FetchModelsResult, GeneratedImageResult, GenerationOrigin, ImageGenSummary, TaskRecord } from './types'
+import type { Backend, BackendKind, BackendTestResult, FetchModelsResult, GeneratedImageResult, GenerationOrigin, ImageGenSummary, TaskRecord, TtsBackendConfig } from './types'
 
 // ---- Image-gen config ----
 
@@ -182,6 +182,7 @@ export async function createBackend(input: {
   llm?: { baseUrl: string; apiKey: string; model: string; models?: string[] }
   text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+  tts?: TtsBackendConfig
 }): Promise<Backend> {
   const data = await apiFetch<{ backend: Backend }>('.backend', {
     method: 'POST',
@@ -197,6 +198,7 @@ export async function updateBackend(
     llm?: { baseUrl: string; apiKey: string; model: string; models?: string[] }
     text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
     comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+    tts?: TtsBackendConfig
   },
 ): Promise<Backend> {
   const data = await apiFetch<{ backend: Backend }>(`.backend?id=${encodeURIComponent(id)}`, {
@@ -212,12 +214,14 @@ export async function deleteBackend(id: string): Promise<void> {
   })
 }
 
-/** Test whether a backend (comfyui / llm-image / llm-text) is reachable. */
+/** Test whether a backend (comfyui / llm-image / llm-text / tts) is reachable. */
 export async function testBackend(input: {
-  kind: 'comfyui' | 'llm-image' | 'llm-text'
+  kind: BackendKind
+  backendId?: string
   llm?: { baseUrl: string; apiKey: string; model: string }
   comfyui?: { server: string }
   text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string }
+  tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
 }): Promise<BackendTestResult> {
   const data = await apiFetch<BackendTestResult>('.backend.test', {
     method: 'POST',

@@ -158,7 +158,7 @@ async function synthesizeOne(
 }
 
 /** 用 ffprobe 读取音频时长（秒）。失败返回 0（不阻塞）。 */
-async function probeDurationSec(mediaPath: string): Promise<number> {
+export async function probeDurationSec(mediaPath: string): Promise<number> {
   try {
     const { findFfmpeg } = await import('./encoder')
     const ffprobe = findFfmpeg().ffprobe

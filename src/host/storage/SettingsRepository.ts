@@ -390,8 +390,9 @@ export class SettingsRepository {
   private redactBackend(b: Backend): Backend {
     return {
       ...b,
-      llm: b.llm ? { baseUrl: b.llm.baseUrl, model: b.llm.model, apiKey: '', ...(b.llm.models ? { models: b.llm.models } : {}) } : undefined,
-      text: b.text ? { ...b.text, apiKey: '' } : undefined,
+      llm: b.llm ? { baseUrl: b.llm.baseUrl, model: b.llm.model, apiKey: '', hasApiKey: Boolean(b.llm.apiKey?.trim()), ...(b.llm.models ? { models: b.llm.models } : {}) } : undefined,
+      text: b.text ? { ...b.text, apiKey: '', hasApiKey: Boolean(b.text.apiKey?.trim()) } : undefined,
+      tts: b.tts ? { ...b.tts, apiKey: '', hasApiKey: Boolean(b.tts.apiKey?.trim()) } : undefined,
     }
   }
 

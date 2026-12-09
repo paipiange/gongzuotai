@@ -8,9 +8,11 @@ import { providerRouteOf, type LlmService } from '../textgen/types'
 
 export interface ConnectionTestInput {
   kind?: string
+  backendId?: string
   llm?: { baseUrl: string; apiKey: string; model: string }
   comfyui?: { server: string }
   text?: { provider?: string; model: string; baseUrl?: string; apiKey?: string }
+  tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
 }
 
 export interface ConnectionTestResult {
@@ -91,7 +93,53 @@ export default async function testBackendConnection(
   if (input.kind === 'llm-text' && input.text) {
     return testLlmText(input.text, llmService)
   }
+  if (input.kind === 'tts' && input.tts) {
+    return testTts(input.tts)
+  }
   return { ok: false, kind: input.kind ?? 'unknown', message: '不支持的连接测试类型' }
+}
+
+/** Probe a custom or OpenAI-compatible TTS backend without consuming tokens. */
+async function testTts(config: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }): Promise<ConnectionTestResult> {
+  const base = config.baseUrl.trim().replace(/\/+$/, '')
+  if (!base) return { ok: false, kind: 'tts', message: '未填写 TTS 请求地址' }
+  const voicesUrl = config.voicesUrl?.trim()
+  const target = voicesUrl || base
+  const headers: Record<string, string> = {}
+  if (config.apiKey?.trim()) headers.authorization = `Bearer ${config.apiKey.trim()}`
+  const started = Date.now()
+  try {
+    const response = await fetch(target, { headers, signal: AbortSignal.timeout(8000) })
+    const latencyMs = Date.now() - started
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, kind: 'tts', message: `认证失败（HTTP ${response.status}），请检查 API Key`, latencyMs }
+    }
+    if (voicesUrl && response.ok) {
+      const body = await response.json().catch(() => null)
+      const list = Array.isArray(body) ? body : (body && typeof body === 'object' && Array.isArray((body as { voices?: unknown }).voices) ? (body as { voices: unknown[] }).voices : [])
+      const names = list
+        .slice(0, 5)
+        .map((v) => typeof v === 'string' ? v : String((v as { name?: unknown; id?: unknown })?.name ?? (v as { id?: unknown })?.id ?? ''))
+        .filter(Boolean)
+      return {
+        ok: true,
+        kind: 'tts',
+        message: names.length ? `语音服务连接正常，发现 ${list.length} 个音色（${names.join('、')}）` : `语音服务连接正常（HTTP ${response.status}）`,
+        latencyMs,
+      }
+    }
+    // 2xx, 404, or 405 (POST-only endpoints like /api/generate or /audio/speech) confirm the server is reachable.
+    if (response.ok || response.status === 404 || response.status === 405) {
+      return { ok: true, kind: 'tts', message: `语音服务可达（HTTP ${response.status}）`, latencyMs }
+    }
+    return { ok: false, kind: 'tts', message: `语音服务返回异常状态（HTTP ${response.status}）`, latencyMs }
+  } catch (cause) {
+    const latencyMs = Date.now() - started
+    const message = cause instanceof Error && cause.name === 'TimeoutError'
+      ? '连接超时'
+      : `无法连接：${cause instanceof Error ? cause.message : String(cause)}`
+    return { ok: false, kind: 'tts', message, latencyMs }
+  }
 }
 
 /**
