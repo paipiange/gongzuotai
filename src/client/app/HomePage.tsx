@@ -6,6 +6,7 @@ import { assetUrl } from './hostClient'
 import type { TemplateRecord } from './hostClient'
 import { EmptyState, ScenicArt, SectionHeading, formatLocalTime, statusLabels, studioLabels, type ToastState } from './primitives'
 import { Hero } from './chrome'
+import { HomeUpdateButton } from './UpdateCheck'
 
 export function InspirationCard({ index, onShuffle, onCreate }: { index: number; onShuffle: () => void; onCreate: () => void }) {
   const item = inspirations[index]
@@ -93,7 +94,12 @@ export function HomePage({
   return (
     <div className="pa-home">
       <div className="pa-home__hero-grid">
-        <Hero onStart={() => onOpenStudio('article')} images={carouselImages} intervalMs={carouselIntervalMs} />
+        <Hero
+          onStart={() => onOpenStudio('article')}
+          images={carouselImages}
+          intervalMs={carouselIntervalMs}
+          secondaryAction={<HomeUpdateButton onToast={onToast} />}
+        />
         <InspirationCard index={inspirationIndex} onShuffle={onShuffle} onCreate={() => onOpenStudio('article')} />
       </div>
 

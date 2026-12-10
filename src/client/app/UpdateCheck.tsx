@@ -67,8 +67,7 @@ function compareVersions(a: string, b: string): number {
   return 0
 }
 
-/** 设置页「检查更新」卡片：对比 GitHub 仓库最新版本并提示升级。 */
-export function UpdateCheck({ onToast }: { onToast: Toast }) {
+export function useUpdateCheck(onToast: Toast) {
   const [state, setState] = useState<CheckState>({ status: 'idle' })
 
   const settle = (latest: string) => {
@@ -115,13 +114,63 @@ export function UpdateCheck({ onToast }: { onToast: Toast }) {
     onToast('查询更新失败，请稍后重试', 'warning')
   }
 
+  return { state, check, currentVersion: CURRENT_VERSION }
+}
+
+/** 首页 Hero 区域「在线更新」快捷按钮。 */
+export function HomeUpdateButton({ onToast }: { onToast: Toast }) {
+  const { state, check, currentVersion } = useUpdateCheck(onToast)
+
+  if (state.status === 'outdated' && state.url) {
+    return (
+      <a
+        className="pa-hero-update-button"
+        data-status="outdated"
+        href={state.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={`当前 v${currentVersion}，点击前往下载 v${state.latest}`}
+      >
+        <DownloadSimple aria-hidden="true" size={18} />
+        <span>发现新版本 v{state.latest}</span>
+      </a>
+    )
+  }
+
+  const label = state.status === 'checking'
+    ? '检查更新中…'
+    : state.status === 'latest'
+      ? `已是最新 v${currentVersion}`
+      : state.status === 'error'
+        ? '重试检查更新'
+        : '在线更新'
+
+  return (
+    <button
+      type="button"
+      className="pa-hero-update-button"
+      data-status={state.status}
+      onClick={check}
+      disabled={state.status === 'checking'}
+      title={`当前版本 v${currentVersion}，点击检查在线更新`}
+    >
+      <ArrowClockwise aria-hidden="true" size={18} className={state.status === 'checking' ? 'pa-spin' : undefined} />
+      <span>{label}</span>
+    </button>
+  )
+}
+
+/** 设置页「检查更新」卡片：对比 GitHub 仓库最新版本并提示升级。 */
+export function UpdateCheck({ onToast }: { onToast: Toast }) {
+  const { state, check, currentVersion } = useUpdateCheck(onToast)
+
   return (
     <section className="pa-panel pa-setting-card pa-update-check">
       <div className="pa-setting-card__icon"><ArrowClockwise aria-hidden="true" size={23} /></div>
       <div>
         <h2>检查更新</h2>
         <p>
-          当前版本 v{CURRENT_VERSION}
+          当前版本 v{currentVersion}
           {state.status === 'latest' && ` · 已是最新`}
           {state.status === 'outdated' && ` · 最新版本 v${state.latest}`}
           {state.status === 'error' && state.message && ` · ${state.message}`}

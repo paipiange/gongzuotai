@@ -58,6 +58,8 @@
     "build": "pnpm typecheck && pnpm build:preview && pnpm build:plugin",
     "test": "vitest run",
     "sync:prompts": "node scripts/sync-prompt-library.mjs",
+    "sync:welfare": "node scripts/sync-tool-welfare.mjs",
+    "sync:about:github": "node scripts/sync-about-github.mjs",
     "prepack": "pnpm build:plugin",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build:plugin",
     "release": "pnpm typecheck && pnpm test && pnpm build:plugin && npm pack --pack-destination .artifacts"

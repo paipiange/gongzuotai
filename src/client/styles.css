@@ -7094,3 +7094,904 @@
     min-width: 0;
   }
 }
+
+/* ===== 工具羊毛 ===== */
+.pa-root .pa-toolwelfare-panel {
+  padding: 16px 18px;
+}
+
+.pa-root .pa-toolwelfare-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+}
+
+.pa-root .pa-toolwelfare-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pa-root .pa-toolwelfare-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 999px;
+  background: var(--pa-bg-soft);
+  color: var(--pa-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--pa-motion-fast) ease-out, color var(--pa-motion-fast) ease-out;
+}
+.pa-root .pa-toolwelfare-tab:hover {
+  color: var(--pa-text);
+  border-color: var(--pa-accent-dim);
+}
+.pa-root .pa-toolwelfare-tab[data-active="true"] {
+  color: var(--pa-gold-light);
+  border-color: var(--pa-accent);
+  background: color-mix(in srgb, var(--pa-accent) 12%, var(--pa-bg-soft));
+}
+.pa-root .pa-toolwelfare-tab span {
+  font-size: 11px;
+  color: var(--pa-quiet);
+}
+.pa-root .pa-toolwelfare-tab[data-active="true"] span {
+  color: var(--pa-gold);
+}
+
+.pa-root .pa-toolwelfare-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: min(320px, 100%);
+  padding: 0 12px;
+  border: 1px solid var(--pa-border);
+  border-radius: 10px;
+  background: var(--pa-bg);
+  color: var(--pa-quiet);
+}
+.pa-root .pa-toolwelfare-search:focus-within {
+  border-color: var(--pa-accent);
+}
+.pa-root .pa-toolwelfare-search input {
+  flex: 1;
+  min-height: 44px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--pa-text);
+  font-size: 13px;
+}
+.pa-root .pa-toolwelfare-search input::placeholder {
+  color: var(--pa-quiet);
+}
+
+.pa-root .pa-toolwelfare-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.pa-root .pa-toolwelfare-chip {
+  min-height: 44px;
+  padding: 5px 12px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--pa-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color var(--pa-motion-fast) ease-out, color var(--pa-motion-fast) ease-out;
+}
+.pa-root .pa-toolwelfare-chip:hover {
+  color: var(--pa-text);
+  border-color: var(--pa-accent-dim);
+}
+.pa-root .pa-toolwelfare-chip[data-active="true"] {
+  color: var(--pa-gold-light);
+  border-color: var(--pa-accent);
+  background: color-mix(in srgb, var(--pa-accent) 12%, transparent);
+}
+.pa-root .pa-toolwelfare-chip span {
+  color: var(--pa-quiet);
+  font-size: 11px;
+}
+
+.pa-root .pa-toolwelfare-count {
+  margin: 14px 0 10px;
+  color: var(--pa-quiet);
+  font-size: 12px;
+}
+
+.pa-root .pa-toolwelfare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pa-root .pa-toolwelfare-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 150px;
+  padding: 14px;
+  background: color-mix(in srgb, var(--pa-surface-ink) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pa-accent-dim) 18%, transparent);
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--pa-motion-fast) ease-out, background var(--pa-motion-fast) ease-out;
+}
+.pa-root .pa-toolwelfare-card:hover {
+  background: color-mix(in srgb, var(--pa-surface-panel-raised) 58%, transparent);
+  border-color: color-mix(in srgb, var(--pa-accent) 42%, transparent);
+}
+.pa-root .pa-toolwelfare-card strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.pa-root .pa-toolwelfare-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pa-root .pa-toolwelfare-card__desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--pa-muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.pa-root .pa-toolwelfare-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: auto;
+  color: var(--pa-quiet);
+  font-size: 11px;
+}
+
+.pa-root .pa-toolwelfare-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--pa-accent) 36%, transparent);
+  border-radius: 999px;
+  color: var(--pa-gold);
+  background: color-mix(in srgb, var(--pa-accent) 8%, transparent);
+  font-size: 10.5px;
+}
+.pa-root .pa-toolwelfare-badge[data-soft="true"] {
+  color: var(--pa-muted);
+  border-color: var(--pa-border-soft);
+  background: transparent;
+}
+
+.pa-root .pa-toolwelfare-more {
+  display: flex;
+  margin: 16px auto 0;
+}
+
+.pa-root .pa-toolwelfare-modal {
+  width: min(780px, 100%);
+}
+
+.pa-root .pa-toolwelfare-detail__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.pa-root .pa-toolwelfare-detail__lede {
+  margin: 0 0 12px;
+  color: var(--pa-text);
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+
+.pa-root .pa-toolwelfare-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.pa-root .pa-toolwelfare-detail__section {
+  margin-top: 16px;
+}
+.pa-root .pa-toolwelfare-detail__section h4 {
+  margin: 0 0 8px;
+  color: var(--pa-gold-light);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 13.5px;
+}
+
+.pa-root .pa-toolwelfare-markdown {
+  color: var(--pa-text);
+  font-size: 12.5px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.pa-root .pa-toolwelfare-markdown p {
+  margin: 0 0 10px;
+}
+.pa-root .pa-toolwelfare-markdown p:last-child {
+  margin-bottom: 0;
+}
+.pa-root .pa-toolwelfare-markdown h1,
+.pa-root .pa-toolwelfare-markdown h2,
+.pa-root .pa-toolwelfare-markdown h3,
+.pa-root .pa-toolwelfare-markdown h4,
+.pa-root .pa-toolwelfare-markdown h5,
+.pa-root .pa-toolwelfare-markdown h6 {
+  margin: 14px 0 8px;
+  color: var(--pa-gold-light);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.pa-root .pa-toolwelfare-markdown ul,
+.pa-root .pa-toolwelfare-markdown ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.pa-root .pa-toolwelfare-markdown li {
+  margin-bottom: 4px;
+}
+.pa-root .pa-toolwelfare-markdown blockquote {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--pa-accent);
+  background: color-mix(in srgb, var(--pa-accent) 6%, transparent);
+  border-radius: 6px;
+  color: var(--pa-muted);
+}
+.pa-root .pa-toolwelfare-markdown code {
+  padding: 1px 5px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 5px;
+  background: var(--pa-bg-soft);
+  font-size: 11.5px;
+}
+.pa-root .pa-toolwelfare-markdown a {
+  color: var(--pa-accent);
+  text-decoration: none;
+}
+.pa-root .pa-toolwelfare-markdown a:hover {
+  color: var(--pa-gold-light);
+  text-decoration: underline;
+}
+.pa-root .pa-toolwelfare-markdown hr {
+  margin: 12px 0;
+  border: none;
+  border-top: 1px solid var(--pa-border-soft);
+}
+
+.pa-root .pa-toolwelfare-notice {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--pa-gold) 40%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--pa-gold) 8%, transparent);
+  color: var(--pa-gold-light);
+}
+.pa-root .pa-toolwelfare-notice > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.pa-root .pa-toolwelfare-notice strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+}
+.pa-root .pa-toolwelfare-notice .pa-toolwelfare-markdown {
+  color: var(--pa-muted);
+}
+
+.pa-root .pa-toolwelfare-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 0 0 14px;
+}
+.pa-root .pa-toolwelfare-facts div {
+  padding: 10px 12px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 10px;
+  background: var(--pa-bg-soft);
+}
+.pa-root .pa-toolwelfare-facts dt {
+  margin-bottom: 3px;
+  color: var(--pa-quiet);
+  font-size: 11px;
+}
+.pa-root .pa-toolwelfare-facts dd {
+  margin: 0;
+  color: var(--pa-gold-light);
+  font-size: 13px;
+}
+
+.pa-root .pa-toolwelfare-sitelist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pa-root .pa-toolwelfare-sitelist li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--pa-border-soft);
+}
+.pa-root .pa-toolwelfare-sitelist li:last-child {
+  border-bottom: none;
+}
+.pa-root .pa-toolwelfare-sitelist strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--pa-text);
+  font-size: 12.5px;
+}
+.pa-root .pa-toolwelfare-sitelist span {
+  display: block;
+  color: var(--pa-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.pa-root .pa-toolwelfare-sitelist a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--pa-accent);
+  font-size: 12px;
+  text-decoration: none;
+}
+.pa-root .pa-toolwelfare-sitelist a:hover {
+  color: var(--pa-gold-light);
+  text-decoration: underline;
+}
+
+.pa-root .pa-toolwelfare-steps {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--pa-text);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+.pa-root .pa-toolwelfare-steps li {
+  margin-bottom: 8px;
+}
+
+.pa-root .pa-toolwelfare-cautions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pa-root .pa-toolwelfare-cautions li {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--pa-muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.pa-root .pa-toolwelfare-cautions li svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--pa-gold);
+}
+
+.pa-root .pa-toolwelfare-faq {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 10px;
+}
+.pa-root .pa-toolwelfare-faq strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--pa-gold-light);
+  font-size: 12.5px;
+}
+
+@media (max-width: 1100px) {
+  .pa-root .pa-toolwelfare-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .pa-root .pa-toolwelfare-grid {
+    grid-template-columns: 1fr;
+  }
+  .pa-root .pa-toolwelfare-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .pa-root .pa-toolwelfare-search {
+    min-width: 0;
+  }
+}
+
+/* ===== 关于页面（pa-about-*）===== */
+.pa-root .pa-about-panel {
+  padding: 17px;
+  margin-top: 14px;
+}
+.pa-root .pa-about-panel:first-of-type {
+  margin-top: 0;
+}
+
+.pa-root .pa-about-lede {
+  margin: 0;
+  color: var(--pa-text);
+  font-size: 13px;
+  line-height: 1.85;
+}
+
+.pa-root .pa-about-scope {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pa-root .pa-about-scope__item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 14px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 12px;
+  background: var(--pa-bg-soft);
+}
+.pa-root .pa-about-scope__item strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--pa-gold-light);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 14px;
+}
+.pa-root .pa-about-scope__item strong::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--pa-gold);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--pa-gold) 55%, transparent);
+}
+.pa-root .pa-about-scope__item span {
+  color: var(--pa-muted);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.pa-root .pa-about-text {
+  margin: 0 0 10px;
+  color: var(--pa-text);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+.pa-root .pa-about-text:last-of-type {
+  margin-bottom: 0;
+}
+
+.pa-root .pa-about-inline-link {
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: var(--pa-accent);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pa-root .pa-about-inline-link:hover {
+  color: var(--pa-gold-light);
+}
+.pa-root .pa-about-inline-link:focus-visible {
+  outline: 2px solid var(--pa-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.pa-root .pa-about-subheading {
+  margin: 12px 0 8px;
+  color: var(--pa-gold-light);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 13.5px;
+}
+
+.pa-root .pa-about-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--pa-text);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+.pa-root .pa-about-list li {
+  margin-bottom: 8px;
+}
+.pa-root .pa-about-list li:last-child {
+  margin-bottom: 0;
+}
+.pa-root .pa-about-list li::marker {
+  color: var(--pa-gold);
+}
+.pa-root .pa-about-list--muted {
+  color: var(--pa-muted);
+}
+
+.pa-root .pa-about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.pa-root .pa-about-actions--foot {
+  justify-content: flex-end;
+  margin-top: 0;
+}
+
+@media (max-width: 680px) {
+  .pa-root .pa-about-scope {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 关于页 GitHub 开源项目列表 */
+.pa-root .pa-about-repos {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.pa-root .pa-about-repos li {
+  padding: 11px 13px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 10px;
+  background: var(--pa-bg-soft);
+}
+.pa-root .pa-about-repos__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pa-root .pa-about-repos__rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pa-accent) 10%, transparent);
+  color: var(--pa-gold-light);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.pa-root .pa-about-repos__name {
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: var(--pa-accent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.pa-root .pa-about-repos__name:hover {
+  color: var(--pa-gold-light);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pa-root .pa-about-repos__name:focus-visible {
+  outline: 2px solid var(--pa-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.pa-root .pa-about-repos__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+.pa-root .pa-about-repos__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 999px;
+  color: var(--pa-muted);
+  font-size: 11px;
+}
+.pa-root .pa-about-repos__badge--stars {
+  border-color: color-mix(in srgb, var(--pa-gold) 40%, transparent);
+  color: var(--pa-gold-light);
+  font-weight: 700;
+}
+.pa-root .pa-about-repos__badge--nsfw {
+  border-color: #f43f5e;
+  background: color-mix(in srgb, #f43f5e 10%, transparent);
+  color: #fb7185;
+  font-weight: 600;
+}
+.pa-root .pa-about-repos__desc {
+  display: block;
+  margin-top: 6px;
+  color: var(--pa-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .pa-root .pa-about-repos__badges {
+    margin-left: 0;
+  }
+}
+
+/* ===== 侧边栏分组、底部双入口与页内二级 Tab ===== */
+.pa-root .pa-nav {
+  gap: 10px;
+}
+
+.pa-root .pa-nav__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pa-root .pa-nav__group-label {
+  padding: 2px 12px 4px;
+  color: var(--pa-quiet);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.pa-root .pa-sidebar[data-collapsed="true"] .pa-nav__group-label,
+.pa-root .pa-sidebar[data-collapsed="true"] .pa-about-link span {
+  display: none;
+}
+
+.pa-root .pa-sidebar[data-collapsed="true"] .pa-nav {
+  gap: 6px;
+}
+
+.pa-root .pa-sidebar[data-collapsed="true"] .pa-nav__group + .pa-nav__group {
+  padding-top: 6px;
+  border-top: 1px solid var(--pa-border-soft);
+}
+
+.pa-root .pa-sidebar__footer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pa-border-soft);
+}
+
+.pa-root .pa-sidebar__footer-row .pa-settings-link {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pa-root .pa-about-link {
+  display: flex;
+  flex: 0 0 auto;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 11px;
+  color: var(--pa-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: 13px;
+  transition: color var(--pa-motion-fast) ease-out, background var(--pa-motion-fast) ease-out, border-color var(--pa-motion-fast) ease-out;
+}
+
+.pa-root .pa-about-link:hover {
+  color: var(--pa-text);
+  background: color-mix(in srgb, var(--pa-accent) 8.0%, transparent);
+}
+
+.pa-root .pa-settings-link[data-active="true"],
+.pa-root .pa-about-link[data-active="true"] {
+  color: var(--pa-text);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--pa-accent-dim) 58.0%, transparent), color-mix(in srgb, var(--pa-surface-panel-raised) 62.0%, transparent));
+  border-color: color-mix(in srgb, var(--pa-accent) 26.0%, transparent);
+}
+
+.pa-root .pa-sidebar[data-collapsed="true"] .pa-sidebar__footer-row {
+  flex-direction: column;
+}
+
+.pa-root .pa-sidebar[data-collapsed="true"] .pa-about-link {
+  width: 100%;
+  padding: 0;
+}
+
+.pa-root .pa-subtab-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pa-root .pa-subtabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 4px;
+  background: color-mix(in srgb, var(--pa-surface-panel) 84.0%, transparent);
+  border: 1px solid var(--pa-border-soft);
+  border-radius: 14px;
+}
+
+.pa-root .pa-subtabs__item {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  color: var(--pa-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: color var(--pa-motion-fast) ease-out, background var(--pa-motion-fast) ease-out, border-color var(--pa-motion-fast) ease-out;
+}
+
+.pa-root .pa-subtabs__item:hover {
+  color: var(--pa-text);
+  background: color-mix(in srgb, var(--pa-accent) 8.0%, transparent);
+}
+
+.pa-root .pa-subtabs__item[data-active="true"] {
+  color: var(--pa-text);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--pa-accent-dim) 62.0%, transparent), color-mix(in srgb, var(--pa-surface-panel-raised) 74.0%, transparent));
+  border-color: color-mix(in srgb, var(--pa-accent) 30.0%, transparent);
+  font-weight: 600;
+}
+
+.pa-root .pa-subtabs__item:focus-visible,
+.pa-root .pa-about-link:focus-visible,
+.pa-root .pa-hero-update-button:focus-visible {
+  outline: 2px solid var(--pa-accent);
+  outline-offset: 2px;
+}
+
+/* ===== 首页 Hero 操作区与在线更新按钮 ===== */
+.pa-root .pa-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pa-root .pa-hero-update-button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  color: var(--pa-text);
+  background: color-mix(in srgb, var(--pa-surface-panel) 72.0%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pa-accent) 36.0%, transparent);
+  border-radius: 12px;
+  backdrop-filter: blur(8px);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--pa-motion-fast) ease-out, border-color var(--pa-motion-fast) ease-out, transform var(--pa-motion-fast) ease-out;
+}
+
+.pa-root .pa-hero-update-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pa-surface-panel-raised) 86.0%, transparent);
+  border-color: color-mix(in srgb, var(--pa-accent) 58.0%, transparent);
+}
+
+.pa-root .pa-hero-update-button[data-status="outdated"] {
+  color: var(--pa-gold-light);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--pa-accent-dim) 72.0%, transparent), color-mix(in srgb, var(--pa-surface-panel-raised) 84.0%, transparent));
+  border-color: color-mix(in srgb, var(--pa-gold) 65.0%, transparent);
+}
+
+.pa-root .pa-hero-update-button:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+@keyframes pa-spin-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.pa-root .pa-spin {
+  animation: pa-spin-rotate 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pa-root .pa-spin {
+    animation: none;
+  }
+}
+
+/* ===== 关于页 GitHub 仓库夸克网盘下载与解锁按钮 ===== */
+.pa-root .pa-about-repos__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.pa-root .pa-about-repos__drive-btn {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  color: var(--pa-gold-light);
+  background: color-mix(in srgb, var(--pa-accent-dim) 36.0%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pa-accent) 34.0%, transparent);
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--pa-motion-fast) ease-out, border-color var(--pa-motion-fast) ease-out, color var(--pa-motion-fast) ease-out;
+}
+
+.pa-root .pa-about-repos__drive-btn:hover {
+  color: var(--pa-text);
+  background: color-mix(in srgb, var(--pa-accent-dim) 54.0%, transparent);
+  border-color: color-mix(in srgb, var(--pa-accent) 56.0%, transparent);
+}
+
+.pa-root .pa-about-repos__drive-btn--locked {
+  color: var(--pa-muted);
+  background: color-mix(in srgb, var(--pa-surface-ink) 32.0%, transparent);
+  border-color: var(--pa-border-soft);
+}
+
+.pa-root .pa-about-repos__drive-btn--locked:hover {
+  color: var(--pa-text);
+  background: color-mix(in srgb, var(--pa-accent) 10.0%, transparent);
+  border-color: color-mix(in srgb, var(--pa-accent) 28.0%, transparent);
+}
+
+.pa-root .pa-about-repos__drive-btn:focus-visible {
+  outline: 2px solid var(--pa-accent);
+  outline-offset: 2px;
+}

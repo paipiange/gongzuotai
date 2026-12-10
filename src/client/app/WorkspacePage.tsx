@@ -1,5 +1,6 @@
+import { type ReactNode } from 'react'
 import { CloudArrowUp, FolderOpen, GearSix } from '@phosphor-icons/react'
-import { pageMeta, quickActions, type PageId, type StudioId } from './data'
+import { getSubTabsForPage, pageMeta, quickActions, type PageId, type StudioId } from './data'
 import type { CreationRecord, CreationStatus } from './workspaceStore'
 import type { TaskRecord, TemplateRecord } from './hostClient'
 import { PageIntro, SectionHeading, studioLabels, type ToastState } from './primitives'
@@ -16,6 +17,8 @@ import { TemplateUsePanel } from './TemplateUsePanel'
 import { UpdateCheck } from './UpdateCheck'
 import { WechatSettings } from './WechatSettings'
 import { PromptLibraryPage } from './promptLibrary/PromptLibraryPage'
+import { ToolWelfarePage } from './toolWelfare/ToolWelfarePage'
+import { AboutPage } from './AboutPage'
 import type { PromptPreset } from './promptLibrary/catalog'
 
 export function CreateHub({ onOpenStudio }: { onOpenStudio: (studio: StudioId) => void }) {
@@ -57,28 +60,61 @@ export function WorkspacePage({ page, creations, storageSource, onNavigate, onOp
   onUsePrompt: (preset: PromptPreset) => void
 }) {
   const meta = pageMeta[page]
+  const subTabs = getSubTabsForPage(page)
 
-  if (page === 'history') return <HistoryPage creations={creations} onOpen={onOpenCreation} onStatus={onStatus} onDelete={onDelete} onCreate={() => onOpenStudio('article')} onRefresh={onRefresh} onToast={onToast} onResumeTask={onResumeTask} />
-  if (page === 'publish') return <PublishQueuePage creations={creations} onOpen={onOpenCreation} onToast={onToast} />
+  const wrapWithSubTabs = (content: ReactNode) => {
+    if (!subTabs) return content
+    return (
+      <div className="pa-subtab-shell">
+        <div className="pa-subtabs" role="tablist" aria-label="页面子栏目切换">
+          {subTabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              className="pa-subtabs__item"
+              aria-selected={page === tab.id}
+              data-active={page === tab.id}
+              onClick={() => onNavigate(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {content}
+      </div>
+    )
+  }
+
+  if (page === 'history') return wrapWithSubTabs(<HistoryPage creations={creations} onOpen={onOpenCreation} onStatus={onStatus} onDelete={onDelete} onCreate={() => onOpenStudio('article')} onRefresh={onRefresh} onToast={onToast} onResumeTask={onResumeTask} />)
+  if (page === 'publish') return wrapWithSubTabs(<PublishQueuePage creations={creations} onOpen={onOpenCreation} onToast={onToast} />)
 
   if (page === 'analytics') {
-    return <AnalyticsPage creations={creations} storageSource={storageSource} studioLabels={studioLabels} />
+    return wrapWithSubTabs(<AnalyticsPage creations={creations} storageSource={storageSource} studioLabels={studioLabels} />)
   }
 
   if (page === 'inspiration') {
-    return <InspirationPage onOpenStudio={() => onOpenStudio('article')} onToast={onToast} creations={creations} />
+    return wrapWithSubTabs(<InspirationPage onOpenStudio={() => onOpenStudio('article')} onToast={onToast} creations={creations} />)
   }
 
   if (page === 'assets') {
-    return <AssetsPage onToast={onToast} />
+    return wrapWithSubTabs(<AssetsPage onToast={onToast} />)
   }
 
   if (page === 'prompts') {
-    return <PromptLibraryPage onToast={onToast} onUsePrompt={onUsePrompt} />
+    return wrapWithSubTabs(<PromptLibraryPage onToast={onToast} onUsePrompt={onUsePrompt} />)
+  }
+
+  if (page === 'tools') {
+    return <ToolWelfarePage onToast={onToast} />
+  }
+
+  if (page === 'about') {
+    return <AboutPage onToast={onToast} />
   }
 
   if (page === 'templates') {
-    return (
+    return wrapWithSubTabs(
       <div className="pa-page">
         <PageIntro title={meta.title} description={meta.description} />
         <TemplateUsePanel onToast={onToast} resumeTask={templateResumeTask} onResumeConsumed={onTemplateResumeConsumed} onOpenSettings={() => onNavigate('settings')} onTemplatesChanged={onTemplatesChanged} />

@@ -5,8 +5,10 @@ import {
   ClockCounterClockwise,
   Fire,
   FolderOpen,
+  Gift,
   House,
   ImageSquare,
+  Info,
   Lightbulb,
   Palette,
   PaperPlaneTilt,
@@ -29,7 +31,9 @@ export type PageId =
   | 'publish'
   | 'inspiration'
   | 'prompts'
+  | 'tools'
   | 'history'
+  | 'about'
   | 'settings'
 
 export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'storybook' | 'comic'
@@ -44,6 +48,39 @@ export interface NavItem {
   id: PageId
   label: string
   icon: IconComponent
+  group: 'create' | 'assets' | 'discover'
+  matchPages?: PageId[]
+}
+
+export interface SubTabItem {
+  id: PageId
+  label: string
+}
+
+export const navGroupLabels: Record<NavItem['group'], string> = {
+  create: '创作',
+  assets: '资源与资产',
+  discover: '运营与发现',
+}
+
+export const subTabGroups: ReadonlyArray<ReadonlyArray<SubTabItem>> = [
+  [
+    { id: 'templates', label: '模板中心' },
+    { id: 'prompts', label: '提示词库' },
+    { id: 'inspiration', label: '灵感中心' },
+  ],
+  [
+    { id: 'history', label: '创作记录' },
+    { id: 'assets', label: '素材库' },
+  ],
+  [
+    { id: 'publish', label: '发布管理' },
+    { id: 'analytics', label: '数据分析' },
+  ],
+]
+
+export function getSubTabsForPage(page: PageId): ReadonlyArray<SubTabItem> | null {
+  return subTabGroups.find((group) => group.some((item) => item.id === page)) ?? null
 }
 
 export interface QuickAction {
@@ -56,19 +93,14 @@ export interface QuickAction {
 }
 
 export const navigation: NavItem[] = [
-  { id: 'home', label: '首页', icon: House },
-  { id: 'create', label: 'AI 创作', icon: Sparkle },
-  { id: 'comic', label: '手绘漫画', icon: Palette },
-  { id: 'storybook', label: '专属童话书', icon: BookOpen },
-  // 「公众号创作」侧栏入口已关闭（图形工作台仍可从模板中心/创作记录进入）。
-  // { id: 'graphic', label: '公众号创作', icon: Article },
-  { id: 'templates', label: '模板中心', icon: TextAa },
-  { id: 'assets', label: '素材库', icon: FolderOpen },
-  { id: 'analytics', label: '数据分析', icon: ChartBar },
-  { id: 'publish', label: '发布管理', icon: PaperPlaneTilt },
-  { id: 'inspiration', label: '灵感中心', icon: Lightbulb },
-  { id: 'prompts', label: '提示词库', icon: Quotes },
-  { id: 'history', label: '创作记录', icon: ClockCounterClockwise },
+  { id: 'home', label: '首页', icon: House, group: 'create' },
+  { id: 'create', label: 'AI 创作', icon: Sparkle, group: 'create' },
+  { id: 'comic', label: '手绘漫画', icon: Palette, group: 'create' },
+  { id: 'storybook', label: '专属童话书', icon: BookOpen, group: 'create' },
+  { id: 'templates', label: '模板与提示词', icon: TextAa, group: 'assets', matchPages: ['templates', 'prompts', 'inspiration'] },
+  { id: 'history', label: '作品与素材', icon: FolderOpen, group: 'assets', matchPages: ['history', 'assets'] },
+  { id: 'publish', label: '发布与数据', icon: PaperPlaneTilt, group: 'discover', matchPages: ['publish', 'analytics'] },
+  { id: 'tools', label: '工具羊毛', icon: Gift, group: 'discover' },
 ]
 
 export const quickActions: QuickAction[] = [
@@ -180,6 +212,8 @@ export const pageMeta: Record<PageId, { title: string; description: string }> = 
   publish: { title: '发布管理', description: '整理待发布内容与本地导出记录' },
   inspiration: { title: '灵感中心', description: '从主题池快速进入创作' },
   prompts: { title: '提示词库', description: '浏览精选图片提示词，复制或带入图像工作台' },
+  tools: { title: '工具羊毛', description: '免费工具、有趣网站与福利羊毛精选' },
   history: { title: '创作记录', description: '搜索、恢复与继续编辑本地内容' },
+  about: { title: '关于', description: '关于拍片哥AI：站点定位、内容来源与责任声明' },
   settings: { title: '设置中心', description: '配置模型、存储、主题与模板' },
 }

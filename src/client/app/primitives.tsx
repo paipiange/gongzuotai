@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { CaretRight, FolderOpen, Plus, Sparkle } from '@phosphor-icons/react'
 import type { StudioId } from './data'
 import type { CreationStatus } from './workspaceStore'
@@ -134,7 +135,7 @@ export function EmptyState({ title, description, action, onAction }: { title: st
   )
 }
 
-export function PageIntro({ title, description, action, onAction }: { title: string; description: string; action?: string; onAction?: () => void }) {
+export function PageIntro({ title, description, action, onAction }: { title: string; description: ReactNode; action?: string; onAction?: () => void }) {
   return (
     <div className="pa-page-intro">
       <div><span className="pa-overline">PAIPIANGE WORKSPACE</span><h1>{title}</h1><p>{description}</p></div>

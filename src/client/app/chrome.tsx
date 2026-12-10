@@ -4,9 +4,9 @@ import {
   Bell,
   CaretLeft,
   CaretRight,
-  FileText,
   FilmSlate,
   GearSix,
+  Info,
   List,
   MagnifyingGlass,
   Plus,
@@ -14,31 +14,31 @@ import {
   Sparkle,
   X,
 } from '@phosphor-icons/react'
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { navigation, pageMeta, type PageId, type StudioId } from './data'
+import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { navGroupLabels, navigation, pageMeta, type NavItem, type PageId, type StudioId } from './data'
 import type { CreationRecord } from './workspaceStore'
-import { formatLocalTime, studioLabels, type ToastState } from './primitives'
+import { studioLabels, type ToastState } from './primitives'
 import { HERO_BG } from './heroBackground'
 
 export function Sidebar({
   activePage,
   collapsed,
   mobileOpen,
-  recentCreations,
   onNavigate,
-  onOpenCreation,
   onCollapse,
   onCloseMobile,
 }: {
   activePage: PageId
   collapsed: boolean
   mobileOpen: boolean
-  recentCreations: CreationRecord[]
+  recentCreations?: CreationRecord[]
   onNavigate: (page: PageId) => void
-  onOpenCreation: (creation: CreationRecord) => void
+  onOpenCreation?: (creation: CreationRecord) => void
   onCollapse: () => void
   onCloseMobile: () => void
 }) {
+  const groups: NavItem['group'][] = ['create', 'assets', 'discover']
+
   return (
     <>
       {mobileOpen && <button className="pa-sidebar-scrim" type="button" aria-label="关闭菜单" onClick={onCloseMobile} />}
@@ -60,48 +60,60 @@ export function Sidebar({
         </button>
 
         <nav className="pa-nav" aria-label="拍片哥工作台主导航">
-          {navigation.map((item) => {
-            const Icon = item.icon
+          {groups.map((group) => {
+            const items = navigation.filter((item) => item.group === group)
             return (
-              <button
-                key={item.id}
-                type="button"
-                className="pa-nav__item"
-                data-active={activePage === item.id}
-                aria-label={item.label}
-                aria-current={activePage === item.id ? 'page' : undefined}
-                onClick={() => onNavigate(item.id)}
-              >
-                <Icon aria-hidden="true" size={20} weight={activePage === item.id ? 'duotone' : 'regular'} />
-                <span>{item.label}</span>
-              </button>
+              <div key={group} className="pa-nav__group">
+                <div className="pa-nav__group-label">{navGroupLabels[group]}</div>
+                {items.map((item) => {
+                  const Icon = item.icon
+                  const isActive = activePage === item.id || Boolean(item.matchPages?.includes(activePage))
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="pa-nav__item"
+                      data-active={isActive}
+                      aria-label={item.label}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => onNavigate(item.id)}
+                    >
+                      <Icon aria-hidden="true" size={20} weight={isActive ? 'duotone' : 'regular'} />
+                      <span>{item.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
             )
           })}
         </nav>
 
-        <div className="pa-sidebar__recent">
-          <div className="pa-sidebar__label"><span>最近创作</span><Plus aria-hidden="true" size={15} /></div>
-          {recentCreations.length ? (
-            <div className="pa-sidebar__recent-list">
-              {recentCreations.slice(0, 3).map((creation) => (
-                <button key={creation.id} type="button" onClick={() => onOpenCreation(creation)}>
-                  <FileText aria-hidden="true" size={15} />
-                  <span><strong>{creation.title}</strong><small>{formatLocalTime(creation.updatedAt)}</small></span>
-                </button>
-              ))}
-            </div>
-          ) : <div className="pa-sidebar__empty">暂无真实创作记录</div>}
-        </div>
-
         <div className="pa-sidebar__bottom">
-          <button type="button" className="pa-model-card" aria-label="模型与设置" onClick={() => onNavigate('settings')}>
-            <Sparkle aria-hidden="true" size={22} weight="duotone" />
-            <span><strong>模型与设置</strong><small>连接 Harness 模型</small></span>
-            <CaretRight aria-hidden="true" size={16} />
-          </button>
-          <button type="button" className="pa-settings-link" aria-label="设置中心" onClick={() => onNavigate('settings')}>
-            <GearSix aria-hidden="true" size={19} /><span>设置中心</span>
-          </button>
+          <div className="pa-sidebar__footer-row">
+            <button
+              type="button"
+              className="pa-settings-link"
+              data-active={activePage === 'settings'}
+              aria-label="设置中心"
+              aria-current={activePage === 'settings' ? 'page' : undefined}
+              onClick={() => onNavigate('settings')}
+            >
+              <GearSix aria-hidden="true" size={19} weight={activePage === 'settings' ? 'duotone' : 'regular'} />
+              <span>设置中心</span>
+            </button>
+            <button
+              type="button"
+              className="pa-about-link"
+              data-active={activePage === 'about'}
+              aria-label="关于"
+              title="关于拍片哥工作台"
+              aria-current={activePage === 'about' ? 'page' : undefined}
+              onClick={() => onNavigate('about')}
+            >
+              <Info aria-hidden="true" size={19} weight={activePage === 'about' ? 'duotone' : 'regular'} />
+              <span>关于</span>
+            </button>
+          </div>
           <button type="button" className="pa-collapse-button" onClick={onCollapse} aria-label={collapsed ? '展开侧栏' : '收起侧栏'}>
             <SidebarSimple aria-hidden="true" size={19} /><span>{collapsed ? '展开' : '收起侧栏'}</span>
           </button>
@@ -170,7 +182,17 @@ export function Topbar({
   )
 }
 
-export function Hero({ onStart, images, intervalMs }: { onStart: () => void; images?: string[]; intervalMs?: number }) {
+export function Hero({
+  onStart,
+  images,
+  intervalMs,
+  secondaryAction,
+}: {
+  onStart: () => void
+  images?: string[]
+  intervalMs?: number
+  secondaryAction?: ReactNode
+}) {
   const [failed, setFailed] = useState<Set<number>>(() => new Set())
 
   const slides = useMemo(() => {
@@ -306,9 +328,12 @@ export function Hero({ onStart, images, intervalMs }: { onStart: () => void; ima
         <span className="pa-overline">PAIPIANGE CREATIVE STUDIO</span>
         <h1>AI 赋能创作<br />让灵感，触手可及</h1>
         <p>文章生成 · 图片创作 · 视频策划 · 一站式内容工作台</p>
-        <button type="button" className="pa-primary-button" onClick={onStart}>
-          <Sparkle aria-hidden="true" size={18} weight="fill" />开始创作
-        </button>
+        <div className="pa-hero__actions">
+          <button type="button" className="pa-primary-button" onClick={onStart}>
+            <Sparkle aria-hidden="true" size={18} weight="fill" />开始创作
+          </button>
+          {secondaryAction}
+        </div>
       </div>
     </section>
   )
