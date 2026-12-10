@@ -1,10 +1,15 @@
-export type TaskOriginKind = 'studio' | 'template' | 'graphic' | 'comic'
+export type TaskOriginKind = 'studio' | 'template' | 'graphic' | 'storybook' | 'comic'
 
 export interface TaskOrigin {
   kind: TaskOriginKind
   id: string
   label?: string
   state?: Record<string, unknown>
+}
+
+export function isStorybookRequest(body: { clientRequestId?: string; origin?: unknown }): boolean {
+  return (typeof body.clientRequestId === 'string' && body.clientRequestId.startsWith('storybook:'))
+    || (body.origin as { kind?: string } | undefined)?.kind === 'storybook'
 }
 
 const SENSITIVE_KEY = /(?:api.?key|token|cookie|password|secret|authorization)/i
@@ -37,7 +42,21 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
 export function normalizeTaskOrigin(value: unknown): TaskOrigin | undefined {
   if (!value || typeof value !== 'object') return undefined
   const raw = value as Record<string, unknown>
-  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic' && raw.kind !== 'comic') return undefined
+  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic' && raw.kind !== 'storybook' && raw.kind !== 'comic') return undefined
+  if (raw.kind === 'storybook') {
+    if (typeof raw.id !== 'string' || !/^[a-zA-Z0-9-]{1,120}$/.test(raw.id)) return undefined
+    const state = raw.state as Record<string, unknown> | undefined
+    const safe: Record<string, unknown> = {}
+    if (state && typeof state === 'object') {
+      for (const key of ['pageId', 'operation']) {
+        if (typeof state[key] === 'string' && /^[a-zA-Z0-9-]{1,120}$/.test(state[key])) safe[key] = state[key]
+      }
+      for (const key of ['planRevision', 'characterVersion', 'targetVersion']) {
+        if (Number.isSafeInteger(state[key]) && Number(state[key]) >= 0) safe[key] = state[key]
+      }
+    }
+    return { kind: 'storybook', id: raw.id, label: '专属童话书', state: safe }
+  }
   if (typeof raw.id !== 'string' || !raw.id.trim()) return undefined
   const state = sanitizeValue(raw.state)
   return {

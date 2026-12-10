@@ -9,17 +9,9 @@ import { providerRouteOf, type LlmService } from '../textgen/types'
 import { generateVideo, type VideoEngine, type VideoGenRequest } from '../videogen/videoGenService'
 import { QueueTaskError, type GenerationQueue } from './GenerationQueue'
 import { SerialGate } from './SerialGate'
+import { isLocalHttpUrl } from '../storybook/StorybookNarrationService'
+import { storybookQueueError, type StorybookService } from '../storybook/StorybookService'
 import type { ComicGenService } from '../comicgen/ComicGenService'
-
-function isLocalHttpUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl)
-    const host = parsed.hostname.toLowerCase()
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0'
-  } catch {
-    return false
-  }
-}
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
   referenceAssetIds?: string[]
@@ -57,6 +49,7 @@ export interface GenerationHandlerDeps {
     generateByBackend: (backendId: string, request: ImageGenRequest, signal?: AbortSignal) => Promise<Array<{ data: Buffer; mimeType: string }>>
   }
   llm?: LlmService
+  storybooks?: StorybookService
   comics?: ComicGenService
 }
 
@@ -75,6 +68,10 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
   }
 
   queue.register('image', async (task, context) => {
+    const isStorybook = task.queuePayload?.mode === 'storybook-image'
+    try {
+    const storybook = isStorybook ? deps.storybooks?.validateImageTask(task) : undefined
+    if (isStorybook && !storybook) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
     const payload = task.queuePayload as unknown as ImageQueuePayload
     if (!payload || !Array.isArray(payload.requests) || payload.requests.length === 0) {
       throw new Error('图片队列任务缺少生成请求')
@@ -86,10 +83,12 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
       if (context.signal.aborted) throw new Error('已取消生成')
       const queuedRequest = payload.requests[index]
       const referenceDataUrls = (queuedRequest.referenceAssetIds ?? [])
-        .map((id) => assetToDataUrl(deps.assets, id))
+        .map((id) => assetToDataUrl(deps.assets, id, storybook?.bookId))
         .filter((value): value is string => Boolean(value))
+      if (storybook?.referenceRequired && referenceDataUrls.length !== 1) throw new QueueTaskError('必需参考图不可读，不会退化为纯文生图', 'storybook_reference_missing', false)
       const request: ImageGenRequest = {
         ...queuedRequest,
+        ...(storybook ? { queueManagedRetry: true } : {}),
         referenceAssetIds: undefined,
         ...(referenceDataUrls.length === 1 ? { image: referenceDataUrls[0] } : {}),
         ...(referenceDataUrls.length > 0 ? { images: referenceDataUrls } : {}),
@@ -101,6 +100,7 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
         ? await localImageGate.run(runImageCall, context.signal)
         : await runImageCall()
       context.signal.throwIfAborted()
+      if (storybook && generated.length !== 1) throw new QueueTaskError('每页必须返回且仅返回一张真实插画', 'storybook_image_count', false)
       for (const image of generated) {
         const asset = deps.assets.save({
           kind: 'image',
@@ -108,6 +108,7 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
           mimeType: image.mimeType,
           data: image.data,
           sourceCreationId: payload.sourceCreationId ?? null,
+          ...(storybook ? { privateBookId: storybook.bookId, privatePurpose: storybook.privatePurpose } : {}),
         })
         saved.push({ id: asset.id, mimeType: asset.mimeType, sizeBytes: asset.sizeBytes })
       }
@@ -123,10 +124,23 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
       requestedCount: payload.requests.length,
       images: saved,
       elapsedMs: Date.now() - startedAt,
+      ...(storybook?.referenceRequired ? { referenceVerified: storybook.configKey } : {}),
+    }
+    } catch (error) {
+      if (isStorybook) throw storybookQueueError(error)
+      throw error
     }
   })
 
   queue.register('text', async (task, context) => {
+    if (task.queuePayload?.mode === 'storybook-plan') {
+      if (!deps.storybooks) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
+      return deps.storybooks.executePlan(task, context)
+    }
+    if (task.queuePayload?.mode === 'storybook-translation') {
+      if (!deps.storybooks) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
+      return deps.storybooks.executeTranslation(task, context)
+    }
     const payload = task.queuePayload as unknown as TextQueuePayload
     if (!payload?.request?.topic) throw new Error('文字队列任务缺少主题')
     const startedAt = Date.now()
@@ -229,16 +243,25 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
     }
   })
 
+  queue.register('audio', async (task, context) => {
+    if (task.queuePayload?.mode === 'storybook-narration') {
+      if (!deps.storybooks) throw new QueueTaskError('童话书服务不可用', 'storybook_unavailable', false)
+      return deps.storybooks.executeNarration(task, context)
+    }
+    throw new QueueTaskError('不支持的语音任务类型', 'audio_unsupported', false)
+  })
+
   queue.register('comic', async (task, context) => {
     if (!deps.comics) throw new QueueTaskError('手绘漫画服务不可用', 'comic_unavailable', false)
     return deps.comics.executeTask(task, context)
   })
+
   return queue
 }
 
-function assetToDataUrl(assets: AssetRepository, id: string): string | null {
+function assetToDataUrl(assets: AssetRepository, id: string, privateBookId?: string): string | null {
   const asset = assets.getById(id)
-  if (!asset || asset.kind !== 'image' || asset.deletedAt) return null
+  if (!asset || asset.kind !== 'image' || asset.deletedAt || (asset.privateBookId && asset.privateBookId !== privateBookId)) return null
   try {
     return `data:${asset.mimeType};base64,${readFileSync(assets.resolveAbsolutePath(asset)).toString('base64')}`
   } catch {

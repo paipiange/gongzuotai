@@ -93,6 +93,15 @@ export class PaipiangeDatabase {
       if (existsSync(sidecar)) rmSync(sidecar, { force: true })
     }
 
+    const restored = new DatabaseCtor(this.paths.database)
+    try {
+      if (getSchemaVersion(restored) >= 9) {
+        restored.prepare(`UPDATE tasks SET status = 'paused', error_code = 'backup_restored',
+          error_message = '备份已恢复，请核对已生成页面与费用后手动继续'
+          WHERE status IN ('queued', 'running') AND json_extract(input_json, '$.origin.kind') = 'storybook'`).run()
+      }
+    } finally { restored.close() }
+
     return { filename, preRestore: preRestoreName, restartRequired: true }
   }
 

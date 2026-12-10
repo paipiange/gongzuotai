@@ -174,6 +174,52 @@ describe('TaskRepository (generation attempts)', () => {
     storage.close()
   })
 
+  it('excludes live execution ids from both claims and wake-up times', async () => {
+    const storage = await openTemporaryStorage()
+    const repo = new TaskRepository(storage.db)
+    try {
+      const now = new Date()
+      const blocked = repo.enqueue({ kind: 'image', priority: 100, queuePayload: {} })
+      const ready = repo.enqueue({ kind: 'text', availableAt: now.toISOString(), queuePayload: {} })
+      const later = repo.enqueue({
+        kind: 'image', availableAt: new Date(now.getTime() + 10_000).toISOString(), queuePayload: {},
+      })
+      expect(repo.nextQueuedAvailableAt([blocked.id])).toBe(ready.availableAt)
+      expect(repo.claimNext(now, [blocked.id])?.id).toBe(ready.id)
+      expect(repo.claimNext(now, [blocked.id])).toBeNull()
+      expect(repo.nextQueuedAvailableAt([blocked.id])).toBe(later.availableAt)
+      expect(repo.nextQueuedAvailableAt([blocked.id, later.id])).toBeNull()
+      expect(repo.getById(blocked.id)).toMatchObject({ status: 'queued', attempt: 0 })
+      expect(repo.claimNext(new Date())?.id).toBe(blocked.id)
+      expect(repo.claimNext(new Date(later.availableAt!))?.id).toBe(later.id)
+    } finally {
+      storage.close()
+    }
+  })
+
+  it('limits storybook images across books without blocking ordinary image or text work', async () => {
+    const storage = await openTemporaryStorage()
+    const repo = new TaskRepository(storage.db)
+    try {
+      const books = [1, 2, 3].map((bookId) => repo.enqueue({
+        kind: 'image', priority: 100, input: { origin: { kind: 'storybook', bookId } }, queuePayload: {},
+      }))
+      const image = repo.enqueue({ kind: 'image', queuePayload: {} })
+      const text = repo.enqueue({ kind: 'text', queuePayload: {} })
+      expect(repo.claimNext()?.id).toBe(books[0].id)
+      expect(repo.claimNext()?.id).toBe(books[1].id)
+      expect(repo.claimNext()?.id).toBe(image.id)
+      expect(repo.claimNext()?.id).toBe(text.id)
+      expect(repo.claimNext()).toBeNull()
+      expect(repo.nextQueuedAvailableAt()).toBeNull()
+      repo.markSuccess(books[0].id, {})
+      expect(repo.nextQueuedAvailableAt()).toBe(books[2].availableAt)
+      expect(repo.claimNext()?.id).toBe(books[2].id)
+    } finally {
+      storage.close()
+    }
+  })
+
   it('deduplicates enqueue requests by client request id', async () => {
     const storage = await openTemporaryStorage()
     const repo = new TaskRepository(storage.db)

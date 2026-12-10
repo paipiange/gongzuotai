@@ -3,8 +3,10 @@ import { deflateSync } from 'node:zlib'
 import { ComfyUIProvider } from './ComfyUIProvider'
 import { ImageGenService } from './ImageGenService'
 import { OpenAICompatImageProvider } from './OpenAICompatImageProvider'
+import { imageReferenceCapability } from './referenceCapability'
 
 const originalFetch = globalThis.fetch
+const syntheticPng = Buffer.from(makePngDataUrl([20, 40, 60]).split(',')[1], 'base64')
 
 /** 生成一张最小的非隔行 8-bit RGB PNG，供多参考图拼接测试使用。 */
 function makePngDataUrl(rgb: [number, number, number]): string {
@@ -46,7 +48,7 @@ describe('OpenAICompatImageProvider', () => {
       const url = String(input)
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
       return new Response(
-        JSON.stringify({ data: [{ b64_json: Buffer.from('fake-image').toString('base64') }] }),
+        JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
     }) as unknown as typeof fetch
@@ -61,7 +63,7 @@ describe('OpenAICompatImageProvider', () => {
     expect(calls[0].url).toBe('https://api.example.com/v1/images/generations')
     expect(calls[0].body).toMatchObject({ model: 'dall-e-3', prompt: 'a cat', n: 2 })
     expect(images).toHaveLength(1)
-    expect(images[0].data.toString()).toBe('fake-image')
+    expect(images[0].data).toEqual(syntheticPng)
     expect(images[0].mimeType).toBe('image/png')
   })
 
@@ -69,7 +71,7 @@ describe('OpenAICompatImageProvider', () => {
     const calls: Array<{ url: string; body: unknown }> = []
     globalThis.fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push({ url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined })
-      return new Response(JSON.stringify({ data: [{ b64_json: 'YQ==' }] }), { status: 200 })
+      return new Response(JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }), { status: 200 })
     }) as unknown as typeof fetch
 
     const provider = new OpenAICompatImageProvider({ baseUrl: 'https://api.example.com/v1', apiKey: 'secret', model: 'dall-e-3' })
@@ -90,7 +92,7 @@ describe('OpenAICompatImageProvider', () => {
     globalThis.fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push({ url: String(input), body: init?.body })
       return new Response(
-        JSON.stringify({ data: [{ b64_json: Buffer.from('edited').toString('base64') }] }),
+        JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
     }) as unknown as typeof fetch
@@ -108,14 +110,14 @@ describe('OpenAICompatImageProvider', () => {
     expect(body.get('size')).toBe('1024x1024')
     expect(body.get('image')).toBeInstanceOf(Blob)
     expect(images).toHaveLength(1)
-    expect(images[0].data.toString()).toBe('edited')
+    expect(images[0].data).toEqual(syntheticPng)
   })
 
   it('combines two PNG references into one standard image field', async () => {
     const calls: Array<{ url: string; body: unknown }> = []
     globalThis.fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push({ url: String(input), body: init?.body })
-      return new Response(JSON.stringify({ data: [{ b64_json: 'YQ==' }] }), { status: 200 })
+      return new Response(JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }), { status: 200 })
     }) as unknown as typeof fetch
 
     const provider = new OpenAICompatImageProvider({ baseUrl: 'https://x/v1', apiKey: 'k', model: 'm' })
@@ -137,7 +139,7 @@ describe('OpenAICompatImageProvider', () => {
     const calls: Array<{ url: string; body: unknown }> = []
     globalThis.fetch = vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push({ url: String(input), body: init?.body })
-      return new Response(JSON.stringify({ data: [{ b64_json: 'YQ==' }] }), { status: 200 })
+      return new Response(JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }), { status: 200 })
     }) as unknown as typeof fetch
 
     const provider = new OpenAICompatImageProvider({ baseUrl: 'https://x/v1', apiKey: 'k', model: 'm' })
@@ -151,7 +153,7 @@ describe('OpenAICompatImageProvider', () => {
   it('aborts generation when the caller signal is already aborted', async () => {
     globalThis.fetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
       if (init?.signal?.aborted) throw new DOMException('aborted', 'AbortError')
-      return new Response(JSON.stringify({ data: [{ b64_json: 'YQ==' }] }), { status: 200 })
+      return new Response(JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }), { status: 200 })
     }) as unknown as typeof fetch
 
     const controller = new AbortController()
@@ -316,6 +318,44 @@ describe('ComfyUIProvider', () => {
     expect(prompt['7'].class_type).toBe('KSampler')
     expect(prompt['7'].inputs.denoise).toBe(0.6)
     expect(prompt['5'].inputs.image).toBe('ref.png')
+    expect(prompt['4'].inputs).toMatchObject({ image: ['5', 0], vae: ['3', 0] })
+    expect(prompt['4n'].inputs).toMatchObject({ image: ['5', 0], vae: ['3', 0] })
+  })
+
+  it.each([false, true])('prefers an explicit checkpoint, with reference=%s', async (withReference) => {
+    let workflow: Record<string, { class_type: string; inputs: Record<string, unknown> }> = {}
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/upload/image')) return Response.json({ name: 'reference.png' })
+      if (url.endsWith('/prompt')) {
+        workflow = JSON.parse(String(init?.body)).prompt
+        return Response.json({ prompt_id: 'checkpoint-task' })
+      }
+      if (url.includes('/history/')) return Response.json({ 'checkpoint-task': { status: { completed: true }, outputs: { '7': { images: [{ filename: 'out.png' }] } } } })
+      return new Response(syntheticPng)
+    }) as typeof fetch
+    const provider = new ComfyUIProvider({ server: 'http://127.0.0.1:8188', checkpoint: 'sdxl.safetensors', unet: 'unused.safetensors' })
+    await provider.generate({ prompt: 'synthetic landscape', width: 640, height: 960, ...(withReference ? { image: makePngDataUrl([0, 0, 0]), denoise: 0.4 } : {}) })
+    expect(workflow['1']).toEqual({ class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'sdxl.safetensors' } })
+    expect(workflow['5'].inputs.latent_image).toEqual(['4', 0])
+    expect(workflow['5'].inputs.denoise).toBe(withReference ? 0.4 : 1)
+    if (withReference) {
+      expect(workflow['4image']).toEqual({ class_type: 'LoadImage', inputs: { image: 'reference.png' } })
+      expect(workflow['4']).toEqual({ class_type: 'VAEEncode', inputs: { pixels: ['4image', 0], vae: ['1', 2] } })
+    } else {
+      expect(workflow['4']).toEqual({ class_type: 'EmptyLatentImage', inputs: { width: 640, height: 960, batch_size: 1 } })
+    }
+  })
+
+  it('rejects unsupported reference workflows and never drops references', async () => {
+    const fetchMock = vi.fn()
+    globalThis.fetch = fetchMock
+    const image = makePngDataUrl([0, 0, 0])
+    await expect(new ComfyUIProvider({ server: 'http://127.0.0.1:8188', unet: 'flux.safetensors' }).generate({ prompt: 'p', image })).rejects.toThrow(/没有已实现/)
+    const provider = new ComfyUIProvider({ server: 'http://127.0.0.1:8188' })
+    await expect(provider.generate({ prompt: 'p', images: [image, image, image] })).rejects.toThrow(/最多支持两张/)
+    await expect(provider.generate({ prompt: 'p', images: ['data:image/jpeg;base64,YQ==', image] })).rejects.toThrow(/无法拼接/)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('propagates ComfyUI execution errors', async () => {
@@ -334,13 +374,28 @@ describe('ComfyUIProvider', () => {
     }) as unknown as typeof fetch
 
     const provider = new ComfyUIProvider({ server: 'http://x', checkpoint: 'sd.safetensors' })
-    await expect(provider.generate({ prompt: 'p' })).rejects.toThrow(/dim mismatch/)
+    await expect(provider.generate({ prompt: 'p' })).rejects.toThrow(/ComfyUI 生成失败.*详情已隐藏/)
+  })
+})
+
+describe('reference compatibility declaration', () => {
+  it('declares implemented paths without claiming real server verification', () => {
+    expect(imageReferenceCapability({ kind: 'llm-text' }).supported).toBe(false)
+    expect(imageReferenceCapability(null).supported).toBe(false)
+    expect(imageReferenceCapability({ kind: 'llm-image' }).supported).toBe(false)
+    for (const backend of [
+      { kind: 'llm-image' as const, llm: { baseUrl: 'https://example.com/v1', model: 'configured-model', apiKey: '' } },
+      { kind: 'comfyui' as const, comfyui: { server: 'http://127.0.0.1:8188' } },
+      { kind: 'comfyui' as const, comfyui: { server: 'http://127.0.0.1:8188', checkpoint: 'sdxl.safetensors' } },
+    ]) {
+      expect(imageReferenceCapability(backend)).toMatchObject({ supported: true, reason: expect.stringMatching(/仍需/) })
+    }
   })
 })
 
 describe('ImageGenService', () => {
   it('lists configured providers and dispatches to the right one', async () => {
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: 'YQ==' }] }), { status: 200 })) as unknown as typeof fetch
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: syntheticPng.toString('base64') }] }), { status: 200 })) as unknown as typeof fetch
 
     const service = new ImageGenService({
       llm: { baseUrl: 'https://x/v1', apiKey: 'k', model: 'm' },

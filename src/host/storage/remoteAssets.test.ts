@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { remoteAssetCacheRoot, remoteAssetIfCached, ensureRemoteAsset, type RemoteAssetSpec } from './remoteAssets'
 
 const temporaryRoots: string[] = []
@@ -14,6 +14,7 @@ function makeRoot(): string {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   for (const root of temporaryRoots.splice(0)) {
     try {
       // 仅清理测试创建的文件，防御性 try/catch
@@ -69,7 +70,10 @@ describe('remoteAssets', () => {
       cachePath: 'assets/never.png',
       sha256: '0'.repeat(64),
     }
-    await expect(ensureRemoteAsset(root, spec)).rejects.toThrow()
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(ensureRemoteAsset(root, spec)).rejects.toThrow('HTTP 404')
+    expect(fetchMock).toHaveBeenCalled()
     const cacheRoot = remoteAssetCacheRoot(root)
     expect(existsSync(join(cacheRoot, 'assets', 'never.png'))).toBe(false)
   }, 15000)

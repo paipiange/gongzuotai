@@ -1,6 +1,6 @@
-import { mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { posix, relative, resolve, win32 } from 'node:path'
+import { dirname, posix, relative, resolve, sep, win32 } from 'node:path'
 
 export interface StoragePaths {
   root: string
@@ -35,13 +35,36 @@ export function ensureStorageDirectories(paths: StoragePaths) {
 
 export function resolvePrivatePath(root: string, relativePath: string) {
   const segments = relativePath.split(/[\\/]+/)
-  if (!relativePath || posix.isAbsolute(relativePath) || win32.isAbsolute(relativePath) || relativePath.includes('\0') || segments.includes('..')) {
+  if (!relativePath || posix.isAbsolute(relativePath) || win32.isAbsolute(relativePath) || /[\x00-\x1f:]/.test(relativePath) || segments.includes('..')) {
     throw new Error('Invalid relative path')
   }
   const target = resolve(root, relativePath)
   const relation = relative(root, target)
-  if (!relation || relation.startsWith('..') || posix.isAbsolute(relation) || win32.isAbsolute(relation)) {
+  if (!relation || relation === '..' || relation.startsWith(`..${sep}`) || posix.isAbsolute(relation) || win32.isAbsolute(relation)) {
     throw new Error('Path escapes the private data root')
   }
+  const canonicalRoot = realpathWithMissingSuffix(resolve(root))
+  let parent = resolve(root)
+  for (const segment of relation.split(sep)) {
+    parent = resolve(parent, segment)
+    const canonicalRelation = relative(canonicalRoot, realpathWithMissingSuffix(parent))
+    if ((!canonicalRelation && parent === target) || canonicalRelation === '..' || canonicalRelation.startsWith(`..${sep}`) || posix.isAbsolute(canonicalRelation) || win32.isAbsolute(canonicalRelation)) {
+      throw new Error('Path escapes the private data root')
+    }
+  }
+  // The caller must still avoid concurrent, untrusted filesystem mutation (TOCTOU).
   return target
+}
+
+/** Resolve every existing ancestor; lstat keeps dangling links from masquerading as new paths. */
+function realpathWithMissingSuffix(path: string): string {
+  try {
+    lstatSync(path)
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause
+    const parent = dirname(path)
+    if (parent === path) throw cause
+    return resolve(realpathWithMissingSuffix(parent), relative(parent, path))
+  }
+  return realpathSync(path)
 }

@@ -12,6 +12,7 @@ import type { ImageGenService } from '../../imagegen/ImageGenService'
 import type { LlmService } from '../../textgen/types'
 import type { WechatPublishService } from '../../publish/WechatPublishService'
 import type { GenerationQueue } from '../../queue/GenerationQueue'
+import type { StorybookService } from '../../storybook/StorybookService'
 import type { ComicGenService } from '../../comicgen/ComicGenService'
 import type { ComicRepository } from '../../storage/comicRepository'
 
@@ -31,6 +32,7 @@ export type ApiDeps = {
   tasks: TaskRepository
   queue: GenerationQueue
   graphicSessions: GraphicSessionRepository
+  storybooks: StorybookService
   comics: ComicGenService
   comicRepo: ComicRepository
   analytics: AnalyticsRepository

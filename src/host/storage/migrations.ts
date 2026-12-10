@@ -5,6 +5,7 @@ interface Migration {
   name: string
   sql?: string
   apply?: (db: Database.Database) => void
+  foreignKeysOff?: boolean
 }
 
 const migrations: Migration[] = [
@@ -259,6 +260,283 @@ const migrations: Migration[] = [
   },
   {
     version: 9,
+    name: 'storybook-p0',
+    sql: `
+      CREATE TABLE storybooks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        settings_json TEXT NOT NULL,
+        consent_json TEXT,
+        story_bible_json TEXT,
+        revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
+        plan_revision INTEGER NOT NULL DEFAULT 0,
+        desired_plan_version INTEGER NOT NULL DEFAULT 0,
+        confirmed_plan_revision INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE INDEX idx_storybooks_updated ON storybooks(deleted_at, updated_at DESC);
+
+      CREATE TABLE storybook_characters (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL UNIQUE REFERENCES storybooks(id) ON DELETE CASCADE,
+        description TEXT NOT NULL DEFAULT '',
+        source_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        reference_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        reference_version INTEGER NOT NULL DEFAULT 0,
+        desired_version INTEGER NOT NULL DEFAULT 0,
+        locked_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE storybook_pages (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_no INTEGER NOT NULL CHECK(page_no BETWEEN 0 AND 20),
+        page_type TEXT NOT NULL CHECK(page_type IN ('cover','story')),
+        title TEXT NOT NULL,
+        body_text TEXT NOT NULL,
+        visual_brief TEXT NOT NULL,
+        character_ids_json TEXT NOT NULL,
+        scene TEXT NOT NULL,
+        composition TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        image_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        image_revision INTEGER NOT NULL DEFAULT 0,
+        text_revision INTEGER NOT NULL DEFAULT 1,
+        desired_image_version INTEGER NOT NULL DEFAULT 0,
+        generated_character_version INTEGER,
+        image_status TEXT NOT NULL DEFAULT 'idle' CHECK(image_status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK((page_no = 0 AND page_type = 'cover') OR (page_no > 0 AND page_type = 'story')),
+        UNIQUE(book_id, page_no)
+      );
+
+      CREATE TABLE storybook_task_links (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_id TEXT REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        character_id TEXT REFERENCES storybook_characters(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL CHECK(operation IN ('character','plan','illustration')),
+        input_revision INTEGER NOT NULL,
+        target_version INTEGER NOT NULL,
+        plan_revision INTEGER NOT NULL,
+        character_version INTEGER NOT NULL,
+        applied_at TEXT,
+        created_at TEXT NOT NULL,
+        CHECK((operation = 'illustration' AND page_id IS NOT NULL)
+          OR (operation IN ('character','plan') AND page_id IS NULL)),
+        CHECK(operation != 'character' OR character_id IS NOT NULL)
+      );
+      CREATE INDEX idx_storybook_tasks_book ON storybook_task_links(book_id, applied_at);
+      CREATE INDEX idx_storybook_tasks_page ON storybook_task_links(page_id, operation);
+
+      ALTER TABLE assets ADD COLUMN private_book_id TEXT REFERENCES storybooks(id);
+      ALTER TABLE assets ADD COLUMN private_purpose TEXT CHECK(private_purpose IN ('source','reference','illustration'));
+      CREATE INDEX idx_assets_private_book ON assets(private_book_id);
+    `,
+  },
+  {
+    version: 10,
+    name: 'storybook-p1-revisions-exports',
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE storybook_pages_v10 (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_no INTEGER NOT NULL CHECK(page_no >= 0),
+        page_type TEXT NOT NULL CHECK(page_type IN ('cover','story')),
+        title TEXT NOT NULL,
+        body_text TEXT NOT NULL,
+        visual_brief TEXT NOT NULL,
+        character_ids_json TEXT NOT NULL,
+        scene TEXT NOT NULL,
+        composition TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        image_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        image_revision INTEGER NOT NULL DEFAULT 0,
+        text_revision INTEGER NOT NULL DEFAULT 1,
+        desired_image_version INTEGER NOT NULL DEFAULT 0,
+        generated_character_version INTEGER,
+        image_status TEXT NOT NULL DEFAULT 'idle' CHECK(image_status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK((page_no = 0 AND page_type = 'cover') OR (page_no > 0 AND page_type = 'story')),
+        UNIQUE(book_id, page_no)
+      );
+      INSERT INTO storybook_pages_v10 SELECT * FROM storybook_pages;
+      DROP TABLE storybook_pages;
+      ALTER TABLE storybook_pages_v10 RENAME TO storybook_pages;
+
+      CREATE TABLE storybook_page_revisions (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_id TEXT NOT NULL REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        revision_no INTEGER NOT NULL CHECK(revision_no > 0),
+        title TEXT NOT NULL,
+        body_text TEXT NOT NULL,
+        visual_brief TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        image_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        character_version INTEGER,
+        created_at TEXT NOT NULL,
+        UNIQUE(page_id, revision_no)
+      );
+      CREATE INDEX idx_storybook_page_revisions_page ON storybook_page_revisions(page_id, revision_no DESC);
+
+      CREATE TABLE storybook_exports (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        format TEXT NOT NULL CHECK(format IN ('pdf','html','zip','markdown')),
+        variant TEXT NOT NULL DEFAULT 'full' CHECK(variant IN ('full','images')),
+        file_name TEXT NOT NULL,
+        relative_path TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        book_revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','success','failed')),
+        error_message TEXT,
+        missing_pages_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_storybook_exports_book ON storybook_exports(book_id, created_at DESC);
+    `,
+  },
+  {
+    version: 11,
+    name: 'storybook-p2-bilingual-audio',
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE assets_v11 (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN ('image','file','prompt','document')),
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        relative_path TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        width INTEGER,
+        height INTEGER,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        source_creation_id TEXT REFERENCES creations(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        deleted_at TEXT,
+        private_book_id TEXT REFERENCES storybooks(id),
+        private_purpose TEXT CHECK(private_purpose IN ('source','reference','illustration','audio'))
+      );
+      INSERT INTO assets_v11 (
+        id, kind, name, mime_type, relative_path, size_bytes, width, height,
+        tags_json, source_creation_id, created_at, deleted_at, private_book_id, private_purpose
+      ) SELECT
+        id, kind, name, mime_type, relative_path, size_bytes, width, height,
+        tags_json, source_creation_id, created_at, deleted_at, private_book_id, private_purpose
+      FROM assets;
+      DROP TABLE assets;
+      ALTER TABLE assets_v11 RENAME TO assets;
+      CREATE INDEX idx_assets_kind_time ON assets(kind, created_at DESC);
+      CREATE INDEX idx_assets_private_book ON assets(private_book_id);
+
+      CREATE TABLE storybook_task_links_v11 (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_id TEXT REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        character_id TEXT REFERENCES storybook_characters(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL CHECK(operation IN ('character','plan','illustration','translation','narration')),
+        input_revision INTEGER NOT NULL,
+        target_version INTEGER NOT NULL,
+        plan_revision INTEGER NOT NULL,
+        character_version INTEGER NOT NULL,
+        applied_at TEXT,
+        created_at TEXT NOT NULL,
+        CHECK((operation IN ('illustration','translation','narration') AND page_id IS NOT NULL)
+          OR (operation IN ('character','plan') AND page_id IS NULL)),
+        CHECK(operation != 'character' OR character_id IS NOT NULL)
+      );
+      INSERT INTO storybook_task_links_v11 SELECT * FROM storybook_task_links;
+      DROP TABLE storybook_task_links;
+      ALTER TABLE storybook_task_links_v11 RENAME TO storybook_task_links;
+      CREATE INDEX idx_storybook_tasks_book ON storybook_task_links(book_id, applied_at);
+      CREATE INDEX idx_storybook_tasks_page ON storybook_task_links(page_id, operation);
+
+      CREATE TABLE storybook_page_translations (
+        page_id TEXT NOT NULL REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        language TEXT NOT NULL CHECK(language IN ('zh-CN','en-US')),
+        source_text_revision INTEGER NOT NULL,
+        translated_title TEXT NOT NULL DEFAULT '',
+        translated_text TEXT NOT NULL DEFAULT '',
+        translation_revision INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (page_id, language)
+      );
+      CREATE INDEX idx_storybook_translations_page ON storybook_page_translations(page_id, language);
+
+      CREATE TABLE storybook_page_audio (
+        page_id TEXT NOT NULL REFERENCES storybook_pages(id) ON DELETE CASCADE,
+        language TEXT NOT NULL CHECK(language IN ('zh-CN','en-US')),
+        voice_key TEXT NOT NULL,
+        source_text_revision INTEGER NOT NULL,
+        audio_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN
+          ('idle','queued','running','paused','success','failed','cancelled','stale')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (page_id, language, voice_key)
+      );
+      CREATE INDEX idx_storybook_audio_page ON storybook_page_audio(page_id, language);
+
+      CREATE TABLE storybook_reader_state (
+        book_id TEXT PRIMARY KEY REFERENCES storybooks(id) ON DELETE CASCADE,
+        page_no INTEGER NOT NULL DEFAULT 0 CHECK(page_no >= 0),
+        language TEXT NOT NULL DEFAULT 'zh-CN' CHECK(language IN ('zh-CN','en-US','bilingual')),
+        mode TEXT NOT NULL DEFAULT 'single' CHECK(mode IN ('single','spread')),
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 12,
+    name: 'storybook-export-rendered-images',
+    foreignKeysOff: true,
+    sql: `
+      CREATE TABLE storybook_exports_v12 (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES storybooks(id) ON DELETE CASCADE,
+        format TEXT NOT NULL CHECK(format IN ('pdf','html','zip','markdown')),
+        variant TEXT NOT NULL DEFAULT 'full' CHECK(variant IN ('full','images','rendered-images')),
+        file_name TEXT NOT NULL,
+        relative_path TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        book_revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','success','failed')),
+        error_message TEXT,
+        missing_pages_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO storybook_exports_v12 (
+        id, book_id, format, variant, file_name, relative_path,
+        size_bytes, book_revision, status, error_message, missing_pages_json, created_at
+      ) SELECT
+        id, book_id, format, variant, file_name, relative_path,
+        size_bytes, book_revision, status, error_message, missing_pages_json, created_at
+      FROM storybook_exports;
+      DROP TABLE storybook_exports;
+      ALTER TABLE storybook_exports_v12 RENAME TO storybook_exports;
+      CREATE INDEX idx_storybook_exports_book ON storybook_exports(book_id, created_at DESC);
+    `,
+  },
+  {
+    version: 13,
     name: 'comic-studio-v1',
     sql: `
       CREATE TABLE IF NOT EXISTS comic_projects (
@@ -372,10 +650,19 @@ export function migrateDatabase(db: Database.Database) {
 
   for (const migration of migrations) {
     if (migration.version <= currentVersion) continue
-    db.transaction(() => {
-      if (migration.sql) db.exec(migration.sql)
-      migration.apply?.(db)
-      db.pragma(`user_version = ${migration.version}`)
-    })()
+    if (migration.foreignKeysOff) db.pragma('foreign_keys = OFF')
+    try {
+      db.transaction(() => {
+        if (migration.sql) db.exec(migration.sql)
+        migration.apply?.(db)
+        if (migration.foreignKeysOff) {
+          const violations = db.pragma('foreign_key_check') as unknown[]
+          if (violations.length > 0) throw new Error(`Migration v${migration.version} foreign key check failed`)
+        }
+        db.pragma(`user_version = ${migration.version}`)
+      })()
+    } finally {
+      if (migration.foreignKeysOff) db.pragma('foreign_keys = ON')
+    }
   }
 }

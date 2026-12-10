@@ -141,10 +141,10 @@ async function waitUntil(pred: () => boolean, timeoutMs = 15_000): Promise<void>
 }
 
 describe('Comic Studio Host Integration (real temp SQLite + explicit mock provider)', () => {
-  it('migrates cleanly to comic schema, preserves existing tasks, enforces ComfyUI API workflow mapping', async () => {
+  it('migrates cleanly to v12, preserves existing tasks, enforces ComfyUI API workflow mapping', async () => {
     const h = await createTestHarness()
     try {
-      expect(latestSchemaVersion).toBeGreaterThanOrEqual(9)
+      expect(latestSchemaVersion).toBeGreaterThanOrEqual(12)
       const legacyTask = h.tasks.start({ kind: 'text', input: { topic: 'legacy' } })
       h.tasks.markSuccess(legacyTask.id, { text: 'ok' })
       expect(h.tasks.getById(legacyTask.id)?.status).toBe('success')

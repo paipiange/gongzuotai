@@ -1,5 +1,6 @@
 import {
   Article,
+  BookOpen,
   ChartBar,
   ClockCounterClockwise,
   Fire,
@@ -20,6 +21,7 @@ export type PageId =
   | 'home'
   | 'create'
   | 'graphic'
+  | 'storybook'
   | 'comic'
   | 'templates'
   | 'assets'
@@ -30,7 +32,7 @@ export type PageId =
   | 'history'
   | 'settings'
 
-export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'comic'
+export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'storybook' | 'comic'
 
 export type IconComponent = ComponentType<{
   size?: number | string
@@ -57,6 +59,7 @@ export const navigation: NavItem[] = [
   { id: 'home', label: '首页', icon: House },
   { id: 'create', label: 'AI 创作', icon: Sparkle },
   { id: 'comic', label: '手绘漫画', icon: Palette },
+  { id: 'storybook', label: '专属童话书', icon: BookOpen },
   // 「公众号创作」侧栏入口已关闭（图形工作台仍可从模板中心/创作记录进入）。
   // { id: 'graphic', label: '公众号创作', icon: Article },
   { id: 'templates', label: '模板中心', icon: TextAa },
@@ -76,6 +79,14 @@ export const quickActions: QuickAction[] = [
     icon: Palette,
     category: '热门推荐',
     art: 'blossom',
+  },
+  {
+    id: 'storybook',
+    title: '照片变童话书',
+    description: '从照片或虚构角色写一本故事',
+    icon: BookOpen,
+    category: '热门推荐',
+    art: 'court',
   },
   {
     id: 'article',
@@ -161,6 +172,7 @@ export const pageMeta: Record<PageId, { title: string; description: string }> = 
   home: { title: '首页', description: '创作入口、灵感与模板' },
   create: { title: 'AI 创作', description: '选择适合内容目标的创作方式' },
   graphic: { title: '公众号创作', description: '多页图文分镜工作台' },
+  storybook: { title: '专属童话书', description: '角色确认、故事分镜与逐页插画' },
   comic: { title: '手绘漫画', description: '把文字、图片、图文一键变成中文漫画与发布文案' },
   templates: { title: '模板中心', description: '选用创作模板，按字段快速生成内容' },
   assets: { title: '素材库', description: '统一管理图片、文字、提示词与文件' },

@@ -6,25 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ComicDialogue, ComicTextPlacement } from '../../shared/comic/types'
 import { wrapChineseText } from '../../shared/comic/validation'
-
-function findPdfBrowser(): { path: string; label: string } | null {
-  const candidates = [
-    { path: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', label: 'Microsoft Edge' },
-    { path: 'C:/Program Files/Microsoft/Edge/Application/msedge.exe', label: 'Microsoft Edge' },
-    { path: 'C:/Program Files/Google/Chrome/Application/chrome.exe', label: 'Google Chrome' },
-    { path: 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', label: 'Google Chrome' },
-    { path: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', label: 'Google Chrome' },
-    { path: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', label: 'Microsoft Edge' },
-    { path: '/usr/bin/google-chrome', label: 'Google Chrome' },
-    { path: '/usr/bin/chromium', label: 'Chromium' },
-    { path: '/usr/bin/chromium-browser', label: 'Chromium' },
-    { path: '/usr/bin/microsoft-edge', label: 'Microsoft Edge' },
-  ]
-  for (const c of candidates) {
-    if (existsSync(c.path)) return c
-  }
-  return null
-}
+import { findPdfBrowser } from '../storybook/StorybookExportService'
 
 export interface ComposePanelTextInput {
   rawImageBytes: Buffer

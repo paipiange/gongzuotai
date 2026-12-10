@@ -1,4 +1,4 @@
-import { ClockCounterClockwise, ArrowClockwise, TextAa, ImageSquare, VideoCamera, CheckCircle, XCircle, CaretRight, Eye, ArrowSquareOut, MagnifyingGlass, Queue } from '@phosphor-icons/react'
+import { ClockCounterClockwise, ArrowClockwise, TextAa, ImageSquare, VideoCamera, SpeakerHigh, CheckCircle, XCircle, CaretRight, Eye, ArrowSquareOut, MagnifyingGlass, Queue } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { cancelTask, getTask, listTasks, pauseTask, resumeTask, setTaskPriority, assetUrl, type TaskKind, type TaskRecord, type TaskStatus } from './hostClient'
 import { Lightbox, absoluteAssetUrl } from './Lightbox'
@@ -6,7 +6,7 @@ import { storedTaskOrigin } from './taskResume'
 
 type Toast = (message: string, tone?: 'info' | 'success' | 'warning') => void
 
-const KIND_LABEL: Record<TaskKind, string> = { text: '文字', image: '图片', video: '视频', comic: '漫画' }
+const KIND_LABEL: Record<TaskKind, string> = { text: '文字', image: '图片', video: '视频', audio: '语音', comic: '漫画' }
 const STATUS_LABEL: Record<TaskStatus, string> = { queued: '排队中', running: '进行中', paused: '已暂停', success: '成功', failed: '失败', cancelled: '已取消' }
 
 function formatTime(value: string | null): string {
@@ -183,10 +183,16 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
 
   const summaryOf = (task: TaskRecord): string => {
     const origin = storedTaskOrigin(task)
+    if (origin?.kind === 'storybook') return origin.label || '专属童话书任务'
     if (task.kind === 'comic' || origin?.kind === 'comic') {
       const title = typeof task.input.title === 'string' ? task.input.title : ''
       const count = task.input.pageCount ? ` · ${String(task.input.pageCount)}张` : ''
       return `手绘漫画${title ? ` · ${title}` : ''}${count}`
+    }
+    if (task.kind === 'audio') {
+      const lang = task.input.language ? ` (${String(task.input.language)})` : ''
+      const preview = typeof task.input.spokenText === 'string' ? task.input.spokenText.slice(0, 36) : ''
+      return `语音试听${lang}${preview ? ` · ${preview}` : ''}`
     }
     if (task.kind === 'text') {
       return String(task.input.topic ?? task.input.studio ?? '')
@@ -197,7 +203,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
     return String(task.input.prompt ?? '')
   }
 
-  /** 从 input 提取请求参数摘要（图片：模型/尺寸/参考图数；文本：模型/风格）。 */
+  /** 从 input/result 提取请求参数摘要（图片：模型/尺寸/参考图数；文本：模型/风格；语音：本机/远程、语言、音频时长）。 */
   const paramSummary = (task: TaskRecord): string[] => {
     const out: string[] = []
     if (task.kind === 'image') {
@@ -214,6 +220,16 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
       if (model) out.push(`模型 ${String(model)}`)
     } else if (task.kind === 'text') {
       if (task.input.style) out.push(String(task.input.style))
+    } else if (task.kind === 'audio') {
+      const origin = storedTaskOrigin(task)
+      const audioMeta = (task.result.audio && typeof task.result.audio === 'object' ? task.result.audio : null) as Record<string, unknown> | null
+      const lang = String(audioMeta?.language ?? origin?.state?.language ?? task.input.language ?? '')
+      if (lang) out.push(lang)
+      if (typeof audioMeta?.isLocal === 'boolean') out.push(audioMeta.isLocal ? '本机 TTS' : '远程 TTS')
+      const durationMs = Number(audioMeta?.durationMs ?? 0)
+      if (Number.isFinite(durationMs) && durationMs > 0) out.push(`音频 ${(durationMs / 1000).toFixed(1)}秒`)
+      const bytes = Number(audioMeta?.bytes ?? 0)
+      if (Number.isFinite(bytes) && bytes > 0) out.push(`${(bytes / 1024).toFixed(0)} KB`)
     }
     return out
   }
@@ -239,6 +255,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
 
   /** 请求参数里的参考图 asset id 列表（后端把 data URL 转存成了 asset）。 */
   const referenceImageIds = (task: TaskRecord): string[] => {
+    if (storedTaskOrigin(task)?.kind === 'storybook') return []
     const refs = task.input.referenceImages
     if (!Array.isArray(refs)) return []
     return refs.filter((id): id is string => typeof id === 'string')
@@ -249,6 +266,16 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
    * 和空值字段；超长字符串（如 prompt）截断展示，避免撑爆弹窗。
    */
   const inputFields = (task: TaskRecord): Array<{ key: string; value: string }> => {
+    const origin = storedTaskOrigin(task)
+    if (origin?.kind === 'storybook') {
+      const fields: Array<{ key: string; value: string }> = [
+        { key: '作品 ID', value: origin.id },
+        { key: '操作', value: String(origin.state.operation ?? '童话书任务') },
+      ]
+      if (origin.state.language) fields.push({ key: '语言', value: String(origin.state.language) })
+      if (origin.state.voiceKey) fields.push({ key: '音色', value: String(origin.state.voiceKey) })
+      return fields
+    }
     const skip = new Set(['referenceImages'])
     const out: Array<{ key: string; value: string }> = []
     for (const [key, raw] of Object.entries(task.input)) {
@@ -283,6 +310,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
           <button type="button" data-active={kindFilter === 'text'} onClick={() => setKindFilter('text')}>文字</button>
           <button type="button" data-active={kindFilter === 'image'} onClick={() => setKindFilter('image')}>图片</button>
           <button type="button" data-active={kindFilter === 'video'} onClick={() => setKindFilter('video')}>视频</button>
+          <button type="button" data-active={kindFilter === 'audio'} onClick={() => setKindFilter('audio')}>语音</button>
           <button type="button" data-active={kindFilter === 'comic'} onClick={() => setKindFilter('comic')}>漫画</button>
         </div>
         <div className="pa-segmented" aria-label="状态筛选">
@@ -330,7 +358,7 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
         <>
         <ul className="pa-task-list">
           {tasks.map((task) => {
-            const KindIcon = task.kind === 'text' ? TextAa : task.kind === 'image' ? ImageSquare : VideoCamera
+            const KindIcon = task.kind === 'text' ? TextAa : task.kind === 'image' ? ImageSquare : task.kind === 'audio' ? SpeakerHigh : VideoCamera
             return (
               <li key={task.id} className="pa-task-row">
                 <div className="pa-task-row__icon"><KindIcon aria-hidden="true" size={20} /></div>
@@ -435,7 +463,38 @@ export function GenerationLogPage({ onResume, onToast }: { onResume: (task: Task
                 </section>
               )}
 
-              {detail.kind === 'image' && resultImageIds(detail).length > 0 ? (
+              {detail.kind === 'audio' ? (
+                <section className="pa-task-detail__section">
+                  <h4>语音合成日志</h4>
+                  {(() => {
+                    const audioMeta = (detail.result.audio && typeof detail.result.audio === 'object' ? detail.result.audio : null) as Record<string, unknown> | null
+                    const spoken = String(audioMeta?.spokenText ?? detail.input.spokenText ?? '')
+                    return (
+                      <>
+                        <dl className="pa-task-detail__params">
+                          {audioMeta?.voiceKey ? <div className="pa-task-detail__param"><dt>音色指纹</dt><dd>{String(audioMeta.voiceKey)}</dd></div> : null}
+                          {typeof audioMeta?.isLocal === 'boolean' ? <div className="pa-task-detail__param"><dt>执行方式</dt><dd>{audioMeta.isLocal ? '本机离线 / 串行 1 并发' : '远程网络服务'}</dd></div> : null}
+                          {Number(audioMeta?.durationMs) > 0 ? <div className="pa-task-detail__param"><dt>音频时长</dt><dd>{(Number(audioMeta?.durationMs) / 1000).toFixed(2)} 秒</dd></div> : null}
+                          {Number(audioMeta?.bytes) > 0 ? <div className="pa-task-detail__param"><dt>文件体积</dt><dd>{(Number(audioMeta?.bytes) / 1024).toFixed(1)} KB（{String(audioMeta?.mimeType ?? 'audio')}）</dd></div> : null}
+                        </dl>
+                        {spoken && (
+                          <div style={{ marginTop: 8 }}>
+                            <dt style={{ fontSize: 12, opacity: 0.75, marginBottom: 4 }}>实际送入 TTS 的朗读文本</dt>
+                            <pre>{spoken}</pre>
+                          </div>
+                        )}
+                        {storedTaskOrigin(detail)?.kind === 'storybook' && (
+                          <button type="button" className="pa-secondary-button" style={{ marginTop: 8 }} onClick={() => { const task = detail; setDetail(null); onResume(task) }}>
+                            打开所属童话书
+                          </button>
+                        )}
+                      </>
+                    )
+                  })()}
+                </section>
+              ) : storedTaskOrigin(detail)?.kind === 'storybook' ? (
+                <section className="pa-task-detail__section"><h4>童话书私有结果</h4><p>照片、角色图与插画仅在所属作品内读取，不通过通用素材链接展示。</p><button type="button" className="pa-secondary-button" onClick={() => { const task = detail; setDetail(null); onResume(task) }}>打开童话书继续编辑</button></section>
+              ) : detail.kind === 'image' && resultImageIds(detail).length > 0 ? (
                 <section className="pa-task-detail__section">
                   <h4>返回图片（{resultImageIds(detail).length}）</h4>
                   <div className="pa-task-detail__images">

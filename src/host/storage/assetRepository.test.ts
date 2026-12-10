@@ -1,8 +1,8 @@
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AssetRepository } from './assetRepository'
+import { AssetRepository, isPrivateAsset } from './assetRepository'
 import { CreationRepository } from './creationRepository'
 import { PaipiangeDatabase } from './database'
 
@@ -19,6 +19,112 @@ async function openTemporaryStorage() {
   temporaryRoots.push(root)
   return PaipiangeDatabase.open({ dataRoot: root })
 }
+
+function insertSyntheticBook(storage: PaipiangeDatabase) {
+  const id = crypto.randomUUID()
+  storage.db.prepare(`INSERT INTO storybooks (id, settings_json, created_at, updated_at) VALUES (?, '{}', '', '')`).run(id)
+  return id
+}
+
+describe('AssetRepository private ownership', () => {
+  it('excludes every private purpose from generic lists, usage, duplicates and orphan cleanup', async () => {
+    const storage = await openTemporaryStorage()
+    try {
+      const repo = new AssetRepository(storage.db, storage.paths)
+      const creation = new CreationRepository(storage.db).create({ type: 'image', title: 'synthetic' })
+      const bookId = insertSyntheticBook(storage)
+      const common = { kind: 'image' as const, name: 'synthetic.png', mimeType: 'image/png', data: Buffer.from('synthetic-only'), tags: ['test'] }
+      const ordinary = repo.save(common)
+      expect(ordinary).toMatchObject({ privateBookId: null, privatePurpose: null })
+      expect(isPrivateAsset(ordinary)).toBe(false)
+      for (const purpose of ['source', 'reference', 'illustration'] as const) {
+        const saved = repo.save({ ...common, sourceCreationId: creation.id, privateBookId: bookId, privatePurpose: purpose })
+        expect(repo.getById(saved.id)).toMatchObject({ privateBookId: bookId, privatePurpose: purpose })
+        expect(isPrivateAsset(saved)).toBe(true)
+        expect(repo.softDelete(saved.id)).toBe(false)
+        expect(repo.updateTags(saved.id, ['changed'])).toBe(false)
+      }
+      expect(repo.list().map((asset) => asset.id)).toEqual([ordinary.id])
+      expect(repo.list('image', 100, 0, ['test'], 'synthetic')).toHaveLength(1)
+      expect(repo.listByCreation(creation.id)).toEqual([])
+      expect(repo.getStorageUsage()).toMatchObject({ activeCount: 1, activeBytes: common.data.length })
+      expect(repo.findDuplicateStats()).toEqual({ groupCount: 0, duplicateCount: 0, duplicateBytes: 0 })
+      expect(repo.listOrphans()).toEqual({ ids: [ordinary.id], freedBytes: common.data.length })
+      storage.db.prepare("UPDATE assets SET deleted_at = 'synthetic-time' WHERE private_book_id IS NOT NULL").run()
+      expect(repo.listDeleted()).toEqual([])
+      expect(repo.countDeleted()).toEqual({ count: 0, freedBytes: 0 })
+      expect(repo.purgeDeleted()).toEqual({ count: 0, freedBytes: 0 })
+      const privateIds = storage.db.prepare('SELECT id FROM assets WHERE private_book_id IS NOT NULL').all() as Array<{ id: string }>
+      expect(privateIds).toHaveLength(3)
+      for (const { id } of privateIds) {
+        expect(repo.restore(id)).toBe(false)
+        expect(existsSync(repo.resolveAbsolutePath(repo.getById(id)!))).toBe(true)
+      }
+    } finally { storage.close() }
+  })
+
+  it('protects storybook references but retains internal deletion of detached private assets', async () => {
+    const storage = await openTemporaryStorage()
+    try {
+      const repo = new AssetRepository(storage.db, storage.paths)
+      const bookId = insertSyntheticBook(storage)
+      const saved = repo.save({ kind: 'image', name: 'synthetic.png', mimeType: 'image/png', data: Buffer.from('synthetic'), privateBookId: bookId, privatePurpose: 'reference' })
+      storage.db.prepare(`INSERT INTO storybook_characters (id, book_id, reference_asset_id, created_at, updated_at) VALUES (?, ?, ?, '', '')`).run(crypto.randomUUID(), bookId, saved.id)
+      expect(repo.hardDelete(saved.id)).toBe(false)
+      expect(existsSync(repo.resolveAbsolutePath(saved))).toBe(true)
+      storage.db.prepare('UPDATE storybook_characters SET reference_asset_id = NULL WHERE book_id = ?').run(bookId)
+      expect(repo.hardDelete(saved.id)).toBe(true)
+      expect(existsSync(repo.resolveAbsolutePath(saved))).toBe(false)
+    } finally { storage.close() }
+  })
+
+  it('does not remove active task inputs or creation covers', async () => {
+    const storage = await openTemporaryStorage()
+    try {
+      const repo = new AssetRepository(storage.db, storage.paths)
+      const saved = repo.save({ kind: 'image', name: 'synthetic.png', mimeType: 'image/png', data: Buffer.from('synthetic') })
+      const creations = new CreationRepository(storage.db)
+      const creation = creations.create({ type: 'image', coverAssetId: saved.id })
+      expect(repo.hardDelete(saved.id)).toBe(false)
+      creations.update(creation.id, { coverAssetId: null })
+      storage.db.prepare(`INSERT INTO tasks (id, kind, status, input_json, created_at) VALUES (?, 'image', 'running', ?, '')`).run(crypto.randomUUID(), JSON.stringify({ referenceAssetId: saved.id }))
+      expect(repo.hardDelete(saved.id)).toBe(false)
+      expect(repo.getById(saved.id)).not.toBeNull()
+    } finally { storage.close() }
+  })
+
+  it('protects assets referenced only by persisted queue payloads', async () => {
+    const storage = await openTemporaryStorage()
+    try {
+      const repo = new AssetRepository(storage.db, storage.paths)
+      const saved = repo.save({ kind: 'image', name: 'synthetic.png', mimeType: 'image/png', data: Buffer.from('synthetic') })
+      const taskId = crypto.randomUUID()
+      storage.db.prepare(`INSERT INTO tasks (id, kind, status, queue_payload_json, created_at) VALUES (?, 'image', 'paused', ?, '')`)
+        .run(taskId, JSON.stringify({ requests: [{ referenceAssetIds: [saved.id] }] }))
+      expect(repo.hardDelete(saved.id)).toBe(false)
+      expect(repo.listOrphans().ids).not.toContain(saved.id)
+      storage.db.prepare('UPDATE tasks SET queue_payload_json = NULL WHERE id = ?').run(taskId)
+      expect(repo.hardDelete(saved.id)).toBe(true)
+    } finally { storage.close() }
+  })
+
+  it('validates private ownership and cleans a file if metadata insertion fails', async () => {
+    const storage = await openTemporaryStorage()
+    try {
+      const repo = new AssetRepository(storage.db, storage.paths)
+      const common = { kind: 'image' as const, name: 'synthetic.png', mimeType: 'image/png', data: Buffer.from('synthetic') }
+      expect(() => repo.save({ ...common, privatePurpose: 'source' })).toThrow(/ownership/)
+      expect(() => repo.save({ ...common, privateBookId: '' })).toThrow(/ownership/)
+      const nullablePurpose = repo.save({ ...common, privateBookId: insertSyntheticBook(storage) })
+      expect(isPrivateAsset(nullablePurpose)).toBe(true)
+      expect(nullablePurpose.privatePurpose).toBeNull()
+      expect(repo.list()).toEqual([])
+      const before = readdirSync(storage.paths.images)
+      expect(() => repo.save({ ...common, privateBookId: crypto.randomUUID(), privatePurpose: 'source' })).toThrow()
+      expect(readdirSync(storage.paths.images)).toEqual(before)
+    } finally { storage.close() }
+  })
+})
 
 describe('AssetRepository disk cleanup', () => {
   it('hardDelete removes the file from disk and the row', async () => {

@@ -1,9 +1,12 @@
 import { existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CreationRepository } from './creationRepository'
+import { TaskRepository } from './taskRepository'
+import { StorybookRepository } from './StorybookRepository'
+import { defaultStorybookSettings } from '../../shared/storybook/presets'
 import { PaipiangeDatabase } from './database'
 import { getSchemaVersion, latestSchemaVersion } from './migrations'
 import { resolvePrivatePath } from './paths'
@@ -146,6 +149,23 @@ describe('Host SQLite storage', () => {
     const count = reopened.prepare('SELECT COUNT(*) AS count FROM creations').get() as { count: number }
     expect(count.count).toBe(1)
     reopened.close()
+  })
+
+  it('includes private storybook metadata in local snapshots and pauses restored paid work', async () => {
+    const storage = await openTemporaryStorage()
+    const book = new StorybookRepository(storage.db).createBook(defaultStorybookSettings)
+    const tasks = new TaskRepository(storage.db)
+    const storybook = tasks.enqueue({ kind: 'image', input: { origin: { kind: 'storybook', id: book.id } }, queuePayload: { mode: 'storybook-image' } })
+    const ordinary = tasks.enqueue({ kind: 'text', queuePayload: { topic: '虚构故事' } })
+    const backup = await storage.createBackup()
+    await storage.restoreBackup(backup.filename)
+    const reopened = await PaipiangeDatabase.open({ dataRoot: dirname(storage.paths.root) })
+    try {
+      expect(new StorybookRepository(reopened.db).getBook(book.id)?.settings.protagonistName).toBe('小星')
+      const restoredTasks = new TaskRepository(reopened.db)
+      expect(restoredTasks.getById(storybook.id)).toMatchObject({ status: 'paused', errorCode: 'backup_restored' })
+      expect(restoredTasks.getById(ordinary.id)?.status).toBe('queued')
+    } finally { reopened.close() }
   })
 
   it('rejects an invalid or missing backup filename for restore', async () => {

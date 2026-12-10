@@ -5,6 +5,8 @@
 
 export interface ImageGenRequest {
   prompt: string
+  /** Internal: the generation queue owns retries; providers must attempt only once. */
+  queueManagedRetry?: boolean
   /** Optional negative prompt, supported by ComfyUI. */
   negativePrompt?: string
   /** Number of images to generate. Providers may cap this. */
@@ -28,14 +30,15 @@ export interface ImageGenRequest {
   model?: string
   /**
    * Reference image for editing/repainting (img2img). Encoded as a data URL
-   * (`data:image/png;base64,...`). Only the ComfyUI backend (Qwen-Image-Edit)
-   * consumes it today; LLM providers ignore it.
+   * (`data:image/png;base64,...`). OpenAI-compatible backends use /images/edits;
+   * ComfyUI uses Qwen image-edit or SD1.5/SDXL checkpoint img2img workflows.
+   * Compatibility is not proof that the selected server/model was tested.
    */
   image?: string
   /**
-   * Multiple reference images (img2img). Encoded as data URLs. ComfyUI's
-   * Qwen-Image-Edit is a single-image editor, so the first image is used as the
-   * base while the rest are ignored for now (kept for future multi-ref support).
+   * Multiple reference images (img2img), taking precedence over `image`.
+   * A pair of PNGs is composed side by side. OpenAI falls back to multipart
+   * fields for other inputs; ComfyUI rejects references it cannot compose.
    */
   images?: string[]
   /**
@@ -43,8 +46,6 @@ export interface ImageGenRequest {
    * more deviation from the reference. Default 0.7 when an image is supplied.
    */
   denoise?: number
-  /** When true, caller manages retries in the durable queue instead of provider-level retries. */
-  queueManagedRetry?: boolean
 }
 
 export interface GeneratedImage {
@@ -130,6 +131,7 @@ export interface TtsBackendConfig {
 export interface LlmBackendConfig {
   baseUrl: string
   apiKey: string
+  /** Non-secret indicator set on redacted projections so UI knows whether an API key is stored. */
   hasApiKey?: boolean
   model: string
   /** Optional extra models under this backend (a "group" of models). */
@@ -149,6 +151,7 @@ export interface LlmTextBackendConfig {
   baseUrl?: string
   /** API key for direct mode (secret, host-only). */
   apiKey?: string
+  /** Non-secret indicator set on redacted projections so UI knows whether an API key is stored. */
   hasApiKey?: boolean
   model: string
   /** Optional extra models under this backend (a "group" of models). */

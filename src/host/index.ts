@@ -23,10 +23,12 @@ import type { TextGenRequest } from './textgen/textGenService'
 import { providerRouteOf, type LlmService } from './textgen/types'
 import { startSse } from './textgen/sse'
 import { WechatPublishService } from './publish/WechatPublishService'
-import { normalizeTaskOrigin } from './taskOrigin'
+import { isStorybookRequest, normalizeTaskOrigin } from './taskOrigin'
 import type { BackupPolicy } from './storage/SettingsRepository'
 import { GenerationQueue } from './queue/GenerationQueue'
 import { registerGenerationHandlers } from './queue/generationHandlers'
+import { StorybookRepository } from './storage/StorybookRepository'
+import { StorybookService } from './storybook/StorybookService'
 import { ComicRepository } from './storage/comicRepository'
 import { ComicStyleRepository } from './storage/comicStyleRepository'
 import { ComicGenService } from './comicgen/ComicGenService'
@@ -128,6 +130,17 @@ export async function apply(ctx: Context, config: Config = {}) {
     })
 
   const generationQueue = new GenerationQueue(tasks, { concurrency: config.queueConcurrency ?? 2 })
+  const storybooks = new StorybookService({
+    db: storage.db,
+    books: new StorybookRepository(storage.db),
+    tasks,
+    queue: generationQueue,
+    assets,
+    settings,
+    exports,
+    paths: storage.paths,
+    llm: host.llm,
+  })
   const comicRepo = new ComicRepository(storage.db)
   const comicStyles = new ComicStyleRepository(storage.db)
   const comics = new ComicGenService({
@@ -142,8 +155,9 @@ export async function apply(ctx: Context, config: Config = {}) {
     wechat,
     llm: host.llm,
   })
-  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, comics })
+  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks, comics })
   generationQueue.onTaskChange(() => {
+    storybooks.reconcile()
     comics.reconcile()
   })
 
@@ -513,6 +527,12 @@ export async function apply(ctx: Context, config: Config = {}) {
               return
             }
 
+            if (isStorybookRequest(body)) {
+              send('error', { message: '童话书生成必须使用专属接口' })
+              send('done', '')
+              return
+            }
+
             // Record this generation attempt (success or failure) for later review.
             task = tasks.start({
               kind: 'text',
@@ -698,6 +718,11 @@ export async function apply(ctx: Context, config: Config = {}) {
             return
           }
 
+          if (isStorybookRequest(body)) {
+            send('error', { message: '童话书生成必须使用专属接口' })
+            send('done', '')
+            return
+          }
           let task: ReturnType<TaskRepository['start']> | null = null
           try {
             const engine: 'llm' | 'comfyui' | 'remotion' =
@@ -865,7 +890,7 @@ export async function apply(ctx: Context, config: Config = {}) {
     )
 
     registerApiRoutes(
-      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, comics, comicRepo, analytics, wechat, buildImageGen, llm: host.llm },
+      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, storybooks, comics, comicRepo, analytics, wechat, buildImageGen, llm: host.llm },
       (path, methods, handler) => {
         disposers.push(
           webServer.register({
@@ -906,8 +931,10 @@ export async function apply(ctx: Context, config: Config = {}) {
     throw error
   }
 
+  storybooks.reconcile()
   comics.reconcile()
   generationQueue.start()
+  storybooks.reconcile()
   comics.reconcile()
 
   ctx.effect(() => () => {

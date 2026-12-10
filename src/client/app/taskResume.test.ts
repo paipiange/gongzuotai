@@ -27,6 +27,16 @@ function imageTask(input: Record<string, unknown>): TaskRecord {
 }
 
 describe('generation task resume routing', () => {
+  it('reopens the exact storybook and page instead of a generic image creation', () => {
+    expect(resolveTaskResume(imageTask({ origin: { kind: 'storybook', id: 'book-a', state: { pageId: 'page-a' } } }))).toEqual({ kind: 'storybook', bookId: 'book-a', pageId: 'page-a' })
+    expect(resolveTaskResume(imageTask({ origin: { kind: 'storybook', id: 'book-b', state: { operation: 'character' } } }))).toEqual({ kind: 'storybook', bookId: 'book-b', pageId: null })
+  })
+
+  it('handles text plans and malformed optional page ids without crossing studios', () => {
+    const task = { ...imageTask({ origin: { kind: 'storybook', id: 'book-a', state: { pageId: 42 } } }), kind: 'text' as const }
+    expect(resolveTaskResume(task)).toEqual({ kind: 'storybook', bookId: 'book-a', pageId: null })
+  })
+
   it('routes an explicitly tagged comic task back to the template center', () => {
     expect(isComicTemplateTask(imageTask({ templateKind: 'comic', templateName: 'Q 版情侣漫画' }))).toBe(true)
   })

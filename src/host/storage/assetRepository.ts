@@ -7,6 +7,11 @@ import type { StoragePaths } from './paths'
 import { resolvePrivatePath } from './paths'
 
 export type AssetKind = 'image' | 'file' | 'prompt' | 'document'
+export type PrivateAssetPurpose = 'source' | 'reference' | 'illustration' | 'audio'
+
+export function isPrivateAsset(asset: Pick<AssetRecord, 'privateBookId'> | null | undefined): boolean {
+  return asset?.privateBookId != null
+}
 
 export interface AssetRecord {
   id: string
@@ -19,9 +24,10 @@ export interface AssetRecord {
   height: number | null
   tags: string[]
   sourceCreationId: string | null
+  privateBookId: string | null
+  privatePurpose: PrivateAssetPurpose | null
   createdAt: string
   deletedAt: string | null
-  privateBookId?: string | null
 }
 
 export interface SaveAssetInput {
@@ -33,6 +39,8 @@ export interface SaveAssetInput {
   height?: number | null
   tags?: string[]
   sourceCreationId?: string | null
+  privateBookId?: string | null
+  privatePurpose?: PrivateAssetPurpose | null
 }
 
 interface AssetRow {
@@ -46,6 +54,8 @@ interface AssetRow {
   height: number | null
   tags_json: string
   source_creation_id: string | null
+  private_book_id: string | null
+  private_purpose: PrivateAssetPurpose | null
   created_at: string
   deleted_at: string | null
 }
@@ -61,6 +71,11 @@ export class AssetRepository {
   ) {}
 
   save(input: SaveAssetInput): AssetRecord {
+    if ((input.privatePurpose != null && input.privateBookId == null)
+      || (input.privateBookId != null && !input.privateBookId.trim())
+      || (input.privatePurpose != null && !['source', 'reference', 'illustration', 'audio'].includes(input.privatePurpose))) {
+      throw new Error('Invalid private asset ownership or purpose')
+    }
     const now = new Date().toISOString()
     const id = randomUUID()
     const extension = extensionFor(input.mimeType, input.name)
@@ -83,19 +98,26 @@ export class AssetRepository {
       height: input.height ?? null,
       tags: input.tags ?? [],
       sourceCreationId: input.sourceCreationId ?? null,
+      privateBookId: input.privateBookId ?? null,
+      privatePurpose: input.privatePurpose ?? null,
       createdAt: now,
       deletedAt: null,
     }
 
-    this.db.prepare(`
-      INSERT INTO assets (
-        id, kind, name, mime_type, relative_path, size_bytes, width, height,
-        tags_json, source_creation_id, created_at
-      ) VALUES (
-        @id, @kind, @name, @mimeType, @relativePath, @sizeBytes, @width, @height,
-        @tagsJson, @sourceCreationId, @createdAt
-      )
-    `).run({ ...record, tagsJson: JSON.stringify(record.tags) })
+    try {
+      this.db.prepare(`
+        INSERT INTO assets (
+          id, kind, name, mime_type, relative_path, size_bytes, width, height,
+          tags_json, source_creation_id, private_book_id, private_purpose, created_at
+        ) VALUES (
+          @id, @kind, @name, @mimeType, @relativePath, @sizeBytes, @width, @height,
+          @tagsJson, @sourceCreationId, @privateBookId, @privatePurpose, @createdAt
+        )
+      `).run({ ...record, tagsJson: JSON.stringify(record.tags) })
+    } catch (cause) {
+      unlinkSync(absolutePath)
+      throw cause
+    }
     return record
   }
 
@@ -115,7 +137,7 @@ export class AssetRepository {
     const q = query?.trim() ?? ''
     let sql = `
       SELECT * FROM assets
-      WHERE (@kind IS NULL OR kind = @kind) AND deleted_at IS NULL
+      WHERE (@kind IS NULL OR kind = @kind) AND deleted_at IS NULL AND private_book_id IS NULL
         AND (
           @q = ''
           OR name LIKE @qPattern ESCAPE '\\'
@@ -141,7 +163,7 @@ export class AssetRepository {
   listByCreation(creationId: string) {
     const rows = this.db.prepare(`
       SELECT * FROM assets
-      WHERE source_creation_id = ? AND deleted_at IS NULL
+      WHERE source_creation_id = ? AND deleted_at IS NULL AND private_book_id IS NULL
       ORDER BY created_at DESC
     `).all(creationId) as AssetRow[]
     return rows.map(mapAsset)
@@ -150,7 +172,7 @@ export class AssetRepository {
   listDeleted(limit = 100) {
     const rows = this.db.prepare(`
       SELECT * FROM assets
-      WHERE deleted_at IS NOT NULL
+      WHERE private_book_id IS NULL AND deleted_at IS NOT NULL
       ORDER BY deleted_at DESC
       LIMIT ?
     `).all(Math.min(Math.max(limit, 1), 500)) as AssetRow[]
@@ -160,32 +182,35 @@ export class AssetRepository {
   /** Soft-delete an asset (marks deleted_at, keeps the row and file on disk). */
   softDelete(id: string): boolean {
     const result = this.db.prepare(
-      'UPDATE assets SET deleted_at = @now WHERE id = @id AND deleted_at IS NULL',
+      'UPDATE assets SET deleted_at = @now WHERE id = @id AND deleted_at IS NULL AND private_book_id IS NULL',
     ).run({ id, now: new Date().toISOString() })
     return result.changes === 1
   }
 
   restore(id: string): boolean {
     return this.db.prepare(
-      'UPDATE assets SET deleted_at = NULL WHERE id = @id AND deleted_at IS NOT NULL',
+      'UPDATE assets SET deleted_at = NULL WHERE id = @id AND private_book_id IS NULL AND deleted_at IS NOT NULL',
     ).run({ id }).changes === 1
   }
 
   /**
    * Permanently delete an asset: removes the binary file from disk and the row
    * from the `assets` table (regardless of soft-delete state). Returns false if
-   * the asset does not exist.
+   * missing, referenced by a work/task, or the file cannot be removed.
    */
   hardDelete(id: string): boolean {
-    const asset = this.getById(id)
-    if (!asset) return false
-    const absolute = resolvePrivatePath(this.paths.root, asset.relativePath)
-    try {
-      if (existsSync(absolute)) unlinkSync(absolute)
-    } catch {
-      // File may be missing or momentarily locked; the DB row is still removed.
-    }
-    return this.db.prepare('DELETE FROM assets WHERE id = ?').run(id).changes === 1
+    return this.db.transaction(() => {
+      const asset = this.getById(id)
+      if (!asset || this.referencedAssetIds().has(id)) return false
+      const absolute = resolvePrivatePath(this.paths.root, asset.relativePath)
+      try {
+        if (existsSync(absolute)) unlinkSync(absolute)
+      } catch {
+        // Keep ownership if deletion fails, so private files remain reachable for cleanup.
+        return false
+      }
+      return this.db.prepare('DELETE FROM assets WHERE id = ?').run(id).changes === 1
+    }).immediate()
   }
 
   /**
@@ -194,7 +219,7 @@ export class AssetRepository {
    */
   purgeDeleted(): { count: number; freedBytes: number } {
     const rows = this.db.prepare(
-      'SELECT id, size_bytes FROM assets WHERE deleted_at IS NOT NULL',
+      'SELECT id, size_bytes FROM assets WHERE private_book_id IS NULL AND deleted_at IS NOT NULL',
     ).all() as Array<{ id: string; size_bytes: number }>
     let count = 0
     let freedBytes = 0
@@ -210,7 +235,7 @@ export class AssetRepository {
   /** Count soft-deleted assets and their total bytes (does not delete). */
   countDeleted(): { count: number; freedBytes: number } {
     const rows = this.db.prepare(
-      'SELECT size_bytes FROM assets WHERE deleted_at IS NOT NULL',
+      'SELECT size_bytes FROM assets WHERE private_book_id IS NULL AND deleted_at IS NOT NULL',
     ).all() as Array<{ size_bytes: number }>
     return {
       count: rows.length,
@@ -222,7 +247,7 @@ export class AssetRepository {
     const rows = this.db.prepare(`
       SELECT kind, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
       FROM assets
-      WHERE deleted_at IS NULL
+      WHERE private_book_id IS NULL AND deleted_at IS NULL
       GROUP BY kind
     `).all() as Array<{ kind: AssetKind; count: number; bytes: number }>
     const byKind: Record<AssetKind, { count: number; bytes: number }> = {
@@ -242,10 +267,10 @@ export class AssetRepository {
   findDuplicateStats(): { groupCount: number; duplicateCount: number; duplicateBytes: number } {
     const candidates = this.db.prepare(`
       SELECT * FROM assets
-      WHERE deleted_at IS NULL AND size_bytes > 0
+      WHERE private_book_id IS NULL AND deleted_at IS NULL AND size_bytes > 0
         AND size_bytes IN (
           SELECT size_bytes FROM assets
-          WHERE deleted_at IS NULL AND size_bytes > 0
+          WHERE private_book_id IS NULL AND deleted_at IS NULL AND size_bytes > 0
           GROUP BY size_bytes HAVING COUNT(*) > 1
         )
       ORDER BY size_bytes, created_at
@@ -270,12 +295,8 @@ export class AssetRepository {
     }
   }
 
-  /**
-   * Find orphan image assets: non-deleted images that are not referenced by any
-   * creation cover nor by the graphic studio session pages. These are typically
-   * left behind when a generation finishes after the user navigated away.
-   */
-  listOrphans(): { ids: string[]; freedBytes: number } {
+  /** Keep live works, task payloads/results and retained storybook history safe from cleanup. */
+  private referencedAssetIds(): Set<string> {
     const referenced = new Set<string>()
     const coverRows = this.db.prepare(
       'SELECT cover_asset_id FROM creations WHERE cover_asset_id IS NOT NULL',
@@ -287,9 +308,9 @@ export class AssetRepository {
       for (const row of rows) referenced.add(row.cover_asset_id)
     }
 
-    const taskRows = this.db.prepare('SELECT input_json, result_json FROM tasks').all() as Array<{ input_json: string; result_json: string }>
+    const taskRows = this.db.prepare('SELECT input_json, result_json, queue_payload_json FROM tasks').all() as Array<{ input_json: string; result_json: string; queue_payload_json: string | null }>
     for (const row of taskRows) {
-      for (const json of [row.input_json, row.result_json]) {
+      for (const json of [row.input_json, row.result_json, row.queue_payload_json ?? '']) {
         for (const match of json.matchAll(/"([0-9a-f-]{36})"/g)) {
           if (match[1]) referenced.add(match[1])
         }
@@ -305,6 +326,13 @@ export class AssetRepository {
       }
     }
 
+    // Includes storybook history/export snapshots, even when the owning book is soft-deleted.
+    const tables = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'storybooks' OR name GLOB 'storybook_*')").all() as Array<{ name: string }>
+    for (const { name } of tables) {
+      const rows = this.db.prepare(`SELECT * FROM "${name.replace(/"/g, '""')}"`).all()
+      for (const match of JSON.stringify(rows).matchAll(/"([0-9a-f-]{36})"/g)) referenced.add(match[1])
+    }
+
     // Protect assets referenced by active (non-deleted) comic projects, panels, styles, and characters.
     const comicTables = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'comic_*'").all() as Array<{ name: string }>
     for (const { name } of comicTables) {
@@ -318,8 +346,13 @@ export class AssetRepository {
       const rows = this.db.prepare(sql).all()
       for (const match of JSON.stringify(rows).matchAll(/"([0-9a-f-]{36})"/g)) referenced.add(match[1])
     }
+    return referenced
+  }
+
+  listOrphans(): { ids: string[]; freedBytes: number } {
+    const referenced = this.referencedAssetIds()
     const imageRows = this.db.prepare(
-      "SELECT id, size_bytes FROM assets WHERE kind = 'image' AND deleted_at IS NULL AND source_creation_id IS NULL",
+      "SELECT id, size_bytes FROM assets WHERE kind = 'image' AND deleted_at IS NULL AND private_book_id IS NULL AND source_creation_id IS NULL",
     ).all() as Array<{ id: string; size_bytes: number }>
     const ids: string[] = []
     let freedBytes = 0
@@ -335,7 +368,7 @@ export class AssetRepository {
   /** Replace an asset's tag list. Returns true if the asset exists. */
   updateTags(id: string, tags: string[]): boolean {
     const result = this.db.prepare(
-      'UPDATE assets SET tags_json = @tagsJson WHERE id = @id AND deleted_at IS NULL',
+      'UPDATE assets SET tags_json = @tagsJson WHERE id = @id AND deleted_at IS NULL AND private_book_id IS NULL',
     ).run({ id, tagsJson: JSON.stringify(tags ?? []) })
     return result.changes === 1
   }
@@ -357,6 +390,8 @@ function mapAsset(row: AssetRow): AssetRecord {
     height: row.height,
     tags: parseArray(row.tags_json),
     sourceCreationId: row.source_creation_id,
+    privateBookId: row.private_book_id,
+    privatePurpose: row.private_purpose,
     createdAt: row.created_at,
     deletedAt: row.deleted_at,
   }
@@ -377,6 +412,8 @@ function extensionFor(mimeType: string, name: string): string {
   if (known === 'jpeg' || known === 'jpg') return '.jpg'
   if (known === 'webp') return '.webp'
   if (known === 'svg+xml' || known === 'svg') return '.svg'
+  if (known === 'mpeg' || known === 'mp3') return '.mp3'
+  if (known === 'wav' || known === 'x-wav' || known === 'wave') return '.wav'
   const match = name.match(/\.[a-zA-Z0-9]+$/)
   return match ? match[0].toLowerCase() : '.bin'
 }

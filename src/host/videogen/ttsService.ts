@@ -28,6 +28,93 @@ export const ZH_VOICES: { id: string; label: string }[] = [
   { id: 'zh-CN-YunjianNeural', label: '云健（男·激情）' },
 ]
 
+/** 常用英文音色速查（供童话书英文朗读复用）。 */
+export const EN_VOICES: { id: string; label: string }[] = [
+  { id: 'en-US-JennyNeural', label: 'Jenny (EN · Warm)' },
+  { id: 'en-US-AnaNeural', label: 'Ana (EN · Storyteller)' },
+  { id: 'en-US-GuyNeural', label: 'Guy (EN · Friendly)' },
+]
+
+/** 检查是否已找到 edge-tts 独立可执行文件（模块方式需实际执行验证）。 */
+export function hasEdgeTtsExecutable(): boolean {
+  const bin = locateEdgeTts()
+  return bin?.kind === 'exe'
+}
+
+/**
+ * 独立逐页合成接口（供童话书 P2 复用，支持语速与 AbortSignal 取消）。
+ */
+export async function synthesizeEdgeTtsBuffer(options: {
+  text: string
+  voice: string
+  rate?: number
+  proxy?: string
+  signal?: AbortSignal
+}): Promise<{ data: Buffer; mimeType: 'audio/mpeg'; durationMs: number }> {
+  const bin = locateEdgeTts()
+  if (!bin) throw new Error('未检测到 edge-tts，请先安装 Python 包 edge-tts')
+  const trimmed = options.text.trim()
+  if (!trimmed) throw new Error('朗读文本不能为空')
+  const workDir = join(tmpdir(), `paipiange-edge-page-${Date.now()}-${Math.floor(Math.random() * 1e6)}`)
+  mkdirSync(workDir, { recursive: true })
+  const mediaPath = join(workDir, 'page.mp3')
+  const rateNum = Number.isFinite(options.rate) ? Math.min(1.2, Math.max(0.8, options.rate!)) : 1.0
+  const pct = Math.round((rateNum - 1) * 100)
+  const rateArg = `${pct >= 0 ? '+' : ''}${pct}%`
+  const args = [
+    ...bin.args,
+    '--text', trimmed,
+    '--voice', options.voice,
+    '--rate', rateArg,
+    '--write-media', mediaPath,
+    '--no-progress',
+  ]
+  if (options.proxy) args.push('--proxy', options.proxy)
+
+  try {
+    const result = await new Promise<{ code: number; stderr: string }>((resolve, reject) => {
+      let stderr = ''
+      let settled = false
+      const proc = spawn(bin.cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], shell: false })
+      const onAbort = () => {
+        if (!settled) {
+          settled = true
+          try { proc.kill() } catch { /* ignore */ }
+          reject(new Error('TTS 合成已取消'))
+        }
+      }
+      if (options.signal?.aborted) { onAbort(); return }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true
+          try { proc.kill() } catch { /* ignore */ }
+          reject(new Error('Edge TTS 合成超时'))
+        }
+      }, 60_000)
+      proc.stderr.on('data', (d) => { stderr += String(d); if (stderr.length > 2000) stderr = stderr.slice(-2000) })
+      proc.on('error', (err) => {
+        if (!settled) { settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); reject(err) }
+      })
+      proc.on('close', (code) => {
+        if (!settled) { settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); resolve({ code: code ?? -1, stderr }) }
+      })
+    })
+    if (result.code !== 0 || !existsSync(mediaPath)) {
+      throw new Error(`Edge TTS 合成失败（exit ${result.code}）：${result.stderr.slice(-240) || '请确认已安装 edge-tts 且网络可达'}`)
+    }
+    const durationSec = await probeDurationSec(mediaPath)
+    const data = readFileSync(mediaPath)
+    if (data.byteLength < 64) throw new Error('Edge TTS 返回空音频')
+    return { data, mimeType: 'audio/mpeg', durationMs: Math.round(durationSec * 1000) }
+  } finally {
+    try {
+      const { rmSync } = await import('node:fs')
+      rmSync(workDir, { recursive: true, force: true })
+    } catch { /* ignore */ }
+  }
+}
+
 /** 合成结果：音频路径 + 时长（秒） + 字幕 srt 路径（可空）。 */
 export interface TtsClip {
   audioPath: string
