@@ -8,6 +8,13 @@
 
 面向 DeepSeek Harness 的本地优先 AI 内容创作工作台。当前已打通原生插件入口、AI 文字/图片/本地视频生成、持久化后台任务、素材与备份、公众号漫画、发布历史和待发布清单。
 
+## 网盘下载
+
+GitHub 访问不便时，可通过夸克网盘获取源码压缩包：
+
+- 夸克网盘：[gongzuotai-v0.3.13.zip（源码）](https://pan.quark.cn/s/133dc99621de)
+- 插件安装包（tgz）见 [Releases](https://github.com/paipiange/gongzuotai/releases)
+
 ## 快速开始
 
 ### 安装（作为 Harness 插件）
