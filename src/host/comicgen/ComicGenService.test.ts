@@ -7,6 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { apply } from '../index'
 import { composePanelChineseText } from './ComicCompositor'
+import { findPdfBrowser } from '../storybook/StorybookExportService'
 import { applyComfyWorkflowMapping, validateComfyApiWorkflow } from '../imagegen/ComfyUIProvider'
 import { ImageGenService } from '../imagegen/ImageGenService'
 import { WechatPublishService } from '../publish/WechatPublishService'
@@ -382,11 +383,17 @@ describe('Comic Studio Host Integration (real temp SQLite + explicit mock provid
         placement: 'bottom',
       })
       expect(composed.data.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toBe(true)
-      expect(composed.renderedText).toBe(true)
-      expect(composed.height).toBeGreaterThan(500)
+      if (findPdfBrowser()) {
+        expect(composed.renderedText).toBe(true)
+        expect(composed.height).toBeGreaterThan(500)
+      } else {
+        expect(composed.renderedText).toBe(false)
+        expect(composed.warning).toContain('未检测到本机 Edge/Chrome')
+        expect(composed.height).toBe(500)
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       pluginCleanup()
     }
-  })
+  }, 30_000)
 })

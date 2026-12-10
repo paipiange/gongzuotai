@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import type { ComicDialogue, ComicTextPlacement } from '../../shared/comic/types'
 import { wrapChineseText } from '../../shared/comic/validation'
 import { findPdfBrowser } from '../storybook/StorybookExportService'
+import { createBrowserWebSocket } from '../lib/cdp-websocket'
 
 export interface ComposePanelTextInput {
   rawImageBytes: Buffer
@@ -369,7 +370,7 @@ async function renderHtmlToPngViaCdp(opts: {
     const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
     if (!pageTarget?.webSocketDebuggerUrl) throw new Error('未找到无头浏览器页面调试目标')
 
-    const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    const ws = createBrowserWebSocket(pageTarget.webSocketDebuggerUrl)
     let nextId = 1
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>()
     const send = (method: string, params: Record<string, unknown> = {}) =>

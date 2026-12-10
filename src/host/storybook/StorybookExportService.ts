@@ -20,6 +20,7 @@ import type { ExportService } from '../storage/exportService'
 import type { StoragePaths } from '../storage/paths'
 import { resolvePrivatePath } from '../storage/paths'
 import type { StorybookRepository } from '../storage/StorybookRepository'
+import { createBrowserWebSocket, type BrowserWebSocket } from '../lib/cdp-websocket'
 
 const MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024
 const PDF_TIMEOUT_MS = 60_000
@@ -104,13 +105,13 @@ function loadBundledOflFonts(): Map<string, Buffer> {
 }
 
 class MinimalCdpClient {
-  private ws: WebSocket
+  private ws: BrowserWebSocket
   private nextId = 1
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>()
   private ready: Promise<void>
 
   constructor(wsUrl: string) {
-    this.ws = new WebSocket(wsUrl)
+    this.ws = createBrowserWebSocket(wsUrl)
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener('open', () => resolve())
       this.ws.addEventListener('error', (err) => reject(err))

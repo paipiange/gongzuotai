@@ -4,7 +4,7 @@
  * 借鉴 dsh-video-workbench 的 HTML5 引擎：启动无头 Edge/Chrome，通过 Chrome
  * DevTools Protocol (CDP) 打开动画页面，逐帧调用 `window.__seekToFrame(n)` 定位，
  * 再用 `Page.captureScreenshot` 抓 JPEG，所有帧顺序写入一个 MJPEG 流文件，交给
- * FFmpeg 合成。仅依赖 Node 内置能力（node:http、node:child_process、原生 WebSocket）。
+ * FFmpeg 合成。仅依赖 Node 内置能力（node:http、node:child_process）与 ws。
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -12,16 +12,17 @@ import { existsSync, mkdirSync, openSync, writeSync, closeSync, readFileSync } f
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createServer, type Server } from 'node:http'
+import { createBrowserWebSocket, type BrowserWebSocket } from '../lib/cdp-websocket'
 
-/** CDP 请求/响应封装，用 Node 原生 WebSocket。 */
+/** CDP 请求/响应封装，用 ws 包的浏览器风格 WebSocket。 */
 class CdpClient {
-  private ws: WebSocket
+  private ws: BrowserWebSocket
   private nextId = 1
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>()
   private ready: Promise<void>
 
   constructor(wsUrl: string) {
-    this.ws = new WebSocket(wsUrl)
+    this.ws = createBrowserWebSocket(wsUrl)
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener('open', () => resolve())
       this.ws.addEventListener('error', (e) => reject(e))
