@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.15] - 2026-12-10
+
+### 修复
+
+- **修复 DSH 默认供应链门控下更新失败**：将运行时依赖 `ws` 的版本范围由 `^8.23.2` 放宽为 `^8.18.0`，避免刚发布不足 24 小时的 `ws@8.23.2` 触发 pnpm 10 `minimumReleaseAge`（`ERR_PNPM_NO_MATURE_MATCHING_VERSION`）导致其他机器更新回滚。
+
 ## [0.3.14] - 2026-12-10
 
 ### 新增
