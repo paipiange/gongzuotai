@@ -20,9 +20,10 @@ export function findFfmpeg(): FfmpegBin {
     'C:/ffmpeg/bin',
     'C:/Program Files/ffmpeg/bin',
   ]
-  const ffmpegExe = 'ffmpeg.exe'
-  const ffprobeExe = 'ffprobe.exe'
-  const pathDirs = (process.env.PATH ?? '').split(';')
+  const exeExt = process.platform === 'win32' ? '.exe' : ''
+  const ffmpegExe = `ffmpeg${exeExt}`
+  const ffprobeExe = `ffprobe${exeExt}`
+  const pathDirs = (process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':')
   for (const dir of [...pathDirs, ...candidates]) {
     if (!dir) continue
     if (existsSync(join(dir, ffmpegExe))) {
