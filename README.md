@@ -8,13 +8,13 @@
 
 > A local-first AI content studio running as a DeepSeek Harness plugin — copywriting, images, video and Q-version comics for WeChat / Xiaohongshu / Zhihu / Toutiao, from idea to publish.
 
-面向 DeepSeek Harness 的本地优先 AI 内容创作工作台。当前已打通原生插件入口、AI 文字/图片/本地视频生成、持久化后台任务、素材与备份、公众号漫画、发布历史和待发布清单。
+面向 DeepSeek Harness 的本地优先 AI 内容创作工作台。当前已打通原生插件入口、AI 文字/图片创作、手绘漫画工坊、专属童话书工坊、持久化后台任务、模板与提示词库、素材与备份、发布管理与工具羊毛。
 
 ## 网盘下载
 
 GitHub 访问不便时，可通过夸克网盘获取源码压缩包：
 
-- 夸克网盘：[gongzuotai-v0.3.13.zip（源码）](https://pan.quark.cn/s/133dc99621de)
+- 夸克网盘：[gongzuotai 源码压缩包](https://pan.quark.cn/s/133dc99621de)
 - 插件安装包（tgz）见 [Releases](https://github.com/paipiange/gongzuotai/releases)
 
 ## 快速开始
@@ -24,15 +24,15 @@ GitHub 访问不便时，可通过夸克网盘获取源码压缩包：
 **新机器首选：dsh 插件命令，务必钉版本号**
 
 ```bash
-dsh plugin add dsh-paipiange@0.3.7
+dsh plugin add dsh-paipiange@0.3.16
 ```
 
 也可在 Harness 插件市场（Plugin Market）搜索 `dsh-paipiange` 一键安装，或手动在 profile 的
-`package.json` 声明 `"dsh-paipiange": "0.3.7"`。
+`package.json` 声明 `"dsh-paipiange": "0.3.16"`。
 
 > ⚠️ **四个必踩的坑，务必规避：**
 >
-> **1. 一定要钉版本号 `@0.3.7`，不要裸包名或 `^0.2.0`。** pnpm 的 `minimumReleaseAge`
+> **1. 一定要钉版本号 `@0.3.16`，不要裸包名或 `^0.2.0`。** pnpm 的 `minimumReleaseAge`
 > （默认 24 小时）会过滤「发布不足 24 小时」的版本，裸包名/范围会静默回退到旧版
 > （0.2.0~0.2.3 的 `better-sqlite3` 是强依赖，缺 Python 时触发 `node-gyp` 编译失败）。
 > 只有 0.2.6+ 彻底移除了 better-sqlite3 依赖（vendor 内置二进制），安装期零编译。
@@ -47,7 +47,7 @@ dsh plugin add dsh-paipiange@0.3.7
 > 与 dsh 按 entry 名「paipiange」对账时 id 错配，会导致侧边栏 tab 不显示、插件无描述。
 > 请优先安装 `dsh-paipiange`（id 与包名一致，正常显示）。
 >
-> **4. 旧版已 deprecate，但挡不住 minimumReleaseAge 门控，还是得钉 `@0.3.7`。**
+> **4. 旧版已 deprecate，但挡不住 minimumReleaseAge 门控，还是得钉 `@0.3.16`。**
 >
 > 若希望裸包名也能始终装到最新版，可在 Harness profile 的 `pnpm-workspace.yaml` 关闭
 > 发布年龄门控：
@@ -79,24 +79,19 @@ bash scripts/deploy.sh
 
 - Harness Host / Client 双端源码骨架与 `cordis.patch.yml`。
 - 产品品牌统一为“拍片哥工作台”，内部标识统一为 `paipiange`。
-- 参考图核心布局：内部侧栏、顶部工具条、Hero、灵感卡、分类筛选、快捷创作、精选模板与真实记录空态。
-- AI 文章、图片、视频、标题、营销文案、小红书工作台界面。
-- 素材、分析、发布、灵感、提示词库、记录、设置页面。
-- 提示词库：内置 1,686 条公开图片提示词（含 GPT-Image-2 案例分类），支持搜索、分类、复制与一键带入图像工作台；配图按需从 paipiange.com 懒加载，失败/离线时降级为文字卡片。数据由 `scripts/sync-prompt-library.mjs` 从 ai_prompt_ppg 同步。
-- 页面导航、侧栏折叠、移动抽屉、搜索、灵感切换、Toast、表单校验反馈。
-- 文章、标题、营销、小红书和图片工作台可保存用户手动输入的草稿；刷新后仍保留在当前浏览器。
-- 首页最近创作、侧栏最近创作、记录搜索、继续编辑、归档、恢复与永久删除。
-- 本地待发布清单和基于真实草稿状态的数据统计；不自动登录或发布到第三方平台。
-- 手动草稿复制与 Markdown 导出；不会把固定样例冒充 AI 生成结果。
-- Host 侧 SQLite v1 schema、跨平台私有数据目录、参数化创作仓库、版本快照、软删除/恢复与一致性备份。
-- SQLite 使用真实临时数据库测试；视频类型在仓库层也会被拒绝，不会写入任务或创作记录。
-- 视频双引擎：Remotion + Three.js 本地渲染（vendor 自 dsh-video-workbench，MIT），一站式出片含字幕、音乐、数字人与多引擎 TTS；另保留 ComfyUI 出帧方案。
-- 未配置模型时不伪造 AI 结果。
-- 375px 至桌面宽度的响应式适配、键盘焦点与减少动画支持。
-- SQLite 持久化生成队列：跨页面/重启继续、并发限制、优先级、暂停/继续/取消、指数退避自动重试。
-- Q 版情侣漫画支持多图批量、图中文字、统一进度与耗时记录，并可同步微信公众号草稿或导出贴图包。
-- 发布管理保存操作历史、微信 `media_id`、失败原因、重试次数、状态刷新、版本快照与发布前检查。
-- 真实插件 `apply()` 端到端回归覆盖 Harness 鉴权、路由、SQLite、生成队列重启恢复与发布导出。
+- 精简分组侧栏导航：按「创作 / 资源与资产 / 运营与发现」分为 3 组 8 项一级入口，保留「手绘漫画 / 专属童话书」独立入口，将「模板中心 / 提示词库 / 灵感中心」「创作记录 / 素材库」「发布管理 / 数据分析」收拢为页内二级 Tab，底部提供「设置中心 / 关于」紧凑入口。
+- 首页暖棕金国风工作台：顶部工具条、轮播 Hero（含「在线更新」快捷检查按钮）、灵感卡、分类筛选、快捷创作、精选模板与真实最近创作记录。
+- AI 文章、图片、标题、营销文案、小红书工作台界面，支持本地草稿自动保存与断点恢复。
+- **手绘漫画工坊**：支持文字、图片、图文一键生成中文手绘漫画，内置 12 款画风预设与自定义画风管理、分镜编辑、中文排版合成、ZIP 导出与公众号草稿同步，并支持在线生图、ComfyUI 自定义工作流映射及本地生图串行队列（`SerialGate`）。
+- **专属童话书工坊**：4 步引导创建、6 款本地主题封面、角色参考图锁定、全屏灯箱、翻页阅读器、双语翻译、本地/在线/自定义 HTTP TTS 配音、离线有声包及图文合成 PNG/PDF/HTML/ZIP 导出。
+- **模板中心、提示词库与素材库**：模板中心支持两步确认删除模板并即时同步首页；提示词库内置 1,686 条公开图片提示词（含 GPT-Image-2 案例分类），支持一键带入图像工作台；首页轮播与素材库支持 `Ctrl+V` 粘贴传图。
+- **工具羊毛与关于页**：内置软件/网站/福利聚合页与「关于」页，支持 GitHub 仓库夸克网盘下载及限制仓库彩蛋解锁。
+- **自定义 TTS 与多后端管理**：设置中心支持多模型后端配置、ChatGPT2API 号池预设，以及 OpenAI 兼容 / 自定义 HTTP TTS 语音后端配置与连通性测试。
+- 页面导航、侧栏折叠、移动抽屉、搜索、灵感切换、Toast、表单校验反馈、375px 至桌面宽度响应式适配、键盘焦点与减少动画支持。
+- 首页最近创作、创作记录搜索、继续编辑、归档、恢复与永久删除；手动草稿复制与 Markdown 导出，未配置模型时不伪造 AI 结果。
+- 本地待发布清单和基于真实草稿状态的数据统计；发布管理保存操作历史、微信 `media_id`、失败原因、重试次数、状态刷新、版本快照与发布前检查。
+- Host 侧 SQLite v13 schema（支持从 `v0.3.13` 等旧库无损自动迁移）、跨平台私有数据目录、持久化生成队列（跨页面/重启继续、并发限制、暂停/继续/取消、指数退避重试）与一致性备份恢复。
+- 真实插件 `apply()` 端到端回归覆盖 Harness 鉴权、路由、SQLite 迁移、生成队列重启恢复、童话书与手绘漫画完整链路。
 
 ## 界面预览
 
@@ -114,7 +109,7 @@ bash scripts/deploy.sh
 
 ## 当前边界
 
-- 视频生成走本地 Remotion + Three.js 渲染，或 ComfyUI 出帧；不接付费文生视频供应商。
+- 视频创作入口已引导至独立开源插件 [dsh-video-workbench](https://github.com/Merziller/dsh-video-workbench)，不调用付费文生视频供应商。
 - 微信公众号只同步到草稿箱；最终群发仍由用户在公众号后台确认。
 - 为保护隐私，发布重试不会把图片 Base64 或第三方凭证写入数据库；已处理的图片仅在当前面板会话内缓存，用于失败后免重传的断点重试，关闭面板即释放。
 
@@ -127,11 +122,12 @@ pnpm dev
 
 本地预览页只用于 UI 开发，不替代 Harness 原生插件入口。
 
-提示词库数据更新（ai_prompt_ppg 变更后）执行一次同步并提交数据改动：
+站内静态数据同步（`ai_prompt_ppg` 变更后按需执行并提交数据改动）：
 
 ```bash
-node scripts/sync-prompt-library.mjs --source <ai_prompt_ppg 仓库目录>
-# 或从线上站点同步：node scripts/sync-prompt-library.mjs --online
+pnpm sync:prompts        # 同步提示词库（支持 --source <目录> 或 --online）
+pnpm sync:welfare        # 同步工具羊毛数据集
+pnpm sync:about:github   # 同步关于页 GitHub 仓库列表（保留夸克网盘链接映射）
 ```
 
 安装、升级与卸载见 [docs/install.md](./docs/install.md)。
@@ -188,9 +184,9 @@ UI 验收同时覆盖 1280×774、390×844 和减少动画模式。开发预览�
 </details>
 
 <details>
-<summary>视频渲染用的是什么，会不会调用付费文生视频？</summary>
+<summary>AI 视频生成怎么用，会不会调用付费文生视频？</summary>
 
-视频走本地 Remotion + Three.js 渲染，或 ComfyUI 出帧后 FFmpeg 合成，全程本地出片，不调用付费文生视频供应商。注意 Remotion 采用双重许可，3 人以上营利性公司需自行评估 Company License，见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+自 `v0.3.9` 起内置 AI 视频生成已下线，点击视频入口会引导使用独立的本地渲染开源插件 [dsh-video-workbench](https://github.com/Merziller/dsh-video-workbench)，不调用付费文生视频供应商。相关第三方组件许可见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 </details>
 
 <details>
