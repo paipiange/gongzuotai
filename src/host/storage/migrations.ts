@@ -643,9 +643,20 @@ export function getSchemaVersion(db: Database.Database) {
 }
 
 export function migrateDatabase(db: Database.Database) {
-  const currentVersion = getSchemaVersion(db)
+  let currentVersion = getSchemaVersion(db)
   if (currentVersion > latestSchemaVersion) {
     throw new Error(`Database schema ${currentVersion} is newer than supported schema ${latestSchemaVersion}`)
+  }
+
+  // v0.3.13 shipped comic-studio-v1 at schema version 9 without storybook tables.
+  // When upgrading a v0.3.13 database (user_version = 9, no `storybooks` table),
+  // rewind the effective version to 8 so migrations v9..v12 create all storybook
+  // tables cleanly and v13 (CREATE TABLE IF NOT EXISTS comic_*) preserves existing comic data.
+  if (currentVersion === 9) {
+    const hasStorybooks = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'storybooks'").get()
+    if (!hasStorybooks) {
+      currentVersion = 8
+    }
   }
 
   for (const migration of migrations) {

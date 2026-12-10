@@ -8,7 +8,7 @@ import { TaskRepository } from './taskRepository'
 import { StorybookRepository } from './StorybookRepository'
 import { defaultStorybookSettings } from '../../shared/storybook/presets'
 import { PaipiangeDatabase } from './database'
-import { getSchemaVersion, latestSchemaVersion } from './migrations'
+import { getSchemaVersion, latestSchemaVersion, migrateDatabase } from './migrations'
 import { resolvePrivatePath } from './paths'
 
 const temporaryRoots: string[] = []
@@ -181,6 +181,81 @@ describe('Host SQLite storage', () => {
     expect(() => resolvePrivatePath(root, 'nested/../../outside.txt')).toThrow()
     expect(() => resolvePrivatePath(root, 'C:\\private.txt')).toThrow()
     expect(resolvePrivatePath(root, 'media/example.txt')).toBe(join(root, 'media', 'example.txt'))
+  })
+
+  it('upgrades a v0.3.13 database (user_version=9 with comic tables, no storybooks) cleanly to latest', async () => {
+    // Build a v13 DB first, then drop storybook tables + assets private columns and rewind to v9
+    // to faithfully mirror a live v0.3.13 database with existing templates, assets, and comic projects.
+    const storage = await openTemporaryStorage()
+    const dbPath = storage.paths.database
+    try {
+      storage.db.prepare(
+        `INSERT INTO assets (id, kind, name, mime_type, relative_path, size_bytes, width, height, tags_json, created_at)
+         VALUES ('asset-keep', 'image', 'comic-cover.png', 'image/png', 'media/images/keep.png', 4, 1, 1, '["comic"]', '2026-12-09T00:00:00Z')`,
+      ).run()
+      storage.db.prepare(
+        `INSERT INTO templates (id, category, name, description, cover_asset_id, prompt_template, fields_json, is_builtin, created_at, updated_at)
+         VALUES ('tpl-keep', '通用', '保留模板', 'desc', NULL, 'prompt', '[]', 0, '2026-12-09T00:00:00Z', '2026-12-09T00:00:00Z')`,
+      ).run()
+      storage.db.prepare(
+        `INSERT INTO comic_projects (id, title, status, created_at, updated_at)
+         VALUES ('comic-keep', '保留漫画', 'draft', '2026-12-09T00:00:00Z', '2026-12-09T00:00:00Z')`,
+      ).run()
+    } finally {
+      storage.close()
+    }
+
+    const raw = new Database(dbPath)
+    try {
+      raw.pragma('foreign_keys = OFF')
+      for (const table of [
+        'storybook_reader_state',
+        'storybook_page_audio',
+        'storybook_page_translations',
+        'storybook_exports',
+        'storybook_page_revisions',
+        'storybook_task_links',
+        'storybook_pages',
+        'storybook_characters',
+        'storybooks',
+      ]) {
+        raw.exec(`DROP TABLE IF EXISTS ${table}`)
+      }
+      raw.exec(`
+        CREATE TABLE assets_v0313 (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK(kind IN ('image','file','prompt','document')),
+          name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          relative_path TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          width INTEGER,
+          height INTEGER,
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          source_creation_id TEXT REFERENCES creations(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          deleted_at TEXT
+        );
+        INSERT INTO assets_v0313 (id, kind, name, mime_type, relative_path, size_bytes, width, height, tags_json, source_creation_id, created_at, deleted_at)
+          SELECT id, kind, name, mime_type, relative_path, size_bytes, width, height, tags_json, source_creation_id, created_at, deleted_at FROM assets;
+        DROP TABLE assets;
+        ALTER TABLE assets_v0313 RENAME TO assets;
+        CREATE INDEX idx_assets_created ON assets(deleted_at, created_at DESC);
+        PRAGMA user_version = 9;
+      `)
+      raw.pragma('foreign_keys = ON')
+
+      migrateDatabase(raw)
+
+      expect(getSchemaVersion(raw)).toBe(latestSchemaVersion)
+      expect(raw.pragma('foreign_key_check')).toEqual([])
+      expect(raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'storybooks'").get()).toBeTruthy()
+      expect(raw.prepare("SELECT title FROM comic_projects WHERE id = 'comic-keep'").get()).toEqual({ title: '保留漫画' })
+      expect(raw.prepare("SELECT name FROM templates WHERE id = 'tpl-keep'").get()).toEqual({ name: '保留模板' })
+      expect(raw.prepare("SELECT id FROM assets WHERE id = 'asset-keep'").get()).toEqual({ id: 'asset-keep' })
+    } finally {
+      raw.close()
+    }
   })
 })
 

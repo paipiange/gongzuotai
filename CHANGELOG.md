@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 格式，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.16] - 2026-12-10
+
+### 修复
+
+- **修复从 v0.3.13 升级启动崩溃回滚**：`v0.3.13` 将 `comic-studio-v1` 写入了 schema `v9`（不含 `storybooks` 表），升级到包含童话书的新版时会跳过 `v9: storybook-p0` 直接执行 `v10` 导致 `no such table: storybook_pages` 并触发 DSH 自动回滚。现已在 `migrateDatabase` 中加入 `v0.3.13` 兼容桥接并补充回归测试，无损保留原有模板、素材和漫画数据并补齐童话书表结构。
+
 ## [0.3.15] - 2026-12-10
 
 ### 修复
