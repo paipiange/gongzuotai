@@ -38,7 +38,7 @@ const QUARK_DRIVE_LINKS = {
   nvzhuang: 'https://pan.quark.cn/s/a914f76fac0b',
   'uncensored-nsfw-ai-zh': 'https://pan.quark.cn/s/8f3bfe06be85',
   'ai-pose-gallery-zh': 'https://pan.quark.cn/s/eba182fb00f8',
-  gongzuotai: 'https://pan.quark.cn/s/36b24962c658',
+  gongzuotai: 'https://pan.quark.cn/s/133dc99621de#/list/share',
   xiaojiejie: 'https://pan.quark.cn/s/60354ccca65b',
   desktopdance: 'https://pan.quark.cn/s/56814a96451c',
   x_view_post_history: 'https://pan.quark.cn/s/1645dc5943cb',

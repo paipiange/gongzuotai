@@ -57,7 +57,7 @@ export const githubProjects: GithubProjectRecord[] = [
     "language": "TypeScript",
     "url": "https://github.com/paipiange/gongzuotai",
     "siteUrl": null,
-    "quarkUrl": "https://pan.quark.cn/s/36b24962c658",
+    "quarkUrl": "https://pan.quark.cn/s/133dc99621de#/list/share",
     "isFork": false,
     "nsfw": false
   },

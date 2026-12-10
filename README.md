@@ -3,6 +3,8 @@
 [![CI](https://github.com/paipiange/gongzuotai/actions/workflows/ci.yml/badge.svg)](https://github.com/paipiange/gongzuotai/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![npm](https://img.shields.io/npm/v/dsh-paipiange.svg)](https://www.npmjs.com/package/dsh-paipiange)
+[![官网](https://img.shields.io/badge/官网-paipiange.com-d4a24c)](https://paipiange.com)
+[![LINUX DO](https://img.shields.io/badge/LINUX%20DO-社区-orange)](https://linux.do/)
 
 > A local-first AI content studio running as a DeepSeek Harness plugin — copywriting, images, video and Q-version comics for WeChat / Xiaohongshu / Zhihu / Toutiao, from idea to publish.
 
@@ -209,3 +211,8 @@ UI 验收同时覆盖 1280×774、390×844 和减少动画模式。开发预览�
 - 想贡献代码请先读 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 - 发现漏洞请查看 [SECURITY.md](./SECURITY.md)。
 - 第三方依赖许可见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+
+## 友情链接
+
+- **拍片哥AI 官网**：[paipiange.com](https://paipiange.com)
+- **LINUX DO 社区**：[![LINUX DO](https://img.shields.io/badge/LINUX%20DO-社区-orange)](https://linux.do/)
