@@ -437,7 +437,8 @@ export function GzhStudioPage({
           themeId: caps.prefs?.themeId ?? '',
           generateImages: caps.prefs?.generateImages ?? current.generateImages,
           imageCount: caps.prefs?.imageCount ?? current.imageCount,
-          coverMode: caps.prefs?.coverMode ?? current.coverMode,
+          // 新建创作始终默认「AI 生成封面」，不被历史项目的「暂不生成」覆盖
+          coverMode: 'generate',
           reviewMode: caps.prefs?.reviewMode ?? current.reviewMode,
           textBackendId: caps.prefs?.textBackendId ?? '',
           imageBackendId: caps.prefs?.imageBackendId ?? '',
