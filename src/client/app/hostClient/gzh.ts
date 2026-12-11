@@ -8,16 +8,20 @@ import type {
   GzhCapabilities,
   GzhCreateInput,
   GzhCustomStyle,
+  GzhCustomTheme,
   GzhHotTopicResult,
   GzhProjectDetail,
   GzhProjectRecord,
   GzhQualityReport,
   GzhStep,
+  GzhThemeId,
+  GzhThemeInfo,
+  GzhThemeTokens,
   GzhWechatSyncRecord,
 } from '../../../shared/gzh/types'
 import { apiFetch, BASE, HostError } from './client'
 
-export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult, GzhCustomStyle }
+export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult, GzhCustomStyle, GzhCustomTheme, GzhThemeId, GzhThemeInfo, GzhThemeTokens }
 
 export interface GzhRevisionConflict {
   errorCode: 'REVISION_CONFLICT'
@@ -119,6 +123,50 @@ export async function downloadGzhCustomStyle(id: string, name: string): Promise<
   URL.revokeObjectURL(url)
 }
 
+/** 全部排版主题（内置 + 自定义）。 */
+export async function getGzhThemes(): Promise<GzhThemeInfo[]> {
+  const data = await apiFetch<{ themes: GzhThemeInfo[] }>(`.gzh.themes`)
+  return data.themes
+}
+
+/** 从 JSON token 导入自定义排版主题。 */
+export async function importGzhThemeJson(name: string, tokens: GzhThemeTokens): Promise<GzhCustomTheme> {
+  const data = await apiFetch<{ theme: GzhCustomTheme }>(`.gzh.themes`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'json', name, tokens }),
+  })
+  return data.theme
+}
+
+/** 从授权参考页面提取并保存排版主题（page=URL 抓取 / html=粘贴页面 HTML）。 */
+export async function learnGzhThemeFromPage(input: { name?: string; url?: string; html?: string }): Promise<{ theme: GzhCustomTheme; notes: string[] }> {
+  const mode = input.url ? 'page' : 'html'
+  const data = await apiFetch<{ theme: GzhCustomTheme; notes?: string[] }>(`.gzh.themes`, {
+    method: 'POST',
+    body: JSON.stringify({ mode, name: input.name, url: input.url, html: input.html }),
+  })
+  return { theme: data.theme, notes: data.notes ?? [] }
+}
+
+/** 实时预览：按主题 id 或草稿 token 渲染样例文章。 */
+export async function previewGzhTheme(input: { id?: string; tokens?: GzhThemeTokens }): Promise<string> {
+  const data = await apiFetch<{ html: string }>(`.gzh.theme.preview`, {
+    method: 'POST',
+    body: JSON.stringify({ id: input.id, tokens: input.tokens }),
+  })
+  return data.html
+}
+
+export async function deleteGzhTheme(id: string): Promise<boolean> {
+  try {
+    const data = await apiFetch<{ ok: boolean }>(`.gzh.theme.delete?id=${encodeURIComponent(id)}`, { method: 'POST' })
+    return data.ok === true
+  } catch (cause) {
+    if (cause instanceof HostError && cause.status === 404) return false
+    throw cause
+  }
+}
+
 export async function createGzhProject(input: GzhCreateInput): Promise<GzhProjectRecord> {
   const data = await apiFetch<{ project: GzhProjectRecord }>(`.gzh.projects`, {
     method: 'POST',
@@ -191,7 +239,7 @@ export function retryGzhStep(id: string, step?: GzhStep): Promise<GzhProjectReco
 export async function patchGzhArticle(
   id: string,
   expectedRevision: number,
-  patch: { title?: string; digest?: string; author?: string; markdown?: string; themeId?: 'paipiange' | 'olive' | 'brief' },
+  patch: { title?: string; digest?: string; author?: string; markdown?: string; themeId?: GzhThemeId },
 ): Promise<GzhProjectDetail> {
   const data = await apiFetchDetailed<{ project: GzhProjectDetail }>(`.gzh.article?id=${encodeURIComponent(id)}`, {
     method: 'PATCH',

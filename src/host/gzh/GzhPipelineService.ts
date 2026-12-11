@@ -5,6 +5,7 @@ import type {
   GzhCapabilities,
   GzhCreateInput,
   GzhCustomStyle,
+  GzhCustomTheme,
   GzhOutline,
   GzhProjectDetail,
   GzhProjectRecord,
@@ -13,10 +14,12 @@ import type {
   GzhStep,
   GzhStyleId,
   GzhThemeId,
+  GzhThemeInfo,
+  GzhThemeTokens,
   GzhTitleCandidate,
 } from '../../shared/gzh/types'
 import { GZH_STEPS, GZH_STEP_LABELS, GZH_THEME_NAMES, defaultThemeForStyle } from '../../shared/gzh/types'
-import { isCustomStyleId, validateGzhCreateInput, validateGzhArticlePatch } from '../../shared/gzh/validation'
+import { GZH_BUILTIN_THEME_IDS, isCustomStyleId, isCustomThemeId, isThemeId, validateGzhArticlePatch, validateGzhCreateInput, validateGzhThemeName, validateGzhThemeTokens } from '../../shared/gzh/validation'
 import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from '../queue/GenerationQueue'
 import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
 import type { AssetRepository } from '../storage/assetRepository'
@@ -33,6 +36,7 @@ import { runGzhTextPrompt, resolveGzhTextBackend } from './textBackend'
 import { fetchSourcePage } from './ResearchService'
 import { fetchHotTopics, type HotTopicResult, type HotTopicWindow } from './HotTopicProvider'
 import { extractStyleProfile, validateStyleArticle } from './StyleProfiler'
+import { extractThemeTokensFromHtml, fetchPublicHtml, themeNameFromPage, THEME_HTML_PASTE_MAX_BYTES } from './ThemeLearner'
 import {
   RULE_VERSION,
   SAFETY_SYSTEM,
@@ -49,7 +53,7 @@ import {
 } from './PromptRegistry'
 import { runQualityValidation, scoreTitle4Dim } from './QualityValidator'
 import { blocksToMarkdown, blocksToPlainText, countCjk, countImageBlocks, markdownToBlocks } from './ArticleService'
-import { inlineImageAssetIds, renderArticleHtml } from './ThemeRenderer'
+import { GZH_THEMES, inlineImageAssetIds, mergeThemeTokens, renderArticleHtml, renderThemeSampleHtml, themeFromTokens, type GzhRenderTheme } from './ThemeRenderer'
 
 /** 阻塞节点失败 → 项目进入 needs_attention；非阻塞节点失败 → 继续下一节点。 */
 const BLOCKING_STEPS = new Set<GzhStep>(['research', 'topic', 'outline', 'write', 'render'])
@@ -133,6 +137,7 @@ export class GzhPipelineService {
         textModel: config.textModel,
         imageBackendId: config.imageBackendId,
         imageModel: config.imageModel,
+        themeId: config.themeId,
       },
     })
     if (config.sourceUrls.length > 0) this.deps.repo.addSourceUrls(project.id, config.sourceUrls)
@@ -315,7 +320,7 @@ export class GzhPipelineService {
     const project = this.requireProject(projectId)
     const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
     if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
-    const html = renderArticleHtml({ themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
+    const html = renderArticleHtml({ theme: this.resolveThemeOf(revision.themeId), themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
     const style = this.resolveStyleOf(project.config.styleId)
     const report = runQualityValidation({
       title: revision.title,
@@ -347,6 +352,7 @@ export class GzhPipelineService {
 
     entries.push({ name: 'article.md', data: encoder.encode(`# ${revision.title}\n\n${revision.digest ? `> ${revision.digest}\n\n` : ''}${blocksToMarkdown(revision.blocks)}\n`) })
     const html = renderArticleHtml({
+      theme: this.resolveThemeOf(revision.themeId),
       themeId: revision.themeId,
       blocks: revision.blocks,
       assetUrl: (assetId) => this.assetToDataUrl(assetId) ?? '',
@@ -397,7 +403,7 @@ export class GzhPipelineService {
       if (!dataUrl) throw new GzhError('正文存在缺失的配图素材，请重新生成配图后再同步', 'PUBLISH_UNCERTAIN', 409)
       return { dataUrl }
     })
-    const contentHtml = renderArticleHtml({ themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
+    const contentHtml = renderArticleHtml({ theme: this.resolveThemeOf(revision.themeId), themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
     const result = await this.deps.wechat.createArticleDraft({
       title: revision.title,
       author: revision.author,
@@ -474,6 +480,93 @@ export class GzhPipelineService {
     return this.deps.repo.getCustomStyle(id)
   }
 
+  // ---------- P1.3 排版主题（JSON token 导入 / 授权参考页提取 / 实时预览） ----------
+
+  /** 全部主题：内置三套 + 自定义（自定义附 isCustom 标记，名尾不加后缀由 UI 区分）。 */
+  listThemes(): GzhThemeInfo[] {
+    return [
+      ...GZH_BUILTIN_THEME_IDS.map((id) => ({
+        id,
+        name: GZH_THEME_NAMES[id],
+        tokens: {
+          textColor: GZH_THEMES[id].textColor,
+          headingColor: GZH_THEMES[id].headingColor,
+          accent: GZH_THEMES[id].accent,
+          cardBg: GZH_THEMES[id].cardBg,
+          bodySize: GZH_THEMES[id].bodySize,
+          lineHeight: GZH_THEMES[id].lineHeight,
+        },
+      })),
+      ...this.deps.repo.listCustomThemes().map((theme) => ({
+        id: theme.id,
+        name: theme.name,
+        isCustom: true,
+        tokens: mergeThemeTokens(theme.tokens),
+      })),
+    ]
+  }
+
+  private saveCustomTheme(name: string, tokens: GzhThemeTokens): GzhCustomTheme {
+    const now = new Date().toISOString()
+    const theme: GzhCustomTheme = { id: `custom:${randomUUID()}`, name, tokens, createdAt: now, updatedAt: now }
+    this.deps.repo.upsertCustomTheme(theme)
+    return theme
+  }
+
+  /** 从 JSON token 导入自定义主题（严格白名单校验，未知字段拒绝）。 */
+  importThemeJson(input: { name?: string; tokens: unknown }): GzhCustomTheme {
+    const nameChecked = validateGzhThemeName(input?.name)
+    if (!nameChecked.ok) throw new GzhError(nameChecked.error ?? '主题名称无效', 'PLAN_INVALID', 400)
+    const checked = validateGzhThemeTokens(input?.tokens)
+    if (!checked.ok || !checked.value) throw new GzhError(checked.error ?? '主题 token 无效', 'PLAN_INVALID', 400)
+    return this.saveCustomTheme(nameChecked.value!, checked.value)
+  }
+
+  /** 从授权参考页面提取并保存主题（URL 抓取走 SSRF 防护；粘贴 HTML 直接解析，均不执行脚本）。 */
+  async learnThemeFromPage(input: { name?: string; url?: string; html?: string }, signal?: AbortSignal): Promise<{ theme: GzhCustomTheme; notes: string[] }> {
+    const url = typeof input?.url === 'string' ? input.url.trim() : ''
+    const pasted = typeof input?.html === 'string' ? input.html : ''
+    if (url && pasted) throw new GzhError('页面地址与粘贴的 HTML 只能二选一', 'PLAN_INVALID', 400)
+    if (!url && !pasted) throw new GzhError('请提供参考页面地址或粘贴页面 HTML', 'PLAN_INVALID', 400)
+    const html = url ? await fetchPublicHtml(url, signal) : pasted.slice(0, THEME_HTML_PASTE_MAX_BYTES)
+    const { tokens, notes } = extractThemeTokensFromHtml(html)
+    const baseName = typeof input?.name === 'string' && input.name.trim() ? input.name.trim() : (themeNameFromPage(html) ?? '参考排版')
+    const nameChecked = validateGzhThemeName(baseName)
+    if (!nameChecked.ok) throw new GzhError(nameChecked.error ?? '主题名称无效', 'PLAN_INVALID', 400)
+    const theme = this.saveCustomTheme(nameChecked.value!, tokens)
+    return { theme, notes }
+  }
+
+  /** 实时预览：按已存主题 id 或草稿 token 渲染样例文章。 */
+  previewTheme(input: { id?: string; tokens?: unknown }): { html: string; name: string; id: string } {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    if (id) {
+      if (!isThemeId(id)) throw new GzhError('不支持的排版主题', 'PLAN_INVALID', 400)
+      const theme = this.resolveThemeOf(id)
+      return { html: renderThemeSampleHtml(theme), name: theme.name, id: theme.id }
+    }
+    const checked = validateGzhThemeTokens(input?.tokens)
+    if (!checked.ok || !checked.value) throw new GzhError(checked.error ?? '主题 token 无效', 'PLAN_INVALID', 400)
+    const theme = themeFromTokens('custom:preview', '预览主题', checked.value)
+    return { html: renderThemeSampleHtml(theme), name: '暂存预览', id: 'custom:preview' }
+  }
+
+  deleteCustomTheme(id: string): boolean {
+    if (!isCustomThemeId(id)) throw new GzhError('内置主题不可删除', 'PLAN_INVALID', 400)
+    return this.deps.repo.deleteCustomTheme(id)
+  }
+
+  /** 解析渲染主题：内置查表；自定义从仓库读，被删除时给可操作错误。 */
+  resolveThemeOf(themeId: GzhThemeId): GzhRenderTheme {
+    const builtin = GZH_THEMES[themeId]
+    if (builtin) return builtin
+    const custom = this.deps.repo.getCustomTheme(themeId)
+    if (!custom) {
+      throw new GzhError('所选排版主题已被删除，请在正文编辑的「排版主题」中重新选择并保存', 'PLAN_INVALID', 400)
+    }
+    return themeFromTokens(custom.id, custom.name, custom.tokens)
+  }
+
   /** 解析风格定义：内置按表查；自定义从仓库读，被删除时给可操作错误。 */
   private resolveStyleOf(styleId: GzhStyleId): GzhStyleDefinition {
     if (!isCustomStyleId(styleId)) return styleDefinitionOf(styleId)
@@ -506,7 +599,7 @@ export class GzhPipelineService {
           minCjk: style.minCjk, maxCjk: style.maxCjk,
         })),
       ],
-      themes: (Object.keys(GZH_THEME_NAMES) as GzhThemeId[]).map((id) => ({ id, name: GZH_THEME_NAMES[id] })),
+      themes: this.listThemes().map((theme) => ({ id: theme.id, name: theme.isCustom ? `${theme.name}（自定义）` : theme.name, isCustom: theme.isCustom, tokens: theme.tokens })),
       prefs: this.deps.repo.listProjects('', undefined, 1, 0)[0]?.config ?? null,
     }
   }
@@ -521,13 +614,19 @@ export class GzhPipelineService {
       ?? this.latestSucceededStepAnyRevision(projectId, 'topic')
     let renderedHtml: string | null = null
     if (revision) {
-      renderedHtml = renderArticleHtml({
-        themeId: revision.themeId,
-        blocks: revision.blocks,
-        assetUrl: (assetId) => `/api/paipiange.asset?id=${encodeURIComponent(assetId)}`,
-        title: revision.title,
-        author: revision.author,
-      })
+      try {
+        renderedHtml = renderArticleHtml({
+          theme: this.resolveThemeOf(revision.themeId),
+          themeId: revision.themeId,
+          blocks: revision.blocks,
+          assetUrl: (assetId) => `/api/paipiange.asset?id=${encodeURIComponent(assetId)}`,
+          title: revision.title,
+          author: revision.author,
+        })
+      } catch (cause) {
+        // 自定义主题被删除时预览退化为空，状态区给出可操作错误
+        if (!(cause instanceof GzhError)) throw cause
+      }
     }
     return {
       ...project,
@@ -680,7 +779,7 @@ export class GzhPipelineService {
         }
         repo.upsertRevision(project.id, inputRevision, {
           title: project.title, digest: outline.summary, author: '拍片哥',
-          markdown, blocks, themeId: defaultThemeForStyle(config.styleId),
+          markdown, blocks, themeId: config.themeId ?? defaultThemeForStyle(config.styleId),
           ruleVersion: RULE_VERSION, humanized: false, wordCount: cjk,
         })
         repo.updateProject(project.id, { wordCount: cjk })
@@ -763,6 +862,7 @@ export class GzhPipelineService {
           }
         }
         const html = renderArticleHtml({
+          theme: this.resolveThemeOf(revision.themeId),
           themeId: revision.themeId, blocks, inlineImageTokens: true, title: revision.title, author: revision.author,
         })
         return { html, wordCount: revision.wordCount, blockCount: blocks.length, themeId: revision.themeId }

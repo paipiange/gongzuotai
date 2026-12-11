@@ -8,8 +8,8 @@ export type GzhMode = 'simple' | 'professional'
 /** 文章风格（生成口径），字数区间见 PromptRegistry 中的 STYLE_DEFINITIONS。 */
 export type GzhStyleId = 'paipiange' | 'olive' | 'brief' | 'tool_review' | 'deep' | `custom:${string}`
 
-/** 排版主题（渲染口径）：拍片哥简洁 / 橄榄手记 / 原生清爽。 */
-export type GzhThemeId = 'paipiange' | 'olive' | 'brief'
+/** 排版主题（渲染口径）：内置三套 + P1.3 自定义主题（custom:<uuid>）。 */
+export type GzhThemeId = 'paipiange' | 'olive' | 'brief' | `custom:${string}`
 
 export type GzhReviewMode = 'auto' | 'manual'
 export type GzhCoverMode = 'generate' | 'first-image' | 'none'
@@ -158,6 +158,8 @@ export interface GzhCreateInput {
   textModel?: string
   imageBackendId?: string
   imageModel?: string
+  /** 排版主题（缺省按风格映射）；仅影响排版渲染，不重写正文。 */
+  themeId?: GzhThemeId
   idempotencyKey?: string
 }
 
@@ -216,13 +218,20 @@ export interface GzhWechatSyncRecord {
   createdAt: string
 }
 
+export interface GzhThemeInfo {
+  id: GzhThemeId
+  name: string
+  isCustom?: boolean
+  tokens?: GzhThemeTokens
+}
+
 export interface GzhCapabilities {
   textOk: boolean
   textMode: 'direct' | 'harness' | null
   textModel: string
   imageBackends: Array<{ id: string; name: string; kind: string }>
   styles: Array<{ id: GzhStyleId; name: string; description: string; minCjk: number; maxCjk: number }>
-  themes: Array<{ id: GzhThemeId; name: string }>
+  themes: GzhThemeInfo[]
   prefs: GzhProjectConfig | null
 }
 
@@ -272,6 +281,42 @@ export interface GzhCustomStyle {
   visual: string
   /** 结尾习惯。 */
   endingHabit: string
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * P1.3 排版主题 token：仅允许有限白名单字段（颜色/字体/字号/行距/字距/版式开关）。
+ * 全部字段可选，缺省继承内置「拍片哥简洁」；不导入任意 CSS/JS。
+ */
+export interface GzhThemeTokens {
+  /** 正文字体族（单行，无引号/反斜杠，防微信 style 清洗与注入）。 */
+  font?: string
+  /** 标题衬线字体族。 */
+  serif?: string
+  /** 正文字号，如 '15px'（12~20px）。 */
+  bodySize?: string
+  /** 行高倍数，如 '1.9'（1.2~2.6）。 */
+  lineHeight?: string
+  /** 字距，如 '0.2px'（0~2px）。 */
+  letterSpacing?: string
+  textColor?: string
+  headingColor?: string
+  lightColor?: string
+  borderColor?: string
+  accent?: string
+  cardBg?: string
+  subCardBg?: string
+  /** 原生清爽风（无框小标题大留白）vs 刊物风（序号+细线小标题）。 */
+  native?: boolean
+  serifHeadings?: boolean
+}
+
+/** P1.3 自定义排版主题（仅存 token，不存参考页面原文）。 */
+export interface GzhCustomTheme {
+  id: GzhThemeId
+  name: string
+  tokens: GzhThemeTokens
   createdAt: string
   updatedAt: string
 }

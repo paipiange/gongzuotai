@@ -78,6 +78,44 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
     })
   }))
 
+  // ---------- P1.3 排版主题 ----------
+
+  register('/api/paipiange.gzh.themes', ['GET', 'POST'], async (request) => wrap(async () => {
+    if (request.method === 'GET') {
+      return json({ themes: gzh.listThemes() })
+    }
+    const body = await bodyOf(request)
+    const mode = body.mode
+    if (mode === 'json') {
+      const theme = gzh.importThemeJson({ name: typeof body.name === 'string' ? body.name : undefined, tokens: body.tokens !== undefined ? body.tokens : body.json })
+      return json({ theme })
+    }
+    if (mode === 'page' || mode === 'html') {
+      const name = typeof body.name === 'string' ? body.name : undefined
+      const url = typeof body.url === 'string' ? body.url : undefined
+      const html = typeof body.html === 'string' ? body.html : undefined
+      const result = await gzh.learnThemeFromPage({ name, url, html })
+      return json({ theme: result.theme, notes: result.notes })
+    }
+    return error('未知的主题导入方式，可选：json（JSON token）/ page（参考页地址）/ html（粘贴页面 HTML）')
+  }))
+
+  register('/api/paipiange.gzh.theme.preview', ['POST'], async (request) => wrap(async () => {
+    const body = await bodyOf(request)
+    const preview = gzh.previewTheme({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      tokens: body.tokens !== undefined ? body.tokens : undefined,
+    })
+    return json({ html: preview.html, name: preview.name, id: preview.id })
+  }))
+
+  register('/api/paipiange.gzh.theme.delete', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少主题 id')
+    if (!gzh.deleteCustomTheme(id)) return error('主题不存在或已删除', 404)
+    return json({ ok: true })
+  }))
+
   register('/api/paipiange.gzh.projects', ['GET', 'POST'], async (request) => wrap(async () => {
     if (request.method === 'POST') {
       const body = await bodyOf(request)

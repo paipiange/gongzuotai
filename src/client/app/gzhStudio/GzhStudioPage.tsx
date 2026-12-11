@@ -10,19 +10,24 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhCustomStyle, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep } from '../../../shared/gzh/types'
+import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhCustomStyle, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep, type GzhThemeId, type GzhThemeInfo, type GzhThemeTokens } from '../../../shared/gzh/types'
 import {
   archiveGzhProject,
   createGzhProject,
   deleteGzhCustomStyle,
   deleteGzhProject,
+  deleteGzhTheme,
   downloadGzhCustomStyle,
   getGzhCapabilities,
   getGzhCustomStyles,
   getGzhHotTopics,
+  getGzhThemes,
   importGzhCustomStyle,
+  importGzhThemeJson,
+  learnGzhThemeFromPage,
   listBackends,
   listGzhProjects,
+  previewGzhTheme,
   type Backend,
 } from '../hostClient'
 import { fetchTophubNodes } from '../hostClient/library'
@@ -77,6 +82,7 @@ export function GzhStudioPage({
     sourceUrls: '',
     mode: 'simple' as GzhCreateInput['mode'],
     styleId: 'paipiange' as GzhCreateInput['styleId'],
+    themeId: '' as '' | GzhThemeId,
     generateImages: true,
     imageCount: 4,
     coverMode: 'generate' as GzhCreateInput['coverMode'],
@@ -195,6 +201,182 @@ export function GzhStudioPage({
     }
   }
 
+  // 自定义排版主题面板状态（P1.3）
+  const [themeOpen, setThemeOpen] = useState(false)
+  const [themeTab, setThemeTab] = useState<'json' | 'page'>('json')
+  const [themeList, setThemeList] = useState<GzhThemeInfo[]>([])
+  const [themeLoaded, setThemeLoaded] = useState(false)
+  const [themeName, setThemeName] = useState('')
+  const [themeJsonText, setThemeJsonText] = useState('')
+  const [themePageUrl, setThemePageUrl] = useState('')
+  const [themePageHtml, setThemePageHtml] = useState('')
+  const [themeBusy, setThemeBusy] = useState(false)
+  const [themeMsg, setThemeMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const [themeNotes, setThemeNotes] = useState<string[]>([])
+  const [themePreviewHtml, setThemePreviewHtml] = useState<string | null>(null)
+  const [themePreviewLabel, setThemePreviewLabel] = useState('')
+
+  const syncThemeCapabilities = (themes: GzhThemeInfo[]) => {
+    setThemeList(themes)
+    setCapabilities((caps) => caps ? {
+      ...caps,
+      themes: themes.map((t) => ({ id: t.id, name: t.isCustom ? `${t.name}（自定义）` : t.name, isCustom: t.isCustom, tokens: t.tokens })),
+    } : caps)
+  }
+
+  const ensureThemes = async () => {
+    if (themeLoaded) return
+    setThemeLoaded(true)
+    try {
+      const themes = await getGzhThemes()
+      syncThemeCapabilities(themes)
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '加载排版主题失败' })
+    }
+  }
+
+  const parseDraftThemeJson = (): GzhThemeTokens | null => {
+    const raw = themeJsonText.trim()
+    if (!raw) {
+      setThemeMsg({ kind: 'error', text: '请先粘贴 JSON token' })
+      return null
+    }
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setThemeMsg({ kind: 'error', text: 'JSON 必须是键值对对象，例如 {"accent":"#b97e47","bodySize":"15px"}' })
+        return null
+      }
+      return parsed as GzhThemeTokens
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: `JSON 解析失败：${cause instanceof Error ? cause.message : String(cause)}` })
+      return null
+    }
+  }
+
+  const importThemeFromJson = async () => {
+    if (themeBusy) return
+    const tokens = parseDraftThemeJson()
+    if (!tokens) return
+    setThemeBusy(true)
+    setThemeMsg(null)
+    setThemeNotes([])
+    try {
+      const saved = await importGzhThemeJson(themeName.trim(), tokens)
+      const latest = await getGzhThemes()
+      syncThemeCapabilities(latest)
+      setForm((f) => ({ ...f, themeId: saved.id }))
+      setThemeName('')
+      setThemeJsonText('')
+      setThemeMsg({ kind: 'ok', text: `已保存主题「${saved.name}」并自动选用，可在下方查看实时预览。` })
+      const html = await previewGzhTheme({ id: saved.id }).catch(() => null)
+      if (html) {
+        setThemePreviewHtml(html)
+        setThemePreviewLabel(saved.name)
+      }
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '主题导入失败' })
+    } finally {
+      setThemeBusy(false)
+    }
+  }
+
+  const previewDraftThemeJson = async () => {
+    if (themeBusy) return
+    const tokens = parseDraftThemeJson()
+    if (!tokens) return
+    setThemeBusy(true)
+    setThemeMsg(null)
+    try {
+      const html = await previewGzhTheme({ tokens })
+      setThemePreviewHtml(html)
+      setThemePreviewLabel(themeName.trim() || '草稿 token 预览')
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '预览失败' })
+    } finally {
+      setThemeBusy(false)
+    }
+  }
+
+  const learnThemePage = async () => {
+    if (themeBusy) return
+    const url = themePageUrl.trim()
+    const htmlInput = themePageHtml.trim()
+    if (!url && !htmlInput) {
+      setThemeMsg({ kind: 'error', text: '请填写参考页地址，或粘贴页面 HTML（二选一）' })
+      return
+    }
+    if (url && htmlInput) {
+      setThemeMsg({ kind: 'error', text: '参考页地址与粘贴 HTML 只能二选一，请清空其中一项' })
+      return
+    }
+    setThemeBusy(true)
+    setThemeMsg(null)
+    setThemeNotes([])
+    try {
+      const { theme, notes } = await learnGzhThemeFromPage({
+        name: themeName.trim() || undefined,
+        url: url || undefined,
+        html: htmlInput || undefined,
+      })
+      const latest = await getGzhThemes()
+      syncThemeCapabilities(latest)
+      setForm((f) => ({ ...f, themeId: theme.id }))
+      setThemeNotes(notes)
+      setThemeName('')
+      setThemePageUrl('')
+      setThemePageHtml('')
+      setThemeMsg({ kind: 'ok', text: `已提取并保存主题「${theme.name}」，已自动选用。` })
+      const html = await previewGzhTheme({ id: theme.id }).catch(() => null)
+      if (html) {
+        setThemePreviewHtml(html)
+        setThemePreviewLabel(theme.name)
+      }
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '参考页提取失败' })
+    } finally {
+      setThemeBusy(false)
+    }
+  }
+
+  const previewThemeById = async (theme: GzhThemeInfo) => {
+    if (themeBusy) return
+    setThemeBusy(true)
+    setThemeMsg(null)
+    try {
+      const html = await previewGzhTheme({ id: theme.id })
+      setThemePreviewHtml(html)
+      setThemePreviewLabel(theme.name)
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '加载预览失败' })
+    } finally {
+      setThemeBusy(false)
+    }
+  }
+
+  const removeCustomTheme = async (theme: GzhThemeInfo) => {
+    if (!window.confirm(`确定删除自定义排版主题「${theme.name}」吗？已按此主题排版的项目会提示重新选择主题。`)) return
+    setThemeBusy(true)
+    setThemeMsg(null)
+    try {
+      const ok = await deleteGzhTheme(theme.id)
+      const latest = await getGzhThemes()
+      syncThemeCapabilities(latest)
+      setForm((f) => (f.themeId === theme.id ? { ...f, themeId: '' } : f))
+      if (!ok) setThemeMsg({ kind: 'error', text: '主题不存在或已删除' })
+      else onToast(`已删除主题「${theme.name}」`, 'success')
+    } catch (cause) {
+      setThemeMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '删除主题失败' })
+    } finally {
+      setThemeBusy(false)
+    }
+  }
+
+  const resetDefaultTheme = () => {
+    setForm((f) => ({ ...f, themeId: '' }))
+    onToast('已恢复默认排版主题（按文章风格自动选择）', 'success')
+  }
+
   const loadAll = useCallback(async () => {
     try {
       const [caps, bks, list] = await Promise.all([
@@ -213,6 +395,7 @@ export function GzhStudioPage({
           ...current,
           mode: caps.prefs?.mode ?? current.mode,
           styleId: caps.prefs?.styleId ?? current.styleId,
+          themeId: caps.prefs?.themeId ?? '',
           generateImages: caps.prefs?.generateImages ?? current.generateImages,
           imageCount: caps.prefs?.imageCount ?? current.imageCount,
           coverMode: caps.prefs?.coverMode ?? current.coverMode,
@@ -273,6 +456,7 @@ export function GzhStudioPage({
         sourceUrls,
         mode: form.mode,
         styleId: form.styleId,
+        themeId: form.themeId || undefined,
         generateImages: form.generateImages,
         imageCount: form.imageCount,
         coverMode: form.coverMode,
@@ -593,6 +777,161 @@ export function GzhStudioPage({
                 )}
               </div>
 
+              <div className="pa-gzh__theme">
+                <button
+                  type="button"
+                  className="pa-gzh__btn pa-gzh__btn--sm"
+                  aria-expanded={themeOpen}
+                  onClick={() => { setThemeOpen((v) => !v); void ensureThemes() }}
+                >
+                  排版主题管理{themeOpen ? '收起' : '展开'}{(() => {
+                    const count = (themeLoaded ? themeList : (capabilities?.themes ?? [])).filter((t) => t.isCustom).length
+                    return count > 0 ? `（${count}）` : ''
+                  })()}
+                </button>
+                {themeOpen && (
+                  <div className="pa-gzh__theme-panel">
+                    <p className="pa-gzh__custom-note">
+                      导入 JSON token 或从授权参考页提取样式；仅抽取颜色、字体、字号与行距等有限 token，<strong>不执行页面脚本、不复制整页样式</strong>。
+                    </p>
+                    <div className="pa-gzh__theme-tabs">
+                      <div className="pa-gzh__segmented" aria-label="主题导入方式">
+                        <button type="button" data-active={themeTab === 'json'} onClick={() => { setThemeTab('json'); setThemeMsg(null) }}>JSON 导入</button>
+                        <button type="button" data-active={themeTab === 'page'} onClick={() => { setThemeTab('page'); setThemeMsg(null) }}>参考页提取</button>
+                      </div>
+                      <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={resetDefaultTheme}>恢复默认</button>
+                    </div>
+
+                    <input
+                      className="pa-gzh__input"
+                      value={themeName}
+                      onChange={(event) => setThemeName(event.target.value)}
+                      placeholder={themeTab === 'json' ? '主题名称（1~12 字，例如：暖金刊物）' : '主题名称（可选，留空按页面标题推导）'}
+                      maxLength={24}
+                      aria-label="排版主题名称"
+                    />
+
+                    {themeTab === 'json' ? (
+                      <>
+                        <textarea
+                          className="pa-gzh__input pa-gzh__theme-textarea"
+                          rows={4}
+                          value={themeJsonText}
+                          onChange={(event) => setThemeJsonText(event.target.value)}
+                          placeholder={'{"textColor":"#2c3e50","headingColor":"#8c5a2b","accent":"#d35400","cardBg":"#faf6ee","bodySize":"15px","lineHeight":"1.85"}'}
+                          aria-label="排版主题 JSON token"
+                        />
+                        <div className="pa-gzh__custom-actions">
+                          <button type="button" className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary" onClick={() => void importThemeFromJson()} disabled={themeBusy}>
+                            {themeBusy ? '处理中…' : '导入并保存主题'}
+                          </button>
+                          <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={() => void previewDraftThemeJson()} disabled={themeBusy}>
+                            预览草稿
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          className="pa-gzh__input"
+                          value={themePageUrl}
+                          onChange={(event) => setThemePageUrl(event.target.value)}
+                          placeholder="授权参考页 URL（https://…，与下方粘贴 HTML 二选一）"
+                          aria-label="参考页地址"
+                        />
+                        <textarea
+                          className="pa-gzh__input pa-gzh__theme-textarea"
+                          rows={3}
+                          value={themePageHtml}
+                          onChange={(event) => setThemePageHtml(event.target.value)}
+                          placeholder="或直接粘贴已获授权的页面 HTML 片段（仅提取行内样式 token）…"
+                          aria-label="参考页 HTML"
+                        />
+                        <div className="pa-gzh__custom-actions">
+                          <button type="button" className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary" onClick={() => void learnThemePage()} disabled={themeBusy}>
+                            {themeBusy ? '提取中…' : '提取并保存主题'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    {themeMsg && (
+                      <p className={themeMsg.kind === 'ok' ? 'pa-gzh__custom-msg pa-gzh__custom-msg--ok' : 'pa-gzh__custom-msg pa-gzh__custom-msg--err'} role={themeMsg.kind === 'error' ? 'alert' : 'status'}>
+                        {themeMsg.text}
+                      </p>
+                    )}
+
+                    {themeNotes.length > 0 && (
+                      <p className="pa-gzh__custom-note">本次提取到的 token：{themeNotes.join(' · ')}</p>
+                    )}
+
+                    {themePreviewHtml && (
+                      <div className="pa-gzh__theme-preview-box">
+                        <div className="pa-gzh__theme-preview-head">
+                          <span>实时预览：{themePreviewLabel}</span>
+                          <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={() => setThemePreviewHtml(null)}>关闭预览</button>
+                        </div>
+                        <iframe
+                          className="pa-gzh__theme-preview"
+                          title={`排版主题预览：${themePreviewLabel}`}
+                          sandbox=""
+                          srcDoc={themePreviewHtml}
+                        />
+                      </div>
+                    )}
+
+                    {(themeLoaded ? themeList : (capabilities?.themes ?? [])).length > 0 && (
+                      <ul className="pa-gzh__custom-list">
+                        {(themeLoaded ? themeList : (capabilities?.themes ?? [])).map((theme) => (
+                          <li key={theme.id} className="pa-gzh__custom-item pa-gzh__theme-item" data-selected={form.themeId === theme.id ? 'true' : undefined}>
+                            <div className="pa-gzh__theme-meta">
+                              <span className="pa-gzh__custom-name">
+                                {theme.name}
+                                {theme.isCustom && <em>自定义</em>}
+                                {form.themeId === theme.id && <em>当前已选</em>}
+                              </span>
+                              <span className="pa-gzh__theme-swatches">
+                                {[
+                                  { label: '标题色', color: theme.tokens?.headingColor },
+                                  { label: '强调色', color: theme.tokens?.accent },
+                                  { label: '正文色', color: theme.tokens?.textColor },
+                                  { label: '底色', color: theme.tokens?.cardBg },
+                                ].filter((s): s is { label: string; color: string } => Boolean(s.color)).map((swatch) => (
+                                  <span
+                                    key={swatch.label}
+                                    className="pa-gzh__theme-swatch"
+                                    style={{ backgroundColor: swatch.color }}
+                                    title={`${swatch.label} ${swatch.color}`}
+                                  />
+                                ))}
+                                {theme.tokens?.bodySize && <em>{theme.tokens.bodySize}</em>}
+                                {theme.tokens?.lineHeight && <em>行高 {theme.tokens.lineHeight}</em>}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="pa-gzh__btn pa-gzh__btn--sm"
+                              onClick={() => { setForm((f) => ({ ...f, themeId: theme.id })); onToast(`已选用排版主题「${theme.name}」`, 'success') }}
+                              disabled={themeBusy}
+                            >
+                              选用
+                            </button>
+                            <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={() => void previewThemeById(theme)} disabled={themeBusy}>
+                              预览
+                            </button>
+                            {theme.isCustom && (
+                              <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={() => void removeCustomTheme(theme)} disabled={themeBusy}>
+                                删除
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="pa-gzh__grid">
                 <div className="pa-gzh__field">
                   <span className="pa-gzh__field-label">创作模式</span>
@@ -674,6 +1013,15 @@ export function GzhStudioPage({
                     <option value="">默认（{capabilities?.textModel || 'Harness 模型'}）</option>
                     {textBackends.map((backend) => (
                       <option key={backend.id} value={backend.id}>{backend.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="pa-gzh__field">
+                  <span className="pa-gzh__field-label">排版主题 <em>（可选，留空跟随文章风格默认）</em></span>
+                  <select className="pa-gzh__select" value={form.themeId} onChange={(event) => setForm((f) => ({ ...f, themeId: event.target.value as '' | GzhThemeId }))}>
+                    <option value="">跟随风格默认</option>
+                    {(capabilities?.themes ?? []).map((theme) => (
+                      <option key={theme.id} value={theme.id}>{theme.name}</option>
                     ))}
                   </select>
                 </label>

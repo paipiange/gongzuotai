@@ -4,6 +4,7 @@ import type {
   ArticleBlock,
   GzhArticleVersion,
   GzhCustomStyle,
+  GzhCustomTheme,
   GzhFact,
   GzhOutline,
   GzhPipelineStep,
@@ -468,6 +469,48 @@ export class GzhRepository {
 
   deleteCustomStyle(id: string): boolean {
     const run = this.db.prepare(`DELETE FROM gzh_profiles WHERE id = ? AND is_builtin = 0`).run(id)
+    return run.changes === 1
+  }
+
+  // ---------- 自定义排版主题（gzh_themes，is_builtin = 0） ----------
+
+  /** 列出全部自定义主题，按更新时间倒序。 */
+  listCustomThemes(): GzhCustomTheme[] {
+    const rows = this.db.prepare(`
+      SELECT id, name, tokens_json, updated_at FROM gzh_themes
+      WHERE is_builtin = 0
+      ORDER BY updated_at DESC, rowid DESC
+    `).all() as Array<{ id: string; name: string; tokens_json: string; updated_at: string }>
+    const out: GzhCustomTheme[] = []
+    for (const row of rows) {
+      const tokens = parseObject(row.tokens_json)
+      if (typeof tokens !== 'object' || tokens === null) continue
+      out.push({ id: row.id as GzhCustomTheme['id'], name: row.name, tokens: tokens as GzhCustomTheme['tokens'], createdAt: row.updated_at, updatedAt: row.updated_at })
+    }
+    return out
+  }
+
+  getCustomTheme(id: string): GzhCustomTheme | null {
+    const row = this.db.prepare(`SELECT name, tokens_json, updated_at FROM gzh_themes WHERE id = ? AND is_builtin = 0`).get(id) as
+      | { name: string; tokens_json: string; updated_at: string }
+      | undefined
+    if (!row) return null
+    const tokens = parseObject(row.tokens_json)
+    if (typeof tokens !== 'object' || tokens === null) return null
+    return { id: id as GzhCustomTheme['id'], name: row.name, tokens: tokens as GzhCustomTheme['tokens'], createdAt: row.updated_at, updatedAt: row.updated_at }
+  }
+
+  upsertCustomTheme(theme: GzhCustomTheme): void {
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      INSERT INTO gzh_themes (id, name, tokens_json, is_builtin, updated_at)
+      VALUES (@id, @name, @tokensJson, 0, @now)
+      ON CONFLICT(id) DO UPDATE SET name = @name, tokens_json = @tokensJson, updated_at = @now
+    `).run({ id: theme.id, name: theme.name, tokensJson: JSON.stringify(theme.tokens), now })
+  }
+
+  deleteCustomTheme(id: string): boolean {
+    const run = this.db.prepare(`DELETE FROM gzh_themes WHERE id = ? AND is_builtin = 0`).run(id)
     return run.changes === 1
   }
 

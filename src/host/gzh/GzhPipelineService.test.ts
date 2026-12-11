@@ -474,3 +474,66 @@ describe('自定义风格（P1.2）', () => {
     expect(stuck.errorMessage).toContain('所选自定义风格已被删除')
   })
 })
+
+describe('排版主题（P1.3）', () => {
+  it('importThemeJson 严格白名单校验：拒绝未知字段、非法色值、空名称/空对象，超长名称按上限截断', async () => {
+    const x = await setup({ startQueue: false })
+    expect(() => x.service.importThemeJson({ name: '未知字段', tokens: { accent: '#123456', evilCss: 'expression(1)' } })).toThrow(/未知字段/)
+    expect(() => x.service.importThemeJson({ name: '非法色值', tokens: { accent: 'url(javascript:alert(1))' } })).toThrow(/accent/)
+    expect(() => x.service.importThemeJson({ name: '   ', tokens: { accent: '#123456' } })).toThrow(/主题名称不能为空/)
+    expect(() => x.service.importThemeJson({ name: '空对象', tokens: {} })).toThrow(/至少/)
+    const longNamed = x.service.importThemeJson({ name: '这是一个超过十二个字符的主题名字', tokens: { accent: '#123456' } })
+    expect(longNamed.name.length).toBeLessThanOrEqual(12)
+  })
+
+  it('listThemes 与 capabilities.themes 合并内置与自定义，previewTheme 支持 id 与草稿 tokens', async () => {
+    const x = await setup({ startQueue: false })
+    const saved = x.service.importThemeJson({
+      name: '暖松青',
+      tokens: { headingColor: '#1f5a52', accent: '#2a7f72', textColor: '#2c3330', bodySize: '16px' },
+    })
+    const themes = x.service.listThemes()
+    expect(themes.some((t) => t.id === saved.id && t.name === '暖松青' && t.isCustom === true && t.tokens?.headingColor === '#1f5a52')).toBe(true)
+
+    const caps = x.service.capabilities()
+    expect(caps.themes.some((t) => t.id === saved.id && t.name === '暖松青（自定义）')).toBe(true)
+
+    const byId = x.service.previewTheme({ id: saved.id })
+    expect(byId.html).toContain('#1f5a52')
+    const byDraft = x.service.previewTheme({ tokens: { headingColor: '#992233' } })
+    expect(byDraft.html).toContain('#992233')
+  })
+
+  it('自定义主题参与完整流水线渲染且输出包含自定义色；删除后编辑触发可操作提示且 getDetail 不抛错', async () => {
+    const x = await setup({ startQueue: false })
+    const saved = x.service.importThemeJson({
+      name: '赤陶金',
+      tokens: { headingColor: '#8d2b1c', accent: '#c04422', textColor: '#3a2b24', bodySize: '16px' },
+    })
+    const id = x.create({ themeId: saved.id })
+    x.service.startGeneration(id)
+    x.queue.start()
+    const ready = await waitReady(x, id)
+    expect(ready.status).toBe('ready')
+    expect(ready.article?.themeId).toBe(saved.id)
+    expect(ready.renderedHtml).toContain('#8d2b1c')
+
+    // 内置主题不可删除
+    expect(() => x.service.deleteCustomTheme('paipiange')).toThrow(/内置主题不可删除/)
+    // 删除自定义主题
+    expect(x.service.deleteCustomTheme(saved.id)).toBe(true)
+    expect(x.service.deleteCustomTheme(saved.id)).toBe(false)
+
+    // getDetail 渲染捕获主题缺失，不抛错（renderedHtml = null）
+    const afterDelete = x.detail(id)!
+    expect(afterDelete).not.toBeNull()
+    expect(afterDelete.renderedHtml).toBeNull()
+
+    // 触发编辑重渲染 → 流水线标记 needs_attention 且给出可操作提示
+    const rev = afterDelete.currentRevision
+    x.service.updateArticle(id, rev, { digest: '修改摘要触发重渲染' })
+    await eventually(() => x.repo.getProject(id)?.status === 'needs_attention', 20000)
+    const stuck = x.detail(id)!
+    expect(stuck.errorMessage).toContain('所选排版主题已被删除')
+  })
+})

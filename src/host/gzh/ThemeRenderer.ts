@@ -1,4 +1,4 @@
-import type { ArticleBlock, GzhThemeId } from '../../shared/gzh/types'
+import type { ArticleBlock, GzhThemeId, GzhThemeTokens } from '../../shared/gzh/types'
 import { GZH_THEME_NAMES } from '../../shared/gzh/types'
 
 /**
@@ -7,45 +7,46 @@ import { GZH_THEME_NAMES } from '../../shared/gzh/types'
  * （LeafWrapper / fix_cjk_spacing / 加粗标点外移 / 外链转脚注 / data-darkmode 注入）。
  */
 
-export interface GzhRenderTheme {
+export interface GzhRenderTheme extends GzhThemeTokens {
   id: GzhThemeId
   name: string
-  /** 正文字体族（无单引号，防微信 style 清洗）。 */
-  font: string
-  serif: string
-  bodySize: string
-  lineHeight: string
-  letterSpacing: string
-  textColor: string
-  headingColor: string
-  lightColor: string
-  borderColor: string
-  accent: string
-  cardBg: string
-  subCardBg: string
-  /** 原生清爽风（无框小标题大留白）vs 刊物风（序号+细线小标题）。 */
-  native: boolean
-  serifHeadings: boolean
+}
+
+/** 内置「拍片哥简洁」基准 token，自定义主题缺省字段继承它。 */
+export const BASE_THEME_TOKENS: GzhThemeTokens = {
+  font: '-apple-system,BlinkMacSystemFont,PingFang SC,Hiragino Sans GB,Microsoft YaHei,sans-serif',
+  serif: 'STSong,Songti SC,Noto Serif SC,SimSun,serif',
+  bodySize: '15px',
+  lineHeight: '1.9',
+  letterSpacing: '0.2px',
+  textColor: '#4a3a28',
+  headingColor: '#8c5a2b',
+  lightColor: '#aa8b68',
+  borderColor: '#d9c3a3',
+  accent: '#b97e47',
+  cardBg: '#faf6ee',
+  subCardBg: '#f3ecdf',
+  native: false,
+  serifHeadings: true,
+}
+
+/** 自定义主题 token 合并：缺省字段继承基准主题（入参须先通过 validateGzhThemeTokens）。 */
+export function mergeThemeTokens(partial: GzhThemeTokens | null | undefined): GzhThemeTokens {
+  return { ...BASE_THEME_TOKENS, ...(partial ?? {}) }
+}
+
+/** 由 id + token 构造可渲染主题（内置主题忽略 token 直接查表）。 */
+export function themeFromTokens(id: GzhThemeId, name: string, partial: GzhThemeTokens): GzhRenderTheme {
+  const builtin = GZH_THEMES[id]
+  if (builtin) return builtin
+  return { id, name, ...mergeThemeTokens(partial) }
 }
 
 export const GZH_THEMES: Record<GzhThemeId, GzhRenderTheme> = {
   paipiange: {
     id: 'paipiange',
     name: GZH_THEME_NAMES.paipiange,
-    font: '-apple-system,BlinkMacSystemFont,PingFang SC,Hiragino Sans GB,Microsoft YaHei,sans-serif',
-    serif: 'STSong,Songti SC,Noto Serif SC,SimSun,serif',
-    bodySize: '15px',
-    lineHeight: '1.9',
-    letterSpacing: '0.2px',
-    textColor: '#4a3a28',
-    headingColor: '#8c5a2b',
-    lightColor: '#aa8b68',
-    borderColor: '#d9c3a3',
-    accent: '#b97e47',
-    cardBg: '#faf6ee',
-    subCardBg: '#f3ecdf',
-    native: false,
-    serifHeadings: true,
+    ...BASE_THEME_TOKENS,
   },
   olive: {
     id: 'olive',
@@ -88,6 +89,8 @@ export const GZH_THEMES: Record<GzhThemeId, GzhRenderTheme> = {
 export interface RenderArticleOptions {
   themeId: GzhThemeId
   blocks: ArticleBlock[]
+  /** 已解析的渲染主题（自定义主题必须提供）；缺省按内置 id 查表。 */
+  theme?: GzhRenderTheme
   /** 本地素材 assetId → 图片 URL（预览/导出内嵌）；缺省时占位。 */
   assetUrl?: (assetId: string) => string
   /** 公众号同步模式：图片 src 输出 __INLINE_n__ 令牌，由同步服务替换为上传后的 URL。 */
@@ -98,7 +101,7 @@ export interface RenderArticleOptions {
 }
 
 export function renderArticleHtml(options: RenderArticleOptions): string {
-  const theme = GZH_THEMES[options.themeId] ?? GZH_THEMES.paipiange
+  const theme = options.theme ?? GZH_THEMES[options.themeId] ?? GZH_THEMES.paipiange
   const inlineImages: string[] = []
   let h2Index = 0
 
@@ -179,6 +182,21 @@ export function inlineImageAssetIds(options: RenderArticleOptions): string[] {
     if (block.kind === 'img' && block.assetId) ids.push(block.assetId)
   }
   return ids
+}
+
+/** 主题实时预览的固定样例块（均为虚构匿名内容，仅演示排版效果）。 */
+export const GZH_SAMPLE_BLOCKS: ArticleBlock[] = [
+  { id: 'sample-h2', kind: 'h2', text: '为什么本地工具更适合日常创作' },
+  { id: 'sample-p1', kind: 'p', text: '把素材留在**自己的电脑**里，既不依赖网络，也*不用*担心内容被平台改写。一个稳定的小工具，往往比大而全的服务更顺手。' },
+  { id: 'sample-h3', kind: 'h3', text: '三个实用建议' },
+  { id: 'sample-list', kind: 'list', ordered: false, items: ['先跑通最小流程，再逐步加上高级设置', '把常用参数保存成模板，减少重复操作', '出问题先看运行日志，多数报错都有明确提示'] },
+  { id: 'sample-quote', kind: 'quote', text: '工具的价值不在功能多少，而在于每天都能真正用完一件事。' },
+  { id: 'sample-callout', kind: 'callout', text: '提示：本文示例内容为虚构，仅用于展示排版主题的字体、颜色与间距效果。' },
+]
+
+/** 用指定主题渲染样例文章（主题管理面板实时预览用）。 */
+export function renderThemeSampleHtml(theme: GzhRenderTheme): string {
+  return renderArticleHtml({ themeId: theme.id, theme, blocks: GZH_SAMPLE_BLOCKS, title: '主题预览样例' })
 }
 
 // ---------- 组件 ----------

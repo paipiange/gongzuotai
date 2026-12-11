@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { ArticleBlock } from '../../shared/gzh/types'
 import {
+  BASE_THEME_TOKENS,
   convertLinksToFootnotes,
   fixCjkBoldPunctuation,
   fixCjkSpacingText,
   inlineImageAssetIds,
+  mergeThemeTokens,
   postProcessWechatHtml,
   renderArticleHtml,
+  renderThemeSampleHtml,
+  themeFromTokens,
   validateLeafIntegrity,
 } from './ThemeRenderer'
 
@@ -102,5 +106,37 @@ describe('validateLeafIntegrity', () => {
     expect(validateLeafIntegrity('<p>裸文本</p>').bare).toBe(1)
     expect(validateLeafIntegrity('<p><span leaf="">包裹</span></p>').bare).toBe(0)
     expect(validateLeafIntegrity('<img src="x.png"><p><span leaf="">包裹</span></p>').bare).toBe(0)
+  })
+})
+
+describe('P1.3 自定义主题 token 合并与样例渲染', () => {
+  it('mergeThemeTokens 缺省字段继承 BASE_THEME_TOKENS', () => {
+    const merged = mergeThemeTokens({ accent: '#123456', bodySize: '16px' })
+    expect(merged.accent).toBe('#123456')
+    expect(merged.bodySize).toBe('16px')
+    expect(merged.textColor).toBe(BASE_THEME_TOKENS.textColor)
+    expect(merged.headingColor).toBe(BASE_THEME_TOKENS.headingColor)
+  })
+
+  it('themeFromTokens 自定义 id 不回落到内置主题', () => {
+    const custom = themeFromTokens('custom:test-1', '测试蓝', { headingColor: '#114477', accent: '#2266aa' })
+    expect(custom.id).toBe('custom:test-1')
+    expect(custom.name).toBe('测试蓝')
+    expect(custom.headingColor).toBe('#114477')
+    expect(custom.accent).toBe('#2266aa')
+  })
+
+  it('renderThemeSampleHtml 输出含自定义色且所有文本节点 leaf 完整', () => {
+    const custom = themeFromTokens('custom:test-2', '青瓷刊物', {
+      headingColor: '#1f5a52',
+      accent: '#2a7f72',
+      textColor: '#2c3330',
+      bodySize: '16px',
+    })
+    const html = renderThemeSampleHtml(custom)
+    expect(html).toContain('青瓷刊物')
+    expect(html).toContain('#1f5a52')
+    expect(html).toContain('#2c3330')
+    expect(validateLeafIntegrity(html).bare).toBe(0)
   })
 })

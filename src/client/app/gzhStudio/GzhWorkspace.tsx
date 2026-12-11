@@ -22,6 +22,7 @@ import {
   type GzhProjectDetail,
   type GzhQualityIssue,
   type GzhStep,
+  type GzhThemeId,
 } from '../../../shared/gzh/types'
 import {
   GzhConflictError,
@@ -30,6 +31,7 @@ import {
   deleteGzhProject,
   exportGzhBundle,
   getGzhProject,
+  getGzhThemes,
   patchGzhArticle,
   pauseGzhProject,
   resumeGzhProject,
@@ -38,6 +40,7 @@ import {
   syncGzhWechatDraft,
   validateGzhProject,
 } from '../hostClient'
+import type { GzhThemeInfo } from '../hostClient/gzh'
 import { formatLocalTime, type ToastState } from '../primitives'
 import { GZH_STATUS_LABELS } from './GzhStudioPage'
 
@@ -76,7 +79,8 @@ export function GzhWorkspace({
   const [title, setTitle] = useState('')
   const [digest, setDigest] = useState('')
   const [author, setAuthor] = useState('')
-  const [themeId, setThemeId] = useState<'paipiange' | 'olive' | 'brief'>('paipiange')
+  const [themeId, setThemeId] = useState<GzhThemeId>('paipiange')
+  const [themeOptions, setThemeOptions] = useState<GzhThemeInfo[]>([])
   const [markdown, setMarkdown] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -106,6 +110,10 @@ export function GzhWorkspace({
   useEffect(() => {
     void refresh(false)
   }, [refresh])
+
+  useEffect(() => {
+    getGzhThemes().then(setThemeOptions).catch(() => undefined)
+  }, [projectId])
 
   // 生成中轮询（1.5s），其余状态在操作后手动刷新
   useEffect(() => {
@@ -422,11 +430,15 @@ export function GzhWorkspace({
                   </label>
                   <label className="pa-gzh__field">
                     <span className="pa-gzh__field-label">排版主题</span>
-                    <select className="pa-gzh__select" value={themeId} onChange={(event) => setThemeId(event.target.value as 'paipiange' | 'olive' | 'brief')}>
-                      {(['paipiange', 'olive', 'brief'] as const).map((id) => (
-                        <option key={id} value={id}>{GZH_THEME_NAMES[id]}</option>
+                    <select className="pa-gzh__select" value={themeId} onChange={(event) => setThemeId(event.target.value as GzhThemeId)}>
+                      {themeOptions.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name}{item.isCustom ? '（自定义）' : ''}</option>
                       ))}
+                      {!themeOptions.some((item) => item.id === themeId) && (
+                        <option value={themeId}>{GZH_THEME_NAMES[themeId] ?? '未知主题（可能已删除）'}</option>
+                      )}
                     </select>
+                    <span className="pa-gzh__field-hint">保存正文时一并生效；自定义主题在「新建创作」对话框的主题面板中管理。</span>
                   </label>
                 </div>
               </section>
@@ -464,7 +476,7 @@ export function GzhWorkspace({
           <section className="pa-gzh__panel pa-gzh__preview-box">
             <div className="pa-gzh__editor-toolbar">
               <h3 className="pa-gzh__panel-title">排版预览</h3>
-              {article && <span className="pa-gzh__editor-count">主题：{GZH_THEME_NAMES[article.themeId]}</span>}
+              {article && <span className="pa-gzh__editor-count">主题：{GZH_THEME_NAMES[article.themeId] ?? '自定义主题'}</span>}
             </div>
             {detail.renderedHtml ? (
               <iframe
