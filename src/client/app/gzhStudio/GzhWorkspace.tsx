@@ -39,6 +39,7 @@ import {
   getGzhProject,
   getGzhStyles,
   getGzhThemes,
+  getWechatChannelConfig,
   patchGzhArticle,
   pauseGzhProject,
   resumeGzhProject,
@@ -48,6 +49,7 @@ import {
   syncGzhWechatDraft,
   uploadGzhCover,
   validateGzhProject,
+  type WechatChannelSummary,
 } from '../hostClient'
 import type { GzhThemeInfo } from '../hostClient/gzh'
 import { formatLocalTime, type ToastState } from '../primitives'
@@ -155,12 +157,14 @@ export function GzhWorkspace({
   onToast,
   onProjectDeleted,
   onOpenProject,
+  onOpenSettings,
 }: {
   projectId: string
   onBack: () => void
   onToast: (message: string, tone?: ToastState['tone']) => void
   onProjectDeleted: () => void
   onOpenProject?: (projectId: string) => void
+  onOpenSettings?: () => void
 }) {
   const [detail, setDetail] = useState<GzhProjectDetail | null>(null)
   const [tab, setTab] = useState<GzhTab>('plan')
@@ -168,6 +172,7 @@ export function GzhWorkspace({
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [stylePresets, setStylePresets] = useState<GzhStylePublicInfo[]>([])
+  const [wechatChannel, setWechatChannel] = useState<WechatChannelSummary | null>(null)
 
   // 正文编辑表单
   const [title, setTitle] = useState('')
@@ -210,7 +215,14 @@ export function GzhWorkspace({
   useEffect(() => {
     getGzhThemes().then(setThemeOptions).catch(() => undefined)
     getGzhStyles().then((res) => setStylePresets(res.styles)).catch(() => undefined)
+    getWechatChannelConfig().then(setWechatChannel).catch(() => undefined)
   }, [projectId])
+
+  useEffect(() => {
+    if (tab === 'deliver' || tab === 'sticker') {
+      getWechatChannelConfig().then(setWechatChannel).catch(() => undefined)
+    }
+  }, [tab])
 
   // 生成中轮询（1.5s），其余状态在操作后手动刷新
   useEffect(() => {
@@ -674,6 +686,8 @@ export function GzhWorkspace({
           hasArticle={Boolean(article)}
           defaultThemeId={article?.themeId ?? 'paipiange'}
           themeOptions={themeOptions}
+          wechatConfigured={wechatChannel?.configured}
+          onOpenSettings={onOpenSettings}
           onToast={onToast}
         />
       )}
@@ -763,6 +777,28 @@ export function GzhWorkspace({
 
           <section className="pa-gzh__panel">
             <h3 className="pa-gzh__panel-title">成稿交付</h3>
+            {wechatChannel && !wechatChannel.configured && (
+              <div className="pa-gzh__banner" data-tone="warning" role="status" data-testid="gzh-wechat-unconfigured">
+                <WarningCircle aria-hidden="true" size={18} />
+                <div>
+                  <strong>尚未配置微信公众号凭证（AppID / AppSecret）</strong>
+                  <p>本地写作与导出成稿 ZIP 不受影响；如需同步到公众号草稿箱，请先前往「设置中心 → 微信公众号」配置并测试连接。</p>
+                </div>
+                {onOpenSettings && (
+                  <button type="button" className="pa-gzh__btn pa-gzh__btn--primary pa-gzh__btn--sm" onClick={onOpenSettings}>
+                    去配置公众号
+                  </button>
+                )}
+              </div>
+            )}
+            {wechatChannel?.configured && (
+              <div className="pa-gzh__wechat-status">
+                <span>当前同步账号：<strong>{wechatChannel.appId}</strong></span>
+                {onOpenSettings && (
+                  <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={onOpenSettings}>公众号设置</button>
+                )}
+              </div>
+            )}
             <div className="pa-gzh__deliver-grid">
               <button type="button" className="pa-gzh__deliver-card" onClick={() => void downloadBundle()} disabled={!article}>
                 <FileZip aria-hidden="true" size={26} weight="duotone" />
@@ -770,11 +806,42 @@ export function GzhWorkspace({
                 <p>Markdown 正文、排版 HTML、配图与质检报告打包为 ZIP，可导入公众号编辑器。</p>
                 <span className="pa-gzh__deliver-action"><DownloadSimple aria-hidden="true" size={14} />下载 ZIP</span>
               </button>
-              <button type="button" className="pa-gzh__deliver-card" onClick={() => void withBusy(() => syncGzhWechatDraft(projectId).then((draft) => onToast(`已同步到公众号草稿箱（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`, 'success')), undefined)} disabled={!article}>
+              <button
+                type="button"
+                className="pa-gzh__deliver-card"
+                disabled={!article}
+                onClick={() => {
+                  if (wechatChannel && !wechatChannel.configured) {
+                    onToast('尚未配置微信公众号凭证，已为你跳转到「设置中心 → 微信公众号」', 'warning')
+                    onOpenSettings?.()
+                    return
+                  }
+                  void withBusy(async () => {
+                    try {
+                      const draft = await syncGzhWechatDraft(projectId)
+                      onToast(`已同步到公众号草稿箱（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`, 'success')
+                    } catch (cause) {
+                      const msg = cause instanceof Error ? cause.message : '同步草稿失败'
+                      if (/AppID|AppSecret|微信公众号/.test(msg) && onOpenSettings) {
+                        onToast(`${msg}，已为你跳转到设置中心`, 'warning')
+                        onOpenSettings()
+                        return
+                      }
+                      throw cause
+                    }
+                  }, undefined)
+                }}
+              >
                 <PaperPlaneTilt aria-hidden="true" size={26} weight="duotone" />
                 <strong>同步到公众号草稿箱</strong>
-                <p>把标题、正文与配图上传为公众号草稿（需在设置中配置公众号凭证；不会自动群发）。</p>
-                <span className="pa-gzh__deliver-action">同步草稿</span>
+                <p>
+                  {wechatChannel && !wechatChannel.configured
+                    ? '尚未配置公众号 AppID / AppSecret，点击将直接跳转至设置中心进行配置。'
+                    : '把标题、正文与配图上传为公众号草稿（需在设置中配置公众号凭证；不会自动群发）。'}
+                </p>
+                <span className="pa-gzh__deliver-action">
+                  {wechatChannel && !wechatChannel.configured ? '去配置公众号' : '同步草稿'}
+                </span>
               </button>
             </div>
             {detail.wechatSyncs.length > 0 && (

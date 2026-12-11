@@ -42,12 +42,16 @@ export function GzhStickerPanel({
   hasArticle,
   defaultThemeId,
   themeOptions,
+  wechatConfigured,
+  onOpenSettings,
   onToast,
 }: {
   projectId: string
   hasArticle: boolean
   defaultThemeId: GzhThemeId
   themeOptions: GzhThemeInfo[]
+  wechatConfigured?: boolean
+  onOpenSettings?: () => void
   onToast: (message: string, tone?: ToastState['tone']) => void
 }) {
   const [packs, setPacks] = useState<GzhStickerPack[]>([])
@@ -194,13 +198,24 @@ export function GzhStickerPanel({
 
   const handleSyncWechat = async () => {
     if (!activePack || busy) return
+    if (wechatConfigured === false && onOpenSettings) {
+      onToast('尚未配置微信公众号凭证，已为你跳转到「设置中心 → 微信公众号」', 'warning')
+      onOpenSettings()
+      return
+    }
     setBusy(true)
     try {
       const result = await syncGzhStickerWechat(activePack.id)
       setPacks((prev) => prev.map((p) => (p.id === result.pack.id ? result.pack : p)))
       onToast(`已同步到公众号贴图草稿箱（media_id: ${result.mediaId}，含 ${result.imageCount} 张图）`, 'success')
     } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : '同步公众号贴图草稿失败', 'warning')
+      const msg = cause instanceof Error ? cause.message : '同步公众号贴图草稿失败'
+      if (/AppID|AppSecret|微信公众号/.test(msg) && onOpenSettings) {
+        onToast(`${msg}，已为你跳转到设置中心`, 'warning')
+        onOpenSettings()
+        return
+      }
+      onToast(msg, 'warning')
     } finally {
       setBusy(false)
     }

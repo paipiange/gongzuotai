@@ -1994,6 +1994,21 @@
   }
 }
 
+.pa-root .pa-gzh__wechat-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: var(--pa-radius-sm, 8px);
+  background: var(--pa-bg-soft);
+  border: 1px solid var(--pa-border-soft);
+  font-size: 12px;
+  color: var(--pa-muted);
+}
+
 /* ---------- 窄屏适配 ---------- */
 
 @media (max-width: 900px) {

@@ -556,6 +556,7 @@ export function GzhStudioPage({
           onToast={onToast}
           onProjectDeleted={() => { setOpenProjectId(null); void loadAll() }}
           onOpenProject={(pid) => setOpenProjectId(pid)}
+          onOpenSettings={onOpenSettings}
         />
       </div>
     )
