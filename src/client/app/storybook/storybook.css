@@ -1,4 +1,4 @@
-.pa-root .pa-sb { padding: 22px; max-width: 1580px; margin-inline: auto; min-width: 0; overflow-wrap: anywhere; }
+.pa-root .pa-sb { padding: 10px 14px 18px; max-width: 1580px; margin-inline: auto; min-width: 0; overflow-wrap: anywhere; }
 .pa-root .pa-sb h1 { font-family: "Songti SC", "STSong", "SimSun", serif; font-size: clamp(22px, 2.4vw, 30px); line-height: 1.35; margin: 6px 0; }
 .pa-root .pa-sb h2 { font-size: 16px; margin: 0 0 12px; }
 .pa-root .pa-sb h3 { font-size: 14px; margin: 0 0 10px; }
@@ -6,7 +6,7 @@
 .pa-root .pa-sb button, .pa-root .pa-sb summary, .pa-root .pa-sb select, .pa-root .pa-sb input:not([type="checkbox"]) { min-height: 44px; }
 .pa-root .pa-sb button { white-space: normal; }
 .pa-root .pa-sb button:focus-visible, .pa-root .pa-sb input:focus-visible, .pa-root .pa-sb textarea:focus-visible, .pa-root .pa-sb select:focus-visible, .pa-root .pa-sb summary:focus-visible { outline: 2px solid var(--pa-accent-strong); outline-offset: 3px; }
-.pa-root .pa-sb-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.pa-root .pa-sb-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .pa-root .pa-sb-heading > div { min-width: 0; }
 .pa-root .pa-sb-heading p, .pa-root .pa-sb-hint { color: var(--pa-muted); font-size: 12px; line-height: 1.75; }
 .pa-root .pa-sb-eyebrow { color: var(--pa-accent); font-size: 12px; letter-spacing: .1em; }
@@ -16,7 +16,7 @@
 .pa-root .pa-sb-error { color: var(--pa-danger); }
 .pa-root .pa-sb-warning { color: var(--pa-accent); }
 .pa-root .pa-sb-notice { color: var(--pa-success); display: grid; gap: 8px; }
-.pa-root .pa-sb-wizard { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; margin-bottom: 14px; }
+.pa-root .pa-sb-wizard { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 10px; }
 .pa-root .pa-sb-steps { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; }
 .pa-root .pa-sb-steps li button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--pa-border-soft); background: var(--pa-bg-soft); color: var(--pa-muted); font-size: 12px; cursor: pointer; }
 .pa-root .pa-sb-steps li[data-state="current"] button { border-color: var(--pa-accent-strong); background: color-mix(in srgb, var(--pa-accent) 18%, var(--pa-bg-soft)); color: var(--pa-text); font-weight: 600; }
