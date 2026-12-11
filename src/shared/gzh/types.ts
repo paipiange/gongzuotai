@@ -1,0 +1,254 @@
+/**
+ * 公众号创作工坊（GZH Studio）共享类型。
+ * Host 与 Client 共用，纯类型 + 常量，无运行时依赖。
+ */
+
+export type GzhMode = 'simple' | 'professional'
+
+/** 文章风格（生成口径），字数区间见 PromptRegistry 中的 STYLE_DEFINITIONS。 */
+export type GzhStyleId = 'paipiange' | 'olive' | 'brief' | 'tool_review' | 'deep'
+
+/** 排版主题（渲染口径）：拍片哥简洁 / 橄榄手记 / 原生清爽。 */
+export type GzhThemeId = 'paipiange' | 'olive' | 'brief'
+
+export type GzhReviewMode = 'auto' | 'manual'
+export type GzhCoverMode = 'generate' | 'first-image' | 'none'
+
+/** 流水线九节点（每个节点一个独立队列任务，节点间结果持久化，支持断点恢复）。 */
+export type GzhStep =
+  | 'research'
+  | 'topic'
+  | 'outline'
+  | 'write'
+  | 'humanize'
+  | 'visuals'
+  | 'render'
+  | 'validate'
+  | 'finalize'
+
+export type GzhStepStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | 'stale'
+
+export type GzhProjectStatus =
+  | 'draft'
+  | 'generating'
+  | 'awaiting_review'
+  | 'paused'
+  | 'needs_attention'
+  | 'ready'
+  | 'cancelled'
+  | 'failed'
+
+export type GzhSourceStatus = 'pending' | 'retrieved' | 'failed' | 'unavailable'
+
+export interface GzhSource {
+  id: string
+  url: string
+  title: string
+  siteName: string
+  status: GzhSourceStatus
+  excerpt: string
+  publishedAt: string | null
+  license: string | null
+  error: string | null
+  retrievedAt: string | null
+}
+
+export interface GzhFact {
+  id: string
+  claim: string
+  sourceIds: string[]
+  status: 'unverified' | 'verified' | 'needs_review' | 'rejected'
+}
+
+export interface GzhTitleCandidate {
+  id: string
+  title: string
+  hook: string
+  reason: string
+  score: number | null
+}
+
+export type ArticleBlockKind = 'h2' | 'h3' | 'p' | 'list' | 'quote' | 'img' | 'code' | 'callout' | 'table'
+
+/**
+ * 正文 AST（canonical source）。Markdown 编辑经安全解析器生成 AST；
+ * 排版渲染、质检、导出与公众号同步都以 AST 为准。
+ */
+export interface ArticleBlock {
+  id: string
+  kind: ArticleBlockKind
+  text?: string
+  items?: string[]
+  ordered?: boolean
+  alt?: string
+  /** 外链图片 http(s) URL；assetId 存在时优先使用本地素材。 */
+  src?: string
+  assetId?: string | null
+  caption?: string
+  lang?: string
+}
+
+export interface GzhOutlineSection {
+  id: string
+  title: string
+  points: string[]
+  /** 配图计划（由大纲阶段产出，visuals 阶段执行）。 */
+  figure: { alt: string; prompt: string } | null
+}
+
+export interface GzhOutline {
+  topic: string
+  angle: string
+  summary: string
+  sections: GzhOutlineSection[]
+  facts: GzhFact[]
+  wordTarget: number
+}
+
+export interface GzhArticleVersion {
+  revision: number
+  title: string
+  digest: string
+  author: string
+  markdown: string
+  blocks: ArticleBlock[]
+  themeId: GzhThemeId
+  ruleVersion: string
+  humanized: boolean
+  wordCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GzhQualityIssue {
+  code: string
+  severity: 'error' | 'warning' | 'info'
+  message: string
+  location?: string
+}
+
+export type GzhQualityCheckStatus = 'pass' | 'warning' | 'fail'
+
+export interface GzhQualityReport {
+  ruleVersion: string
+  passed: boolean
+  hardFails: number
+  warnings: number
+  checks: Array<{
+    name: string
+    status: GzhQualityCheckStatus
+    detail: Record<string, unknown>
+  }>
+  issues: GzhQualityIssue[]
+  checkedAt: string
+}
+
+export interface GzhCreateInput {
+  /** 主题或素材文本（与 sourceUrls 至少提供一个）。 */
+  topic: string
+  sourceUrls: string[]
+  mode: GzhMode
+  styleId: GzhStyleId
+  generateImages: boolean
+  imageCount: number
+  coverMode: GzhCoverMode
+  extraRequirement: string
+  reviewMode: GzhReviewMode
+  textBackendId?: string
+  textModel?: string
+  imageBackendId?: string
+  imageModel?: string
+  idempotencyKey?: string
+}
+
+export interface GzhProjectConfig extends Omit<GzhCreateInput, 'idempotencyKey'> {}
+
+export interface GzhPipelineStep {
+  id: string
+  projectId: string
+  step: GzhStep
+  inputRevision: number
+  status: GzhStepStatus
+  taskId: string | null
+  attempt: number
+  output: Record<string, unknown>
+  errorCode: string | null
+  errorMessage: string | null
+  updatedAt: string
+}
+
+export interface GzhProjectRecord {
+  id: string
+  title: string
+  mode: GzhMode
+  status: GzhProjectStatus
+  currentRevision: number
+  config: GzhProjectConfig
+  currentStep: GzhStep | null
+  currentDetail: string
+  errorCode: string | null
+  errorMessage: string | null
+  coverAssetId: string | null
+  wordCount: number | null
+  archivedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GzhProjectDetail extends GzhProjectRecord {
+  sources: GzhSource[]
+  facts: GzhFact[]
+  outline: GzhOutline | null
+  titleCandidates: GzhTitleCandidate[]
+  steps: GzhPipelineStep[]
+  article: GzhArticleVersion | null
+  quality: GzhQualityReport | null
+  wechatSyncs: GzhWechatSyncRecord[]
+  renderedHtml: string | null
+}
+
+export interface GzhWechatSyncRecord {
+  id: string
+  projectId: string
+  revision: number
+  mediaId: string
+  title: string
+  createdAt: string
+}
+
+export interface GzhCapabilities {
+  textOk: boolean
+  textMode: 'direct' | 'harness' | null
+  textModel: string
+  imageBackends: Array<{ id: string; name: string; kind: string }>
+  styles: Array<{ id: GzhStyleId; name: string; description: string; minCjk: number; maxCjk: number }>
+  themes: Array<{ id: GzhThemeId; name: string }>
+  prefs: GzhProjectConfig | null
+}
+
+export const GZH_STEPS: GzhStep[] = ['research', 'topic', 'outline', 'write', 'humanize', 'visuals', 'render', 'validate', 'finalize']
+
+export const GZH_STEP_LABELS: Record<GzhStep, string> = {
+  research: '素材研究',
+  topic: '选题策划',
+  outline: '大纲拟定',
+  write: '正文撰写',
+  humanize: '去AI味',
+  visuals: '配图生成',
+  render: '排版渲染',
+  validate: '质量质检',
+  finalize: '定稿交付',
+}
+
+export const GZH_THEME_NAMES: Record<GzhThemeId, string> = {
+  paipiange: '拍片哥简洁',
+  olive: '橄榄手记',
+  brief: '原生清爽',
+}
+
+/** 风格 → 默认排版主题。 */
+export function defaultThemeForStyle(styleId: GzhStyleId): GzhThemeId {
+  if (styleId === 'olive') return 'olive'
+  if (styleId === 'paipiange') return 'paipiange'
+  return 'brief'
+}

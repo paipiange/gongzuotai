@@ -346,6 +346,21 @@ export class AssetRepository {
       const rows = this.db.prepare(sql).all()
       for (const match of JSON.stringify(rows).matchAll(/"([0-9a-f-]{36})"/g)) referenced.add(match[1])
     }
+
+    // Protect assets referenced by active (non-deleted) 公众号工坊 projects: cover, step outputs,
+    // revision blocks (inline figures) and wechat sync records.
+    const gzhTables = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'gzh_*'").all() as Array<{ name: string }>
+    for (const { name } of gzhTables) {
+      const quoted = `"${name.replace(/"/g, '""')}"`
+      const columns = (this.db.pragma(`table_info(${quoted})`) as Array<{ name: string }>).map((col) => col.name)
+      const sql = columns.includes('deleted_at')
+        ? `SELECT * FROM ${quoted} WHERE deleted_at IS NULL`
+        : columns.includes('project_id')
+          ? `SELECT t.* FROM ${quoted} t INNER JOIN gzh_projects p ON p.id = t.project_id WHERE p.deleted_at IS NULL`
+          : `SELECT * FROM ${quoted}`
+      const rows = this.db.prepare(sql).all()
+      for (const match of JSON.stringify(rows).matchAll(/"([0-9a-f-]{36})"/g)) referenced.add(match[1])
+    }
     return referenced
   }
 

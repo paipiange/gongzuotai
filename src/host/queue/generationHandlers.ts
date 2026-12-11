@@ -12,6 +12,7 @@ import { SerialGate } from './SerialGate'
 import { isLocalHttpUrl } from '../storybook/StorybookNarrationService'
 import { storybookQueueError, type StorybookService } from '../storybook/StorybookService'
 import type { ComicGenService } from '../comicgen/ComicGenService'
+import type { GzhPipelineService } from '../gzh/GzhPipelineService'
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
   referenceAssetIds?: string[]
@@ -51,6 +52,7 @@ export interface GenerationHandlerDeps {
   llm?: LlmService
   storybooks?: StorybookService
   comics?: ComicGenService
+  gzh?: GzhPipelineService
 }
 
 export function registerGenerationHandlers(queue: GenerationQueue, deps: GenerationHandlerDeps): GenerationQueue {
@@ -254,6 +256,11 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
   queue.register('comic', async (task, context) => {
     if (!deps.comics) throw new QueueTaskError('手绘漫画服务不可用', 'comic_unavailable', false)
     return deps.comics.executeTask(task, context)
+  })
+
+  queue.register('gzh', async (task, context) => {
+    if (!deps.gzh) throw new QueueTaskError('公众号创作工坊服务不可用', 'gzh_unavailable', false)
+    return deps.gzh.executeTask(task, context)
   })
 
   return queue

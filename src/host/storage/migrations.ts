@@ -634,6 +634,136 @@ const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_comic_characters_updated ON comic_characters(deleted_at, updated_at DESC);
     `,
   },
+  {
+    version: 14,
+    name: 'gzh-studio-v1',
+    sql: `
+      CREATE TABLE IF NOT EXISTS gzh_projects (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'simple' CHECK(mode IN ('simple','professional')),
+        status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN
+          ('draft','generating','awaiting_review','paused','needs_attention','ready','cancelled','failed')),
+        current_revision INTEGER NOT NULL DEFAULT 1 CHECK(current_revision >= 1),
+        config_json TEXT NOT NULL DEFAULT '{}',
+        current_step TEXT,
+        current_detail TEXT NOT NULL DEFAULT '',
+        error_code TEXT,
+        error_message TEXT,
+        cover_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        word_count INTEGER,
+        archived_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_projects_list ON gzh_projects(deleted_at, archived_at, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_gzh_projects_status ON gzh_projects(status);
+
+      CREATE TABLE IF NOT EXISTS gzh_revisions (
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        digest TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        markdown TEXT NOT NULL DEFAULT '',
+        blocks_json TEXT NOT NULL DEFAULT '[]',
+        theme_id TEXT NOT NULL DEFAULT 'paipiange',
+        rule_version TEXT NOT NULL DEFAULT '',
+        humanized INTEGER NOT NULL DEFAULT 0,
+        word_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, revision)
+      );
+
+      CREATE TABLE IF NOT EXISTS gzh_pipeline_steps (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        step TEXT NOT NULL,
+        input_revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN
+          ('queued','running','succeeded','failed','cancelled','skipped','stale')),
+        task_id TEXT,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        output_json TEXT NOT NULL DEFAULT '{}',
+        error_code TEXT,
+        error_message TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE(project_id, step, input_revision)
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_steps_project ON gzh_pipeline_steps(project_id, input_revision);
+
+      CREATE TABLE IF NOT EXISTS gzh_sources (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        url TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        site_name TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','retrieved','failed','unavailable')),
+        excerpt TEXT NOT NULL DEFAULT '',
+        published_at TEXT,
+        license TEXT,
+        error TEXT,
+        retrieved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_sources_project ON gzh_sources(project_id);
+
+      CREATE TABLE IF NOT EXISTS gzh_facts (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        claim TEXT NOT NULL,
+        source_ids_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'unverified' CHECK(status IN ('unverified','verified','needs_review','rejected')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS gzh_quality_reports (
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        rule_version TEXT NOT NULL,
+        passed INTEGER NOT NULL DEFAULT 0,
+        hard_fails INTEGER NOT NULL DEFAULT 0,
+        warnings INTEGER NOT NULL DEFAULT 0,
+        report_json TEXT NOT NULL DEFAULT '{}',
+        checked_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, revision)
+      );
+
+      CREATE TABLE IF NOT EXISTS gzh_wechat_syncs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        media_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        UNIQUE(project_id, revision)
+      );
+
+      CREATE TABLE IF NOT EXISTS gzh_themes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        tokens_json TEXT NOT NULL DEFAULT '{}',
+        is_builtin INTEGER NOT NULL DEFAULT 1 CHECK(is_builtin IN (0,1)),
+        updated_at TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO gzh_themes (id, name, tokens_json, is_builtin, updated_at) VALUES
+        ('paipiange', '拍片哥简洁·暖棕金', '{}', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        ('olive', '橄榄手记', '{}', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        ('brief', '原生清爽', '{}', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+      CREATE TABLE IF NOT EXISTS gzh_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0,1)),
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

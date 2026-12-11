@@ -32,6 +32,8 @@ import { StorybookService } from './storybook/StorybookService'
 import { ComicRepository } from './storage/comicRepository'
 import { ComicStyleRepository } from './storage/comicStyleRepository'
 import { ComicGenService } from './comicgen/ComicGenService'
+import { GzhRepository } from './storage/gzhRepository'
+import { GzhPipelineService } from './gzh/GzhPipelineService'
 
 export const name = 'paipiange'
 
@@ -155,10 +157,24 @@ export async function apply(ctx: Context, config: Config = {}) {
     wechat,
     llm: host.llm,
   })
-  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks, comics })
+  const gzhRepo = new GzhRepository(storage.db)
+  const gzh = new GzhPipelineService({
+    repo: gzhRepo,
+    tasks,
+    queue: generationQueue,
+    settings,
+    buildImageGen,
+    assets,
+    wechat,
+    exports,
+    paths: storage.paths,
+    llm: host.llm,
+  })
+  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks, comics, gzh })
   generationQueue.onTaskChange(() => {
     storybooks.reconcile()
     comics.reconcile()
+    gzh.reconcile()
   })
 
   // Trust gate: when the `connection` service exposes `requestRejection`, use it
@@ -890,7 +906,7 @@ export async function apply(ctx: Context, config: Config = {}) {
     )
 
     registerApiRoutes(
-      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, storybooks, comics, comicRepo, analytics, wechat, buildImageGen, llm: host.llm },
+      { creations, settings, assets, templates, inspirations, publish, exports, tasks, queue: generationQueue, graphicSessions, storybooks, comics, comicRepo, gzh, analytics, wechat, buildImageGen, llm: host.llm },
       (path, methods, handler) => {
         disposers.push(
           webServer.register({
@@ -933,9 +949,11 @@ export async function apply(ctx: Context, config: Config = {}) {
 
   storybooks.reconcile()
   comics.reconcile()
+  gzh.reconcile()
   generationQueue.start()
   storybooks.reconcile()
   comics.reconcile()
+  gzh.reconcile()
 
   ctx.effect(() => () => {
     generationQueue.stop()

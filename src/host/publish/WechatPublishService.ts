@@ -96,6 +96,17 @@ export function buildWechatComicHtml(input: {
   ].join('')
 }
 
+export interface CreateWechatArticleDraftInput {
+  title: string
+  author?: string
+  digest?: string
+  /** 排版渲染后的正文 HTML，图片位置使用 __INLINE_n__ 占位符。 */
+  contentHtml: string
+  /** 行内图片（顺序与 __INLINE_n__ 占位符一一对应）。 */
+  inlineImages: WechatDraftImage[]
+  coverDataUrl: string
+}
+
 class WechatApiError extends Error {
   constructor(message: string, readonly code?: number) {
     super(message)
@@ -207,6 +218,45 @@ export class WechatPublishService {
       const mediaId = typeof payload.media_id === 'string' ? payload.media_id : ''
       if (!mediaId) throw new Error('微信草稿接口未返回 media_id')
       return { mediaId, imageCount: imageMediaIds.length }
+    })
+  }
+
+  /** Create a long-article draft: uploads inline images and replaces __INLINE_n__ tokens. */
+  async createArticleDraft(input: CreateWechatArticleDraftInput): Promise<WechatDraftResult> {
+    const title = input.title.trim()
+    if (!title) throw new Error('公众号文章标题不能为空')
+    if (!input.contentHtml.trim()) throw new Error('公众号正文不能为空')
+    if (input.inlineImages.length > 10) throw new Error('单篇图文最多上传 10 张行内图片')
+
+    return this.withTokenRetry(async (token) => {
+      let content = input.contentHtml
+      const imageUrls: string[] = []
+      for (let index = 0; index < input.inlineImages.length; index += 1) {
+        imageUrls.push(await this.uploadInlineImage(token, input.inlineImages[index].dataUrl, index))
+      }
+      content = content.replace(/__INLINE_(\d+)__/g, (_, rawIndex: string) => imageUrls[Number(rawIndex)] ?? '')
+      if (/__INLINE_\d+__/.test(content)) throw new Error('正文图片上传不完整，已中止草稿创建')
+      const thumbMediaId = await this.uploadCover(token, input.coverDataUrl)
+      const response = await this.fetchImpl(`https://api.weixin.qq.com/cgi-bin/draft/add?access_token=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          articles: [{
+            title: title.slice(0, 64),
+            author: input.author?.trim().slice(0, 16) || undefined,
+            digest: input.digest?.trim().slice(0, 120) || undefined,
+            content,
+            thumb_media_id: thumbMediaId,
+            need_open_comment: 0,
+            only_fans_can_comment: 0,
+          }],
+        }),
+      })
+      const payload = await parseWechatJson(response)
+      assertWechatOk(payload, response.status)
+      const mediaId = typeof payload.media_id === 'string' ? payload.media_id : ''
+      if (!mediaId) throw new Error('微信草稿接口未返回 media_id')
+      return { mediaId, imageCount: input.inlineImages.length }
     })
   }
 

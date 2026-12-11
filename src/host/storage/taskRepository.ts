@@ -9,7 +9,7 @@ const STORYBOOK_QUEUE_LIMIT = `
       AND json_extract(active.input_json, '$.origin.kind') = 'storybook') < 2))
 `
 
-export type TaskKind = 'text' | 'image' | 'video' | 'audio' | 'comic'
+export type TaskKind = 'text' | 'image' | 'video' | 'audio' | 'comic' | 'gzh'
 export type TaskStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
 
 export interface TaskRecord {

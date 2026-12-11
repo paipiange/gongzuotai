@@ -1,0 +1,549 @@
+import { randomUUID } from 'node:crypto'
+import type Database from 'better-sqlite3'
+import type {
+  ArticleBlock,
+  GzhArticleVersion,
+  GzhFact,
+  GzhOutline,
+  GzhPipelineStep,
+  GzhProjectConfig,
+  GzhProjectRecord,
+  GzhProjectStatus,
+  GzhQualityReport,
+  GzhSource,
+  GzhStep,
+  GzhStepStatus,
+  GzhTitleCandidate,
+  GzhWechatSyncRecord,
+} from '../../shared/gzh/types'
+
+export class VersionConflictError extends Error {
+  constructor(message = '内容已被其他操作更新，请刷新后重试', readonly expectedRevision?: number, readonly actualRevision?: number) {
+    super(message)
+    this.name = 'VersionConflictError'
+  }
+}
+
+interface ProjectRow {
+  id: string
+  title: string
+  mode: string
+  status: string
+  current_revision: number
+  config_json: string
+  current_step: string | null
+  current_detail: string
+  error_code: string | null
+  error_message: string | null
+  cover_asset_id: string | null
+  word_count: number | null
+  archived_at: string | null
+  deleted_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+interface StepRow {
+  id: string
+  project_id: string
+  step: string
+  input_revision: number
+  status: string
+  task_id: string | null
+  attempt: number
+  output_json: string
+  error_code: string | null
+  error_message: string | null
+  updated_at: string
+}
+
+interface SourceRow {
+  id: string
+  url: string
+  title: string
+  site_name: string
+  status: string
+  excerpt: string
+  published_at: string | null
+  license: string | null
+  error: string | null
+  retrieved_at: string | null
+}
+
+interface RevisionRow {
+  revision: number
+  title: string
+  digest: string
+  author: string
+  markdown: string
+  blocks_json: string
+  theme_id: string
+  rule_version: string
+  humanized: number
+  word_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateGzhProjectInput {
+  title: string
+  mode: 'simple' | 'professional'
+  config: GzhProjectConfig
+}
+
+export type GzhProjectPatch = Partial<{
+  title: string
+  status: GzhProjectStatus
+  currentStep: GzhStep | null
+  currentDetail: string
+  errorCode: string | null
+  errorMessage: string | null
+  coverAssetId: string | null
+  wordCount: number | null
+}>
+
+/**
+ * 公众号创作工坊持久层：项目、版本、流水线节点、素材来源、事实清单、质检报告与公众号同步记录。
+ * 与手绘漫画 repository 同风格：软删除 + JSON 列 + 乐观锁（版本冲突由服务层基于 revision 校验）。
+ */
+export class GzhRepository {
+  constructor(private readonly db: Database.Database) {}
+
+  // ---------- 项目 ----------
+
+  createProject(input: CreateGzhProjectInput): GzhProjectRecord {
+    const now = new Date().toISOString()
+    const id = randomUUID()
+    this.db.prepare(`
+      INSERT INTO gzh_projects (id, title, mode, status, current_revision, config_json, created_at, updated_at)
+      VALUES (@id, @title, @mode, 'draft', 1, @configJson, @now, @now)
+    `).run({ id, title: input.title, mode: input.mode, configJson: JSON.stringify(input.config), now })
+    return this.getProject(id)!
+  }
+
+  getProject(id: string): GzhProjectRecord | null {
+    const row = this.db.prepare('SELECT * FROM gzh_projects WHERE id = ? AND deleted_at IS NULL').get(id) as ProjectRow | undefined
+    return row ? mapProject(row) : null
+  }
+
+  listProjects(query = '', status?: GzhProjectStatus | 'active', limit = 50, offset = 0): GzhProjectRecord[] {
+    const q = query.trim()
+    const rows = this.db.prepare(`
+      SELECT * FROM gzh_projects
+      WHERE deleted_at IS NULL
+        AND (@status IS NULL OR (@status = 'active' AND archived_at IS NULL) OR status = @status)
+        AND (@q = '' OR title LIKE @qPattern ESCAPE '\\')
+      ORDER BY updated_at DESC, rowid DESC
+      LIMIT @limit OFFSET @offset
+    `).all({
+      status: status ?? null,
+      q,
+      qPattern: q ? `%${escapeLike(q)}%` : '',
+      limit: Math.min(Math.max(limit, 1), 100),
+      offset: Math.max(offset, 0),
+    }) as ProjectRow[]
+    return rows.map(mapProject)
+  }
+
+  updateProject(id: string, patch: GzhProjectPatch): GzhProjectRecord | null {
+    const current = this.getProject(id)
+    if (!current) return null
+    const next = {
+      title: patch.title ?? current.title,
+      status: patch.status ?? current.status,
+      currentStep: patch.currentStep !== undefined ? patch.currentStep : current.currentStep,
+      currentDetail: patch.currentDetail ?? current.currentDetail,
+      errorCode: patch.errorCode !== undefined ? patch.errorCode : current.errorCode,
+      errorMessage: patch.errorMessage !== undefined ? patch.errorMessage : current.errorMessage,
+      coverAssetId: patch.coverAssetId !== undefined ? patch.coverAssetId : current.coverAssetId,
+      wordCount: patch.wordCount !== undefined ? patch.wordCount : current.wordCount,
+    }
+    this.db.prepare(`
+      UPDATE gzh_projects SET
+        title = @title, status = @status, current_step = @currentStep, current_detail = @currentDetail,
+        error_code = @errorCode, error_message = @errorMessage, cover_asset_id = @coverAssetId,
+        word_count = @wordCount, updated_at = @now
+      WHERE id = @id
+    `).run({ id, ...next, currentStep: next.currentStep, now: new Date().toISOString() })
+    return this.getProject(id)
+  }
+
+  /** 版本号自增并返回新版本（正文编辑触发，旧节点结果随之失效）。 */
+  bumpRevision(id: string): number {
+    const row = this.db.prepare(`
+      UPDATE gzh_projects SET current_revision = current_revision + 1, updated_at = @now
+      WHERE id = @id RETURNING current_revision
+    `).get({ id, now: new Date().toISOString() }) as { current_revision: number } | undefined
+    return row?.current_revision ?? 0
+  }
+
+  archiveProject(id: string, archived: boolean): boolean {
+    const run = this.db.prepare('UPDATE gzh_projects SET archived_at = @value, updated_at = @now WHERE id = @id')
+      .run({ id, value: archived ? new Date().toISOString() : null, now: new Date().toISOString() })
+    return run.changes === 1
+  }
+
+  deleteProject(id: string): boolean {
+    const run = this.db.prepare('UPDATE gzh_projects SET deleted_at = @now, updated_at = @now WHERE id = @id AND deleted_at IS NULL')
+      .run({ id, now: new Date().toISOString() })
+    return run.changes === 1
+  }
+
+  // ---------- 素材来源 ----------
+
+  addSourceUrls(projectId: string, urls: string[]): number {
+    const now = new Date().toISOString()
+    let added = 0
+    for (const url of urls) {
+      const exists = this.db.prepare('SELECT 1 FROM gzh_sources WHERE project_id = ? AND url = ?').get(projectId, url)
+      if (exists) continue
+      this.db.prepare(`
+        INSERT INTO gzh_sources (id, project_id, url, status, created_at, updated_at)
+        VALUES (@id, @projectId, @url, 'pending', @now, @now)
+      `).run({ id: randomUUID(), projectId, url, now })
+      added += 1
+    }
+    return added
+  }
+
+  listSources(projectId: string): GzhSource[] {
+    const rows = this.db.prepare('SELECT * FROM gzh_sources WHERE project_id = ? ORDER BY rowid ASC').all(projectId) as SourceRow[]
+    return rows.map((row) => ({
+      id: row.id,
+      url: row.url,
+      title: row.title,
+      siteName: row.site_name,
+      status: row.status as GzhSource['status'],
+      excerpt: row.excerpt,
+      publishedAt: row.published_at,
+      license: row.license,
+      error: row.error,
+      retrievedAt: row.retrieved_at,
+    }))
+  }
+
+  updateSource(id: string, patch: Partial<GzhSource>): boolean {
+    const fields: string[] = []
+    const params: Record<string, unknown> = { id }
+    for (const [key, column] of [
+      ['title', 'title'], ['siteName', 'site_name'], ['status', 'status'],
+      ['excerpt', 'excerpt'], ['publishedAt', 'published_at'], ['license', 'license'],
+      ['error', 'error'], ['retrievedAt', 'retrieved_at'],
+    ] as const) {
+      if (patch[key] !== undefined) {
+        fields.push(`${column} = @${key}`)
+        params[key] = patch[key] ?? null
+      }
+    }
+    if (fields.length === 0) return false
+    fields.push('updated_at = @now')
+    params.now = new Date().toISOString()
+    return this.db.prepare(`UPDATE gzh_sources SET ${fields.join(', ')} WHERE id = @id`).run(params).changes === 1
+  }
+
+  // ---------- 事实清单 ----------
+
+  replaceFacts(projectId: string, facts: GzhFact[]): void {
+    const now = new Date().toISOString()
+    const del = this.db.prepare('DELETE FROM gzh_facts WHERE project_id = ?')
+    const ins = this.db.prepare(`
+      INSERT INTO gzh_facts (id, project_id, claim, source_ids_json, status, created_at, updated_at)
+      VALUES (@id, @projectId, @claim, @sourceIdsJson, @status, @now, @now)
+    `)
+    this.db.transaction(() => {
+      del.run(projectId)
+      for (const fact of facts.slice(0, 80)) {
+        ins.run({
+          id: fact.id || randomUUID(),
+          projectId,
+          claim: fact.claim.slice(0, 500),
+          sourceIdsJson: JSON.stringify((fact.sourceIds ?? []).slice(0, 12)),
+          status: fact.status ?? 'unverified',
+          now,
+        })
+      }
+    })()
+  }
+
+  listFacts(projectId: string): GzhFact[] {
+    const rows = this.db.prepare('SELECT * FROM gzh_facts WHERE project_id = ? ORDER BY rowid ASC').all(projectId) as Array<{
+      id: string
+      claim: string
+      source_ids_json: string
+      status: string
+    }>
+    return rows.map((row) => ({
+      id: row.id,
+      claim: row.claim,
+      sourceIds: parseArray(row.source_ids_json),
+      status: row.status as GzhFact['status'],
+    }))
+  }
+
+  // ---------- 文章版本 ----------
+
+  upsertRevision(projectId: string, revision: number, data: {
+    title: string
+    digest: string
+    author: string
+    markdown: string
+    blocks: ArticleBlock[]
+    themeId: string
+    ruleVersion: string
+    humanized: boolean
+    wordCount: number
+  }): void {
+    const now = new Date().toISOString()
+    const existing = this.db.prepare('SELECT created_at FROM gzh_revisions WHERE project_id = ? AND revision = ?').get(projectId, revision) as { created_at: string } | undefined
+    this.db.prepare(`
+      INSERT INTO gzh_revisions
+        (project_id, revision, title, digest, author, markdown, blocks_json, theme_id, rule_version, humanized, word_count, created_at, updated_at)
+      VALUES
+        (@projectId, @revision, @title, @digest, @author, @markdown, @blocksJson, @themeId, @ruleVersion, @humanized, @wordCount, @createdAt, @now)
+      ON CONFLICT(project_id, revision) DO UPDATE SET
+        title = @title, digest = @digest, author = @author, markdown = @markdown, blocks_json = @blocksJson,
+        theme_id = @themeId, rule_version = @ruleVersion, humanized = @humanized, word_count = @wordCount, updated_at = @now
+    `).run({
+      projectId,
+      revision,
+      title: data.title,
+      digest: data.digest,
+      author: data.author,
+      markdown: data.markdown,
+      blocksJson: JSON.stringify(data.blocks),
+      themeId: data.themeId,
+      ruleVersion: data.ruleVersion,
+      humanized: data.humanized ? 1 : 0,
+      wordCount: data.wordCount,
+      createdAt: existing?.created_at ?? now,
+      now,
+    })
+  }
+
+  getRevision(projectId: string, revision: number): GzhArticleVersion | null {
+    const row = this.db.prepare('SELECT * FROM gzh_revisions WHERE project_id = ? AND revision = ?').get(projectId, revision) as RevisionRow | undefined
+    if (!row) return null
+    return {
+      revision: row.revision,
+      title: row.title,
+      digest: row.digest,
+      author: row.author,
+      markdown: row.markdown,
+      blocks: parseBlocks(row.blocks_json),
+      themeId: row.theme_id as GzhArticleVersion['themeId'],
+      ruleVersion: row.rule_version,
+      humanized: row.humanized === 1,
+      wordCount: row.word_count,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  // ---------- 流水线节点 ----------
+
+  getStep(projectId: string, step: GzhStep, inputRevision: number): GzhPipelineStep | null {
+    const row = this.db.prepare('SELECT * FROM gzh_pipeline_steps WHERE project_id = ? AND step = ? AND input_revision = ?')
+      .get(projectId, step, inputRevision) as StepRow | undefined
+    return row ? mapStep(row) : null
+  }
+
+  listSteps(projectId: string): GzhPipelineStep[] {
+    const rows = this.db.prepare('SELECT * FROM gzh_pipeline_steps WHERE project_id = ? ORDER BY input_revision ASC, rowid ASC').all(projectId) as StepRow[]
+    return rows.map(mapStep)
+  }
+
+  /** 新建或复用节点行；返回当前状态。 */
+  ensureStep(projectId: string, step: GzhStep, inputRevision: number, status: GzhStepStatus): GzhPipelineStep {
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      INSERT INTO gzh_pipeline_steps (id, project_id, step, input_revision, status, updated_at)
+      VALUES (@id, @projectId, @step, @inputRevision, @status, @now)
+      ON CONFLICT(project_id, step, input_revision) DO NOTHING
+    `).run({ id: randomUUID(), projectId, step, inputRevision, status, now })
+    return this.getStep(projectId, step, inputRevision)!
+  }
+
+  updateStep(projectId: string, step: GzhStep, inputRevision: number, patch: {
+    status?: GzhStepStatus
+    taskId?: string | null
+    attempt?: number
+    output?: Record<string, unknown>
+    errorCode?: string | null
+    errorMessage?: string | null
+  }): GzhPipelineStep | null {
+    const current = this.getStep(projectId, step, inputRevision)
+    if (!current) return null
+    this.db.prepare(`
+      UPDATE gzh_pipeline_steps SET
+        status = @status, task_id = @taskId, attempt = @attempt, output_json = @outputJson,
+        error_code = @errorCode, error_message = @errorMessage, updated_at = @now
+      WHERE id = @id
+    `).run({
+      id: current.id,
+      status: patch.status ?? current.status,
+      taskId: patch.taskId !== undefined ? patch.taskId : current.taskId,
+      attempt: patch.attempt ?? current.attempt,
+      outputJson: JSON.stringify(patch.output ?? current.output),
+      errorCode: patch.errorCode !== undefined ? patch.errorCode : current.errorCode,
+      errorMessage: patch.errorMessage !== undefined ? patch.errorMessage : current.errorMessage,
+      now: new Date().toISOString(),
+    })
+    return this.getStep(projectId, step, inputRevision)
+  }
+
+  /** 版本升级后把旧版本未完成节点标为 stale（已完成结果保留在旧版本行）。 */
+  stalePendingSteps(projectId: string, beforeRevision: number): void {
+    this.db.prepare(`
+      UPDATE gzh_pipeline_steps SET status = 'stale', updated_at = @now
+      WHERE project_id = @projectId AND input_revision < @beforeRevision
+        AND status IN ('queued','running','failed','cancelled')
+    `).run({ projectId, beforeRevision, now: new Date().toISOString() })
+  }
+
+  // ---------- 质检报告 ----------
+
+  saveQualityReport(projectId: string, revision: number, report: GzhQualityReport): void {
+    this.db.prepare(`
+      INSERT INTO gzh_quality_reports (project_id, revision, rule_version, passed, hard_fails, warnings, report_json, checked_at)
+      VALUES (@projectId, @revision, @ruleVersion, @passed, @hardFails, @warnings, @reportJson, @checkedAt)
+      ON CONFLICT(project_id, revision) DO UPDATE SET
+        rule_version = @ruleVersion, passed = @passed, hard_fails = @hardFails,
+        warnings = @warnings, report_json = @reportJson, checked_at = @checkedAt
+    `).run({
+      projectId,
+      revision,
+      ruleVersion: report.ruleVersion,
+      passed: report.passed ? 1 : 0,
+      hardFails: report.hardFails,
+      warnings: report.warnings,
+      reportJson: JSON.stringify(report),
+      checkedAt: report.checkedAt,
+    })
+  }
+
+  getQualityReport(projectId: string, revision: number): GzhQualityReport | null {
+    const row = this.db.prepare('SELECT report_json FROM gzh_quality_reports WHERE project_id = ? AND revision = ?')
+      .get(projectId, revision) as { report_json: string } | undefined
+    if (!row) return null
+    try {
+      const parsed = JSON.parse(row.report_json) as GzhQualityReport
+      return parsed && typeof parsed === 'object' ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  // ---------- 公众号同步记录 ----------
+
+  recordWechatSync(projectId: string, revision: number, mediaId: string, title: string): GzhWechatSyncRecord {
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      INSERT INTO gzh_wechat_syncs (id, project_id, revision, media_id, title, created_at)
+      VALUES (@id, @projectId, @revision, @mediaId, @title, @now)
+      ON CONFLICT(project_id, revision) DO UPDATE SET media_id = @mediaId, title = @title, created_at = @now
+    `).run({ id: randomUUID(), projectId, revision, mediaId, title, now })
+    return this.listWechatSyncs(projectId).find((row) => row.revision === revision)!
+  }
+
+  listWechatSyncs(projectId: string): GzhWechatSyncRecord[] {
+    const rows = this.db.prepare('SELECT * FROM gzh_wechat_syncs WHERE project_id = ? ORDER BY revision DESC').all(projectId) as Array<{
+      id: string
+      project_id: string
+      revision: number
+      media_id: string
+      title: string
+      created_at: string
+    }>
+    return rows.map((row) => ({
+      id: row.id,
+      projectId: row.project_id,
+      revision: row.revision,
+      mediaId: row.media_id,
+      title: row.title,
+      createdAt: row.created_at,
+    }))
+  }
+}
+
+function mapProject(row: ProjectRow): GzhProjectRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    mode: row.mode as GzhProjectRecord['mode'],
+    status: row.status as GzhProjectStatus,
+    currentRevision: row.current_revision,
+    config: parseObject(row.config_json) as GzhProjectConfig,
+    currentStep: row.current_step as GzhProjectRecord['currentStep'],
+    currentDetail: row.current_detail,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
+    coverAssetId: row.cover_asset_id,
+    wordCount: row.word_count,
+    archivedAt: row.archived_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function mapStep(row: StepRow): GzhPipelineStep {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    step: row.step as GzhStep,
+    inputRevision: row.input_revision,
+    status: row.status as GzhStepStatus,
+    taskId: row.task_id,
+    attempt: row.attempt,
+    output: parseObject(row.output_json),
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
+    updatedAt: row.updated_at,
+  }
+}
+
+function parseObject(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+function parseArray(value: string): string[] {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function parseBlocks(value: string): ArticleBlock[] {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is ArticleBlock => Boolean(item && typeof item === 'object')) : []
+  } catch {
+    return []
+  }
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (match) => `\\${match}`)
+}
+
+/** 供服务层把大纲/选题等节点输出从 step.output 反序列化。 */
+export function stepOutputOf<T>(step: GzhPipelineStep | null, key: string): T | null {
+  if (!step || step.status !== 'succeeded' && step.status !== 'skipped') return null
+  const value = step.output?.[key]
+  return (value ?? null) as T | null
+}
+
+export function outlineFromOutput(step: GzhPipelineStep | null): GzhOutline | null {
+  return stepOutputOf<GzhOutline>(step, 'outline')
+}
+
+export function titlesFromOutput(step: GzhPipelineStep | null): GzhTitleCandidate[] {
+  const value = stepOutputOf<GzhTitleCandidate[]>(step, 'titles')
+  return Array.isArray(value) ? value : []
+}

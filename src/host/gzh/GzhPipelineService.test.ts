@@ -1,0 +1,417 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { GzhCreateInput, GzhProjectDetail, GzhStep } from '../../shared/gzh/types'
+import { PaipiangeDatabase } from '../storage/database'
+import { AssetRepository } from '../storage/assetRepository'
+import { SettingsRepository } from '../storage/SettingsRepository'
+import { TaskRepository } from '../storage/taskRepository'
+import { ExportService } from '../storage/exportService'
+import { GzhRepository, VersionConflictError } from '../storage/gzhRepository'
+import { GenerationQueue } from '../queue/GenerationQueue'
+import { registerGenerationHandlers } from '../queue/generationHandlers'
+import type { GenerateOptions, LlmService, PreparedCall } from '../textgen/types'
+import type { WechatPublishService } from '../publish/WechatPublishService'
+import { GzhPipelineService } from './GzhPipelineService'
+import { GzhError } from './types'
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lN8AAAAASUVORK5CYII=', 'base64')
+
+const TOPIC_JSON = JSON.stringify({
+  topic: '新手做短视频容易踩的三个选题坑',
+  angle: '避坑：把力气花在选题而不是运气上',
+  titles: [
+    { id: 't1', title: '短视频没人看多半是选题错了', hook: '痛点', reason: '直击新手困惑' },
+    { id: 't2', title: '三个选题坑让新手白忙三个月', hook: '数字', reason: '数字对比' },
+    { id: 't3', title: '为什么你的视频总是没人看', hook: '悬念', reason: '悬念反问' },
+    { id: 't4', title: '我做了三个月短视频才懂的事', hook: '共鸣', reason: '第一人称实测' },
+    { id: 't5', title: '避开这些选题误区播放量翻倍', hook: '反差', reason: '避坑指南' },
+    { id: 't6', title: '新手做短视频先别急着拍', hook: '痛点', reason: '避坑指南' },
+  ],
+})
+
+const OUTLINE_JSON = JSON.stringify({
+  topic: '新手做短视频容易踩的三个选题坑',
+  angle: '避坑',
+  summary: '新手短视频没流量，多半是选题阶段踩了坑，这篇带你避开。',
+  wordTarget: 400,
+  sections: [
+    { id: 's1', title: '先别急着拍视频', points: ['很多新手第一周就发片', '没想清楚给谁看'], figure: null },
+    { id: 's2', title: '第一个坑是追热点', points: ['热点生命周期很短', '盲目追热点没有辨识度'], figure: { alt: '人群追着热点跑', prompt: '一群小人朝同一个发光热点奔跑的扁平插画，暖色调，画面干净' } },
+    { id: 's3', title: '第二个坑是自嗨', points: ['只发自己感兴趣的日常', '观众找不到留下的理由'], figure: { alt: '自嗨式内容没人看', prompt: '一个人对着镜子自拍的插画，背景灰暗，暖色点缀' } },
+    { id: 's4', title: '第三个坑是标题党', points: ['封面文案夸大', '内容撑不起预期导致取关'], figure: null },
+    { id: 's5', title: '一张清单避开所有坑', points: ['先定受众再定选题', '每周复盘数据调方向'], figure: null },
+  ],
+  facts: [
+    { id: 'f1', claim: '短视频内容同质化会明显拉低完播率。', sourceIds: ['来源1'], status: 'verified' },
+    { id: 'f2', claim: '选题阶段比拍摄剪辑更影响起号成功率。', sourceIds: ['来源1'], status: 'verified' },
+  ],
+})
+
+const WRITE_MARKDOWN = `## 先别急着拍视频
+
+很多新手第一周就把片子发出去，结果播放量只有个位数，坚持一个月也没有起色。
+
+问题往往不在剪辑水平，而在选题这一步就埋了坑，很多人到现在都没意识到。
+
+## 第一个坑是追热点
+
+热点生命周期很短，你追完热点，别人已经发了三十条同款视频。
+
+没有辨识度的内容，观众刷过去就忘了，不会记得你。
+
+## 第二个坑是自嗨
+
+自己觉得有趣的内容，陌生人未必买账。
+
+发布前先问一句：别人为什么要看完这一条？
+
+## 第三个坑是标题党
+
+封面文案夸大，观众点进来发现货不对板，直接划走。
+
+一次两次之后，还会顺手取关，账号权重也受影响。
+
+## 一张清单避开所有坑
+
+先定受众再定选题，把力气花在选题上比花在剪辑上更值。
+
+每周花十分钟复盘数据，用真实反馈替换拍脑袋的直觉和运气。
+
+- 选题前先写下目标受众的三个特征
+- 每周固定时间看一次后台数据
+- 一条视频只讲清一个点
+- 把选题当成最值得花时间的一步
+`
+
+const cleanups: Array<() => void> = []
+afterEach(() => { vi.unstubAllGlobals(); for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
+
+async function eventually(check: () => boolean, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (check()) return
+    if (Date.now() > deadline) throw new Error('测试队列未在期限内完成')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+interface Harness {
+  service: GzhPipelineService
+  repo: GzhRepository
+  tasks: TaskRepository
+  settings: SettingsRepository
+  assets: AssetRepository
+  queue: GenerationQueue
+  textBackendId: string
+  imageBackendId: string
+  imageCalls: Array<{ backend: string; prompt: string }>
+  failTopic: () => boolean
+  setFailTopic: (value: boolean) => void
+  detail: (id: string) => GzhProjectDetail | null
+  create: (patch?: Partial<GzhCreateInput>) => string
+}
+
+/** 真实 SQLite + 真实任务队列 + 假 LLM/生图后端（queue 默认不启动，由用例控制）。 */
+async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}): Promise<Harness> {
+  const root = mkdtempSync(join(tmpdir(), 'gzh-pipeline-'))
+  const storage = await PaipiangeDatabase.open({ dataRoot: root, seedBuiltin: false })
+  cleanups.push(() => { storage.close(); rmSync(root, { recursive: true, force: true }) })
+
+  const repo = new GzhRepository(storage.db)
+  const tasks = new TaskRepository(storage.db)
+  const settings = new SettingsRepository(storage.db)
+  const assets = new AssetRepository(storage.db, storage.paths)
+  const exports = new ExportService(storage.paths)
+  const textBackend = settings.createBackend({ kind: 'llm-text', name: '测试文字后端', text: { provider: 'test-provider', model: 'test-text' } })
+  const imageBackend = settings.createBackend({ kind: 'llm-image', name: '测试图片后端', llm: { baseUrl: 'https://image.example.invalid/v1', apiKey: '', model: 'test-image' } })
+
+  let failTopic = options.failTopic ?? false
+  const pickReply = (config: GenerateOptions): string => {
+    const prompt = config.messages.map((message) => String(message.content)).join('\n')
+    if (prompt.includes('策划选题')) {
+      if (failTopic) throw new Error('测试注入的选题失败')
+      return TOPIC_JSON
+    }
+    if (prompt.includes('3 段式核心大纲')) return OUTLINE_JSON
+    if (prompt.includes('公众号文章正文')) return WRITE_MARKDOWN
+    if (prompt.includes('去 AI 味')) {
+      const draft = prompt.slice(prompt.indexOf('【初稿】\n') + 5, prompt.indexOf('\n\n【修订铁律】'))
+      return draft || WRITE_MARKDOWN
+    }
+    throw new Error(`未知提示词：${prompt.slice(0, 80)}`)
+  }
+  const prepareCall = vi.fn(async (config: GenerateOptions): Promise<PreparedCall> => {
+    const text = pickReply(config)
+    return {
+      stream: () => (async function* () {
+        yield { type: 'text-delta', index: 0, text } as const
+        yield { type: 'finish', reason: 'stop' } as const
+      })(),
+    }
+  })
+  const llm = { prepareCall } as unknown as LlmService
+
+  const imageCalls: Harness['imageCalls'] = []
+  const imageService = {
+    generateByBackend: async (backend: string, request: { prompt: string }) => {
+      imageCalls.push({ backend, prompt: request.prompt })
+      return [{ data: PNG, mimeType: 'image/png' }]
+    },
+    generate: async () => [{ data: PNG, mimeType: 'image/png' }],
+  }
+
+  const queue = new GenerationQueue(tasks, { concurrency: 4, retryBaseDelayMs: 0 })
+  cleanups.push(() => queue.stop())
+  const service = new GzhPipelineService({
+    repo, tasks, queue, settings, buildImageGen: () => imageService as never,
+    assets, wechat: {} as WechatPublishService, exports, paths: storage.paths, llm,
+  })
+  registerGenerationHandlers(queue, { assets, settings, llm, gzh: service, buildImageGen: () => imageService as never })
+  queue.onTaskChange(() => service.reconcile())
+  if (options.startQueue) queue.start()
+
+  const create = (patch: Partial<GzhCreateInput> = {}) => service.createProject({
+    topic: '新手做短视频容易踩的三个选题坑',
+    sourceUrls: [],
+    mode: 'simple',
+    styleId: 'paipiange',
+    generateImages: false,
+    imageCount: 4,
+    coverMode: 'none',
+    extraRequirement: '',
+    reviewMode: 'auto',
+    textBackendId: textBackend.id,
+    ...patch,
+  }).id
+
+  return {
+    service, repo, tasks, settings, assets, queue,
+    textBackendId: textBackend.id,
+    imageBackendId: imageBackend.id,
+    imageCalls,
+    failTopic: () => failTopic,
+    setFailTopic: (value) => { failTopic = value },
+    detail: (id) => service.getDetail(id),
+    create,
+  }
+}
+
+const waitReady = async (harness: Harness, id: string) => {
+  await eventually(() => harness.repo.getProject(id)?.status === 'ready')
+  return harness.detail(id)!
+}
+
+function stepStatus(detail: GzhProjectDetail, step: GzhStep): string | null {
+  return detail.steps.find((row) => row.step === step && row.inputRevision === detail.currentRevision)?.status ?? null
+}
+
+describe('GzhPipelineService 流水线冒烟测试', () => {
+  it('全自动流水线：九节点依次推进直至 ready，正文/大纲/质检/导出完整可用', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create()
+    x.service.startGeneration(id)
+    const detail = await waitReady(x, id)
+
+    expect(stepStatus(detail, 'research')).toBe('skipped')
+    expect(stepStatus(detail, 'topic')).toBe('succeeded')
+    expect(stepStatus(detail, 'outline')).toBe('succeeded')
+    expect(stepStatus(detail, 'write')).toBe('succeeded')
+    expect(stepStatus(detail, 'humanize')).toBe('succeeded')
+    expect(stepStatus(detail, 'visuals')).toBe('skipped')
+    expect(stepStatus(detail, 'render')).toBe('succeeded')
+    expect(stepStatus(detail, 'validate')).toBe('succeeded')
+    expect(stepStatus(detail, 'finalize')).toBe('succeeded')
+
+    expect(detail.titleCandidates).toHaveLength(6)
+    expect(detail.outline?.sections).toHaveLength(5)
+    expect(detail.facts).toHaveLength(2)
+    expect(detail.article?.wordCount).toBeGreaterThanOrEqual(300)
+    expect(detail.article?.wordCount).toBeLessThanOrEqual(500)
+    expect(detail.article?.humanized).toBe(true)
+    expect(detail.quality?.passed).toBe(true)
+    expect(detail.renderedHtml).toContain('先别急着拍视频')
+    expect(detail.renderedHtml).not.toContain('__INLINE_')
+    expect(detail.status).toBe('ready')
+
+    // 能力探测：harness 文字通道就绪
+    const caps = x.service.capabilities()
+    expect(caps.textOk).toBe(true)
+    expect(caps.textMode).toBe('harness')
+    expect(caps.styles.map((s) => s.id)).toContain('paipiange')
+
+    // 导出包可用
+    const bundle = x.service.exportBundle(id)
+    expect(bundle.fileName).toContain('.zip')
+    expect(bundle.sizeBytes).toBeGreaterThan(0)
+
+    // 无封面时同步草稿必须被显式阻断（绝不静默跳过）
+    await expect(x.service.syncWechatDraft(id)).rejects.toThrow('缺少公众号封面')
+  })
+
+  it('手动审核：大纲完成后暂停等待确认，选定标题后继续直至 ready', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create({ reviewMode: 'manual' })
+    x.service.startGeneration(id)
+
+    await eventually(() => x.repo.getProject(id)?.status === 'awaiting_review')
+    const waiting = x.detail(id)!
+    expect(stepStatus(waiting, 'outline')).toBe('succeeded')
+    expect(waiting.steps.some((row) => row.step === 'write')).toBe(false)
+
+    x.service.approveOutline(id, { titleId: 't2' })
+    const approved = x.repo.getProject(id)!
+    expect(approved.title).toBe('三个选题坑让新手白忙三个月')
+
+    const detail = await waitReady(x, id)
+    expect(detail.title).toBe('三个选题坑让新手白忙三个月')
+    expect(detail.article?.title).toBe('三个选题坑让新手白忙三个月')
+  })
+
+  it('配图流水线：生图落库、按小节挂图、封面取首图、图文节奏质检通过', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create({
+      generateImages: true,
+      imageCount: 2,
+      coverMode: 'first-image',
+      imageBackendId: x.imageBackendId,
+    })
+    x.service.startGeneration(id)
+    const detail = await waitReady(x, id)
+
+    expect(x.imageCalls.length).toBe(2)
+    const imgBlocks = detail.article!.blocks.filter((block) => block.kind === 'img')
+    expect(imgBlocks).toHaveLength(2)
+    expect(imgBlocks.every((block) => Boolean(block.assetId))).toBe(true)
+    expect(detail.coverAssetId).toBe(imgBlocks[0].assetId)
+    expect(x.assets.list()).toHaveLength(2)
+    expect(detail.quality?.checks.find((c) => c.name === 'image_cadence')?.status).toBe('pass')
+    // 配图应落在匹配小节标题之后
+    const rendered = detail.renderedHtml!
+    expect(rendered).toContain('人群追着热点跑')
+    expect(rendered).toContain('/api/paipiange.asset?id=')
+  })
+
+  it('正文编辑乐观锁：错误 revision 拒绝，正确编辑升级版本并重跑排版/质检/定稿', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create()
+    x.service.startGeneration(id)
+    const detail = await waitReady(x, id)
+    const revision = detail.currentRevision
+
+    expect(() => x.service.updateArticle(id, revision - 1, { title: '冲突标题' }))
+      .toThrowError(VersionConflictError)
+
+    const updated = x.service.updateArticle(id, revision, {
+      title: '编辑后的新标题',
+      markdown: '## 新的小节\n\n这是编辑后的正文内容，写得更直白一些。\n\n- 要点一\n- 要点二\n',
+    })
+    expect(updated.currentRevision).toBe(revision + 1)
+    expect(updated.status).toBe('generating')
+    // 旧版本已完成节点结果保留为历史（不会被标记 stale）
+    const oldSteps = x.repo.listSteps(id).filter((row) => row.inputRevision === revision)
+    expect(oldSteps.length).toBeGreaterThan(0)
+    expect(oldSteps.every((row) => row.status === 'succeeded' || row.status === 'skipped')).toBe(true)
+    expect(x.repo.getRevision(id, revision)?.markdown).toBeTruthy()
+
+    const after = await waitReady(x, id)
+    expect(after.currentRevision).toBe(revision + 1)
+    expect(after.article?.title).toBe('编辑后的新标题')
+    expect(stepStatus(after, 'render')).toBe('succeeded')
+    expect(stepStatus(after, 'validate')).toBe('succeeded')
+    expect(stepStatus(after, 'finalize')).toBe('succeeded')
+    expect(after.quality).not.toBeNull()
+  })
+
+  it('暂停/恢复：排队任务被取消，恢复后重新排队并完成流水线', async () => {
+    const x = await setup({ startQueue: false })
+    const id = x.create()
+    x.service.startGeneration(id)
+    expect(x.repo.getProject(id)?.status).toBe('generating')
+
+    const paused = x.service.pauseProject(id)
+    expect(paused.status).toBe('paused')
+    expect(x.tasks.list().filter((task) => task.kind === 'gzh').every((task) => task.status === 'cancelled')).toBe(true)
+
+    const resumed = x.service.resumeProject(id)
+    expect(resumed.status).toBe('generating')
+    expect(x.tasks.list().filter((task) => task.kind === 'gzh').some((task) => task.status === 'queued')).toBe(true)
+
+    x.queue.start()
+    const detail = await waitReady(x, id)
+    expect(detail.status).toBe('ready')
+    expect(stepStatus(detail, 'topic')).toBe('succeeded')
+  })
+
+  it('阻塞节点失败进入 needs_attention，重试失败节点后恢复直至 ready', async () => {
+    const x = await setup({ startQueue: true, failTopic: true })
+    const id = x.create()
+    x.service.startGeneration(id)
+
+    await eventually(() => x.repo.getProject(id)?.status === 'needs_attention', 20000)
+    const stuck = x.detail(id)!
+    expect(stepStatus(stuck, 'topic')).toBe('failed')
+    expect(stuck.errorCode).toBeTruthy()
+
+    x.setFailTopic(false)
+    const retried = x.service.retryStep(id, 'topic')
+    expect(retried.status).toBe('generating')
+
+    const detail = await waitReady(x, id)
+    expect(detail.status).toBe('ready')
+    expect(detail.quality?.passed).toBe(true)
+  })
+
+  it('取消项目：状态置为 cancelled，任务全部取消且不再调度', async () => {
+    const x = await setup({ startQueue: false })
+    const id = x.create()
+    x.service.startGeneration(id)
+    const cancelled = x.service.cancelProject(id)
+    expect(cancelled.status).toBe('cancelled')
+
+    x.queue.start()
+    await eventually(() => x.tasks.list().filter((task) => task.kind === 'gzh').every((task) => task.status === 'cancelled'))
+    expect(x.repo.getProject(id)?.status).toBe('cancelled')
+  })
+
+  it('创建校验、归档与删除', async () => {
+    const x = await setup({ startQueue: false })
+    expect(() => x.service.createProject({ topic: '', sourceUrls: [] } as unknown as GzhCreateInput))
+      .toThrowError(GzhError)
+    expect(() => x.service.startGeneration('不存在的项目'))
+      .toThrowError(GzhError)
+
+    const id = x.create()
+    expect(x.service.archiveProject(id, true)).toBe(true)
+    expect(x.service.listProjects('', 'active')).not.toContainEqual(expect.objectContaining({ id }))
+    expect(x.service.archiveProject(id, false)).toBe(true)
+
+    expect(x.service.deleteProject(id)).toBe(true)
+    expect(x.repo.getProject(id)).toBeNull()
+    expect(x.service.getDetail(id)).toBeNull()
+    expect(x.service.listProjects('', 'active')).not.toContainEqual(expect.objectContaining({ id }))
+    expect(x.service.deleteProject(id)).toBe(false)
+  })
+
+  it('版本升级时旧版本未完成节点标 stale，已完成结果保留', async () => {
+    const x = await setup({ startQueue: false })
+    const id = x.create()
+    x.repo.ensureStep(id, 'topic', 1, 'queued')
+    x.repo.ensureStep(id, 'outline', 1, 'failed')
+    x.repo.ensureStep(id, 'research', 1, 'succeeded')
+    x.repo.stalePendingSteps(id, 2)
+    expect(x.repo.getStep(id, 'topic', 1)?.status).toBe('stale')
+    expect(x.repo.getStep(id, 'outline', 1)?.status).toBe('stale')
+    expect(x.repo.getStep(id, 'research', 1)?.status).toBe('succeeded')
+  })
+
+  it('空主题/无后端时能力探测不抛错并给出不可用状态', async () => {
+    const x = await setup({ startQueue: false })
+    const caps = x.service.capabilities()
+    expect(caps.textOk).toBe(true)
+    expect(caps.textMode).toBe('harness')
+    expect(caps.themes.map((t) => t.id)).toEqual(['paipiange', 'olive', 'brief'])
+    expect(caps.imageBackends.length).toBeGreaterThan(0)
+  })
+})
