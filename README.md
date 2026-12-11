@@ -213,3 +213,13 @@ UI 验收同时覆盖 1280×774、390×844 和减少动画模式。开发预览�
 
 - **拍片哥AI 官网**：[paipiange.com](https://paipiange.com)
 - **LINUX DO 社区**：[![LINUX DO](https://img.shields.io/badge/LINUX%20DO-社区-orange)](https://linux.do/)
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=paipiange%2Fgongzuotai&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=paipiange/gongzuotai&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=paipiange/gongzuotai&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=paipiange/gongzuotai&type=date&legend=top-left" />
+ </picture>
+</a>
