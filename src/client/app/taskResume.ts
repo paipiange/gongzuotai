@@ -9,9 +9,10 @@ export type TaskResumeDestination =
   | { kind: 'graphic'; sessionId: string | null }
   | { kind: 'storybook'; bookId: string; pageId: string | null }
   | { kind: 'comic'; projectId: string | null }
+  | { kind: 'gzh'; projectId: string | null }
 
 export interface StoredTaskOrigin {
-  kind: 'studio' | 'template' | 'graphic' | 'storybook' | 'comic'
+  kind: 'studio' | 'template' | 'graphic' | 'storybook' | 'comic' | 'gzh'
   id: string
   label?: string
   state: Record<string, unknown>
@@ -46,7 +47,7 @@ export function storedTaskOrigin(task: TaskRecord): StoredTaskOrigin | null {
   const value = task.input.origin
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const raw = value as Record<string, unknown>
-  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic' && raw.kind !== 'storybook' && raw.kind !== 'comic') return null
+  if (raw.kind !== 'studio' && raw.kind !== 'template' && raw.kind !== 'graphic' && raw.kind !== 'storybook' && raw.kind !== 'comic' && raw.kind !== 'gzh') return null
   if (typeof raw.id !== 'string' || !raw.id) return null
   return {
     kind: raw.kind,
@@ -68,6 +69,10 @@ export function resolveTaskResume(task: TaskRecord): TaskResumeDestination {
   if (origin?.kind === 'comic') return { kind: 'comic', projectId: origin.id }
   if (task.kind === 'comic') {
     return { kind: 'comic', projectId: typeof task.input.projectId === 'string' ? task.input.projectId : null }
+  }
+  if (origin?.kind === 'gzh') return { kind: 'gzh', projectId: origin.id }
+  if (task.kind === 'gzh') {
+    return { kind: 'gzh', projectId: typeof task.input.projectId === 'string' ? task.input.projectId : null }
   }
   if (origin?.kind === 'template') return { kind: 'template', templateId: origin.id }
   if (origin?.kind === 'graphic') return { kind: 'graphic', sessionId: origin.id }

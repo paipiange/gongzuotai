@@ -1,0 +1,589 @@
+import {
+  ArrowClockwise,
+  ArrowLeft,
+  CaretRight,
+  CheckCircle,
+  CircleNotch,
+  DownloadSimple,
+  FileZip,
+  PaperPlaneTilt,
+  Pause,
+  Play,
+  Prohibit,
+  SealCheck,
+  Warning,
+  WarningCircle,
+} from '@phosphor-icons/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  GZH_STEPS,
+  GZH_STEP_LABELS,
+  GZH_THEME_NAMES,
+  type GzhProjectDetail,
+  type GzhQualityIssue,
+  type GzhStep,
+} from '../../../shared/gzh/types'
+import {
+  GzhConflictError,
+  approveGzhOutline,
+  cancelGzhProject,
+  deleteGzhProject,
+  exportGzhBundle,
+  getGzhProject,
+  patchGzhArticle,
+  pauseGzhProject,
+  resumeGzhProject,
+  retryGzhStep,
+  startGzhProject,
+  syncGzhWechatDraft,
+  validateGzhProject,
+} from '../hostClient'
+import { formatLocalTime, type ToastState } from '../primitives'
+import { GZH_STATUS_LABELS } from './GzhStudioPage'
+
+type GzhTab = 'plan' | 'article' | 'preview' | 'deliver'
+
+const TABS: Array<{ id: GzhTab; label: string }> = [
+  { id: 'plan', label: '选题与大纲' },
+  { id: 'article', label: '正文编辑' },
+  { id: 'preview', label: '预览与质检' },
+  { id: 'deliver', label: '交付' },
+]
+
+function countCjk(value: string): number {
+  const matches = value.match(/[\u3400-\u9fff\uf900-\ufaff]/g)
+  return matches ? matches.length : 0
+}
+
+export function GzhWorkspace({
+  projectId,
+  onBack,
+  onToast,
+  onProjectDeleted,
+}: {
+  projectId: string
+  onBack: () => void
+  onToast: (message: string, tone?: ToastState['tone']) => void
+  onProjectDeleted: () => void
+}) {
+  const [detail, setDetail] = useState<GzhProjectDetail | null>(null)
+  const [tab, setTab] = useState<GzhTab>('plan')
+  const [loadError, setLoadError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+
+  // 正文编辑表单
+  const [title, setTitle] = useState('')
+  const [digest, setDigest] = useState('')
+  const [author, setAuthor] = useState('')
+  const [themeId, setThemeId] = useState<'paipiange' | 'olive' | 'brief'>('paipiange')
+  const [markdown, setMarkdown] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  // 选题审核
+  const [selectedTitleId, setSelectedTitleId] = useState('')
+  const formInitializedRef = useRef(false)
+
+  const refresh = useCallback(async (silent = true) => {
+    try {
+      const next = await getGzhProject(projectId)
+      // 首次拿到正文时回填编辑表单（之后以编辑器内容为准）
+      if (next.article && !formInitializedRef.current) {
+        formInitializedRef.current = true
+        setTitle(next.article.title)
+        setDigest(next.article.digest)
+        setAuthor(next.article.author)
+        setThemeId(next.article.themeId)
+        setMarkdown(next.article.markdown)
+      }
+      setDetail(next)
+      setLoadError('')
+    } catch (cause) {
+      if (!silent) setLoadError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [projectId])
+
+  useEffect(() => {
+    void refresh(false)
+  }, [refresh])
+
+  // 生成中轮询（1.5s），其余状态在操作后手动刷新
+  useEffect(() => {
+    if (!detail || detail.status !== 'generating') return
+    const timer = window.setInterval(() => { void refresh() }, 1500)
+    return () => window.clearInterval(timer)
+  }, [detail?.id, detail?.status, refresh])
+
+  const withBusy = async (action: () => Promise<unknown>, successMessage?: string) => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await action()
+      await refresh()
+      if (successMessage) onToast(successMessage, 'success')
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : '操作失败', 'warning')
+      await refresh()
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+
+  if (!detail) {
+    return (
+      <div className="pa-gzh">
+        <div className="pa-gzh__workspace-head">
+          <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={onBack}><ArrowLeft aria-hidden="true" size={15} />返回列表</button>
+        </div>
+        <section className="pa-gzh__panel pa-gzh__empty">
+          {loadError ? (
+            <>
+              <WarningCircle aria-hidden="true" size={28} />
+              <h2>无法打开项目</h2>
+              <p>{loadError}</p>
+            </>
+          ) : (
+            <>
+              <CircleNotch aria-hidden="true" size={28} className="pa-gzh__spin" />
+              <p>正在加载项目…</p>
+            </>
+          )}
+        </section>
+      </div>
+    )
+  }
+
+  const status = detail.status
+  const article = detail.article
+  const outline = detail.outline
+  const steps = detail.steps
+  const quality = detail.quality
+
+  const stepState = (step: GzhStep): 'succeeded' | 'running' | 'failed' | 'pending' => {
+    const row = steps.find((s) => s.step === step)
+    if (!row) return 'pending'
+    if (row.status === 'succeeded' || row.status === 'skipped') return 'succeeded'
+    if (row.status === 'running' || row.status === 'queued') return 'running'
+    if (row.status === 'failed' || row.status === 'cancelled') return 'failed'
+    return 'pending'
+  }
+
+  const saveArticle = async () => {
+    if (!article) return
+    setSaving(true)
+    try {
+      await patchGzhArticle(projectId, article.revision, { title: title.trim(), digest: digest.trim(), author: author.trim(), themeId, markdown })
+      onToast('正文已保存，正在重新排版与质检', 'success')
+      await refresh()
+    } catch (cause) {
+      if (cause instanceof GzhConflictError) {
+        onToast(`保存冲突：文章已被修改（期望 r${cause.expectedRevision}，实际 r${cause.actualRevision}），已为你刷新为最新版本`, 'warning')
+        await refresh()
+        const latest = await getGzhProject(projectId)
+        if (latest.article) {
+          setTitle(latest.article.title)
+          setDigest(latest.article.digest)
+          setAuthor(latest.article.author)
+          setThemeId(latest.article.themeId)
+          setMarkdown(latest.article.markdown)
+        }
+      } else {
+        onToast(cause instanceof Error ? cause.message : '保存失败', 'warning')
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const downloadBundle = async () => {
+    try {
+      const blob = await exportGzhBundle(projectId)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${(title || detail.title || '公众号文章').slice(0, 30)}-成稿.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      onToast('成稿包已导出', 'success')
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : '导出失败', 'warning')
+    }
+  }
+
+  const issueTone = (issue: GzhQualityIssue): string => issue.severity === 'error' ? 'danger' : issue.severity === 'warning' ? 'warning' : 'info'
+
+  return (
+    <div className="pa-gzh">
+      <div className="pa-gzh__workspace-head">
+        <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={onBack} disabled={busy}>
+          <ArrowLeft aria-hidden="true" size={15} />返回列表
+        </button>
+        <div className="pa-gzh__workspace-title">
+          <span className="pa-gzh__badge" data-status={status}>{GZH_STATUS_LABELS[status]}</span>
+          <h2>{detail.title || '未命名选题'}</h2>
+          {detail.currentDetail && status === 'generating' && <span className="pa-gzh__workspace-detail">{detail.currentDetail}</span>}
+          {status === 'needs_attention' && detail.errorMessage && <span className="pa-gzh__workspace-error">{detail.errorMessage}</span>}
+        </div>
+        <div className="pa-gzh__workspace-actions">
+          {status === 'draft' && (
+            <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => startGzhProject(projectId), '已开始生成，可随时在本页查看进度')}>
+              <Play aria-hidden="true" size={15} />开始生成
+            </button>
+          )}
+          {status === 'generating' && (
+            <>
+              <button type="button" className="pa-gzh__btn" disabled={busy} onClick={() => void withBusy(() => pauseGzhProject(projectId), '已暂停，当前步骤完成后停止')}>
+                <Pause aria-hidden="true" size={15} />暂停
+              </button>
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--danger" disabled={busy} onClick={() => void withBusy(() => cancelGzhProject(projectId), '已取消生成')}>
+                <Prohibit aria-hidden="true" size={15} />取消
+              </button>
+            </>
+          )}
+          {status === 'paused' && (
+            <>
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => resumeGzhProject(projectId), '已继续生成')}>
+                <Play aria-hidden="true" size={15} />继续
+              </button>
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--danger" disabled={busy} onClick={() => void withBusy(() => cancelGzhProject(projectId), '已取消生成')}>
+                <Prohibit aria-hidden="true" size={15} />取消
+              </button>
+            </>
+          )}
+          {(status === 'needs_attention' || status === 'failed') && (
+            <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => retryGzhStep(projectId), '已重新调度失败步骤')}>
+              <ArrowClockwise aria-hidden="true" size={15} />重试失败步骤
+            </button>
+          )}
+          {status === 'ready' && (
+            <button type="button" className="pa-gzh__btn" disabled={busy} onClick={() => void withBusy(() => validateGzhProject(projectId), '已重新质检')}>
+              <SealCheck aria-hidden="true" size={15} />重新质检
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 九节点进度条 */}
+      <nav className="pa-gzh__steps" aria-label="流水线进度">
+        {GZH_STEPS.map((step) => {
+          const state = stepState(step)
+          return (
+            <div key={step} className="pa-gzh__step" data-state={state}>
+              <span className="pa-gzh__step-dot">
+                {state === 'succeeded' ? <CheckCircle aria-hidden="true" size={15} weight="fill" /> : state === 'running' ? <CircleNotch aria-hidden="true" size={15} className="pa-gzh__spin" /> : <CaretRight aria-hidden="true" size={13} />}
+              </span>
+              <span className="pa-gzh__step-label">{GZH_STEP_LABELS[step]}</span>
+            </div>
+          )
+        })}
+      </nav>
+
+      <div className="pa-gzh__tabs" role="tablist" aria-label="工作区">
+        {TABS.map((item) => (
+          <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} data-active={tab === item.id} onClick={() => setTab(item.id)}>
+            {item.label}
+          </button>
+        ))}
+        <button type="button" className="pa-gzh__tabs-refresh" onClick={() => void refresh()} aria-label="刷新项目状态">
+          <ArrowClockwise aria-hidden="true" size={15} />
+        </button>
+      </div>
+
+      {/* 选题与大纲 */}
+      {tab === 'plan' && (
+        <div className="pa-gzh__tabpane">
+          {status === 'awaiting_review' && (
+            <section className="pa-gzh__panel pa-gzh__review" role="alert">
+              <div>
+                <strong>大纲已生成，等待你的确认</strong>
+                <p>选择要采用的标题后继续；对大纲不满意可以整轮重新策划。</p>
+              </div>
+              <div className="pa-gzh__review-actions">
+                <button type="button" className="pa-gzh__btn" disabled={busy} onClick={() => void withBusy(() => approveGzhOutline(projectId, { regenerate: true }), '已重新策划选题与大纲')}>
+                  <ArrowClockwise aria-hidden="true" size={15} />重新策划
+                </button>
+                <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => approveGzhOutline(projectId, { titleId: selectedTitleId || undefined }), '已确认，继续生成正文')}>
+                  <CheckCircle aria-hidden="true" size={15} />确认并继续
+                </button>
+              </div>
+            </section>
+          )}
+
+          {outline ? (
+            <>
+              <section className="pa-gzh__panel">
+                <h3 className="pa-gzh__panel-title">选题角度</h3>
+                <p className="pa-gzh__topic"><strong>{outline.topic}</strong>{outline.angle ? ` — ${outline.angle}` : ''}</p>
+                {outline.summary && <p className="pa-gzh__summary">{outline.summary}</p>}
+              </section>
+
+              {detail.titleCandidates.length > 0 && (
+                <section className="pa-gzh__panel">
+                  <h3 className="pa-gzh__panel-title">候选标题</h3>
+                  <div className="pa-gzh__titles" role="radiogroup" aria-label="候选标题">
+                    {detail.titleCandidates.map((candidate) => (
+                      <label key={candidate.id} className="pa-gzh__title-card" data-selected={selectedTitleId === candidate.id}>
+                        <input type="radio" name="gzh-title" checked={selectedTitleId === candidate.id} onChange={() => setSelectedTitleId(candidate.id)} />
+                        <span className="pa-gzh__title-card-text">{candidate.title}</span>
+                        <span className="pa-gzh__title-card-meta">
+                          {candidate.hook ? `钩子：${candidate.hook}` : ''}{candidate.reason ? ` · ${candidate.reason}` : ''}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <section className="pa-gzh__panel">
+                <h3 className="pa-gzh__panel-title">核心大纲（{outline.sections.length} 节 · 目标约 {outline.wordTarget} 字）</h3>
+                <ol className="pa-gzh__outline">
+                  {outline.sections.map((section, index) => (
+                    <li key={section.id} className="pa-gzh__outline-item">
+                      <span className="pa-gzh__outline-index">{String(index + 1).padStart(2, '0')}</span>
+                      <div className="pa-gzh__outline-body">
+                        <strong>{section.title}</strong>
+                        <ul>
+                          {section.points.map((point, pi) => <li key={pi}>{point}</li>)}
+                        </ul>
+                        {section.figure && (
+                          <p className="pa-gzh__figure-plan">配图：{section.figure.alt}</p>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+
+              {outline.facts.length > 0 && (
+                <section className="pa-gzh__panel">
+                  <h3 className="pa-gzh__panel-title">事实清单（{outline.facts.length} 条）</h3>
+                  <ul className="pa-gzh__facts">
+                    {outline.facts.map((fact) => (
+                      <li key={fact.id} className="pa-gzh__fact" data-status={fact.status}>
+                        <span className="pa-gzh__fact-dot" aria-hidden="true" />
+                        <span>{fact.claim}</span>
+                        <span className="pa-gzh__fact-sources">{fact.sourceIds.join('、') || '未标注来源'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {detail.sources.length > 0 && (
+                <section className="pa-gzh__panel">
+                  <h3 className="pa-gzh__panel-title">参考来源（{detail.sources.length}）</h3>
+                  <ul className="pa-gzh__sources">
+                    {detail.sources.map((source) => (
+                      <li key={source.id} className="pa-gzh__source" data-status={source.status}>
+                        <span className="pa-gzh__badge" data-status={source.status}>
+                          {source.status === 'retrieved' ? '已抓取' : source.status === 'failed' ? '抓取失败' : source.status === 'unavailable' ? '不可用' : '待抓取'}
+                        </span>
+                        <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title || source.url}</a>
+                        {source.excerpt && <p>{source.excerpt.slice(0, 160)}</p>}
+                        {source.error && <p className="pa-gzh__source-error">{source.error}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          ) : (
+            <section className="pa-gzh__panel pa-gzh__empty">
+              <p>{status === 'draft' ? '还没有大纲。点击右上角「开始生成」，工坊会先研究素材再产出选题与大纲。' : '大纲尚未产出，请留意当前步骤进度。'}</p>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* 正文编辑 */}
+      {tab === 'article' && (
+        <div className="pa-gzh__tabpane">
+          {article ? (
+            <div className="pa-gzh__editor">
+              <section className="pa-gzh__panel pa-gzh__editor-meta">
+                <div className="pa-gzh__grid">
+                  <label className="pa-gzh__field">
+                    <span className="pa-gzh__field-label">标题 <em>（≤ 64 字）</em></span>
+                    <input className="pa-gzh__input" value={title} onChange={(event) => setTitle(event.target.value.slice(0, 64))} />
+                  </label>
+                  <label className="pa-gzh__field">
+                    <span className="pa-gzh__field-label">作者 <em>（≤ 16 字）</em></span>
+                    <input className="pa-gzh__input" value={author} onChange={(event) => setAuthor(event.target.value.slice(0, 16))} />
+                  </label>
+                </div>
+                <div className="pa-gzh__grid">
+                  <label className="pa-gzh__field">
+                    <span className="pa-gzh__field-label">摘要 <em>（≤ 120 字）</em></span>
+                    <input className="pa-gzh__input" value={digest} onChange={(event) => setDigest(event.target.value.slice(0, 120))} />
+                  </label>
+                  <label className="pa-gzh__field">
+                    <span className="pa-gzh__field-label">排版主题</span>
+                    <select className="pa-gzh__select" value={themeId} onChange={(event) => setThemeId(event.target.value as 'paipiange' | 'olive' | 'brief')}>
+                      {(['paipiange', 'olive', 'brief'] as const).map((id) => (
+                        <option key={id} value={id}>{GZH_THEME_NAMES[id]}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </section>
+              <section className="pa-gzh__panel pa-gzh__editor-body">
+                <div className="pa-gzh__editor-toolbar">
+                  <h3 className="pa-gzh__panel-title">正文 Markdown（版本 r{article.revision}）</h3>
+                  <span className="pa-gzh__editor-count">共 {markdown.length} 字符 · 纯汉字 {countCjk(markdown)} 字</span>
+                </div>
+                <textarea
+                  className="pa-gzh__input pa-gzh__editor-textarea"
+                  value={markdown}
+                  onChange={(event) => setMarkdown(event.target.value)}
+                  spellCheck={false}
+                  aria-label="正文 Markdown 编辑器"
+                />
+                <p className="pa-gzh__editor-hint">支持 ## 小节标题、**加粗**、列表与引用块语法。保存后会自动重新排版并跑一遍质量质检。</p>
+              </section>
+              <div className="pa-gzh__editor-foot">
+                <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={saving || busy} onClick={() => void saveArticle()}>
+                  {saving ? '保存中…' : '保存正文'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <section className="pa-gzh__panel pa-gzh__empty">
+              <p>正文还没有生成。完成大纲确认后，流水线会自动撰写正文；生成完成后在这里修改。</p>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* 预览与质检 */}
+      {tab === 'preview' && (
+        <div className="pa-gzh__tabpane pa-gzh__preview-grid">
+          <section className="pa-gzh__panel pa-gzh__preview-box">
+            <div className="pa-gzh__editor-toolbar">
+              <h3 className="pa-gzh__panel-title">排版预览</h3>
+              {article && <span className="pa-gzh__editor-count">主题：{GZH_THEME_NAMES[article.themeId]}</span>}
+            </div>
+            {detail.renderedHtml ? (
+              <iframe
+                className="pa-gzh__preview-frame"
+                title="文章排版预览"
+                sandbox=""
+                srcDoc={detail.renderedHtml}
+              />
+            ) : (
+              <div className="pa-gzh__empty">
+                <p>还没有排版结果。完成「排版渲染」步骤后这里会显示微信样式预览。</p>
+              </div>
+            )}
+          </section>
+
+          <section className="pa-gzh__panel pa-gzh__quality">
+            <div className="pa-gzh__editor-toolbar">
+              <h3 className="pa-gzh__panel-title">质量质检</h3>
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => validateGzhProject(projectId), '质检完成')}>
+                <SealCheck aria-hidden="true" size={14} />重新质检
+              </button>
+            </div>
+            {quality ? (
+              <>
+                <div className="pa-gzh__quality-head">
+                  <span className="pa-gzh__badge" data-status={quality.passed ? 'success' : 'warning'}>
+                    {quality.passed ? <CheckCircle aria-hidden="true" size={14} weight="fill" /> : <Warning aria-hidden="true" size={14} weight="fill" />}
+                    {quality.passed ? '质检通过' : '有改进项'}
+                  </span>
+                  <span className="pa-gzh__editor-count">硬性不通过 {quality.hardFails} · 建议 {quality.warnings} · 规则 {quality.ruleVersion}</span>
+                </div>
+                <ul className="pa-gzh__quality-checks">
+                  {quality.checks.map((check) => (
+                    <li key={check.name} className="pa-gzh__quality-check" data-status={check.status}>
+                      <span className="pa-gzh__quality-check-status">
+                        {check.status === 'pass' ? <CheckCircle aria-hidden="true" size={15} weight="fill" /> : check.status === 'fail' ? <Prohibit aria-hidden="true" size={15} weight="fill" /> : <WarningCircle aria-hidden="true" size={15} weight="fill" />}
+                      </span>
+                      <span className="pa-gzh__quality-check-name">{check.name}</span>
+                      <span className="pa-gzh__quality-check-note">
+                        {typeof check.detail.note === 'string' ? check.detail.note : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {quality.issues.length > 0 && (
+                  <ul className="pa-gzh__quality-issues">
+                    {quality.issues.map((issue, index) => (
+                      <li key={`${issue.code}-${index}`} className="pa-gzh__quality-issue" data-tone={issueTone(issue)}>
+                        <span className="pa-gzh__quality-issue-code">{issue.code}</span>
+                        <span>{issue.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="pa-gzh__editor-count">检查时间：{formatLocalTime(quality.checkedAt)}</p>
+              </>
+            ) : (
+              <div className="pa-gzh__empty">
+                <p>还没有质检报告。「质量质检」步骤完成后这里会显示九项检测结果。</p>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* 交付 */}
+      {tab === 'deliver' && (
+        <div className="pa-gzh__tabpane">
+          <section className="pa-gzh__panel">
+            <h3 className="pa-gzh__panel-title">成稿交付</h3>
+            <div className="pa-gzh__deliver-grid">
+              <button type="button" className="pa-gzh__deliver-card" onClick={() => void downloadBundle()} disabled={!article}>
+                <FileZip aria-hidden="true" size={26} weight="duotone" />
+                <strong>导出成稿包</strong>
+                <p>Markdown 正文、排版 HTML、配图与质检报告打包为 ZIP，可导入公众号编辑器。</p>
+                <span className="pa-gzh__deliver-action"><DownloadSimple aria-hidden="true" size={14} />下载 ZIP</span>
+              </button>
+              <button type="button" className="pa-gzh__deliver-card" onClick={() => void withBusy(() => syncGzhWechatDraft(projectId).then((draft) => onToast(`已同步到公众号草稿箱（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`, 'success')), undefined)} disabled={!article}>
+                <PaperPlaneTilt aria-hidden="true" size={26} weight="duotone" />
+                <strong>同步到公众号草稿箱</strong>
+                <p>把标题、正文与配图上传为公众号草稿（需在设置中配置公众号凭证；不会自动群发）。</p>
+                <span className="pa-gzh__deliver-action">同步草稿</span>
+              </button>
+            </div>
+            {detail.wechatSyncs.length > 0 && (
+              <ul className="pa-gzh__syncs">
+                {detail.wechatSyncs.map((sync) => (
+                  <li key={sync.id} className="pa-gzh__sync">
+                    <span className="pa-gzh__badge" data-status="success"><CheckCircle aria-hidden="true" size={13} weight="fill" />已同步</span>
+                    <span>{sync.title}</span>
+                    <span className="pa-gzh__editor-count">r{sync.revision} · {formatLocalTime(sync.createdAt)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="pa-gzh__panel">
+            <h3 className="pa-gzh__panel-title">项目归档</h3>
+            <p className="pa-gzh__summary">归档后项目会从进行中列表隐藏（可在列表中筛选查看）；删除会连同已生成的配图素材一并清理，且不可恢复。</p>
+            <div className="pa-gzh__deliver-actions">
+              <button type="button" className="pa-gzh__btn" disabled={busy} onClick={() => {
+                if (!window.confirm(`确定删除项目「${detail.title}」吗？此操作不可恢复。`)) return
+                void (async () => {
+                  try {
+                    await deleteGzhProject(projectId)
+                    onToast('项目已删除', 'success')
+                    onProjectDeleted()
+                  } catch (cause) {
+                    onToast(cause instanceof Error ? cause.message : '删除失败', 'warning')
+                  }
+                })()
+              }}>
+                删除项目
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}

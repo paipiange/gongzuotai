@@ -20,7 +20,7 @@ export type { CreationRecord, CreationStatus }
 
 export interface CreationDraft {
   id?: string
-  studio: Exclude<StudioId, 'video' | 'storybook' | 'comic'>
+  studio: Exclude<StudioId, 'video' | 'storybook' | 'comic' | 'gzh'>
   title: string
   topic: string
   content: string

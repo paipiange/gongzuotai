@@ -1,0 +1,170 @@
+/**
+ * 公众号创作工坊（GZH Studio）Host API 客户端。
+ * 对应 Host 端 src/host/api/routes/gzh.ts 的路由。
+ */
+
+import type {
+  GzhArticleVersion,
+  GzhCapabilities,
+  GzhCreateInput,
+  GzhProjectDetail,
+  GzhProjectRecord,
+  GzhQualityReport,
+  GzhStep,
+  GzhWechatSyncRecord,
+} from '../../../shared/gzh/types'
+import { apiFetch, BASE, HostError } from './client'
+
+export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion }
+
+export interface GzhRevisionConflict {
+  errorCode: 'REVISION_CONFLICT'
+  expectedRevision: number
+  actualRevision: number
+}
+
+export class GzhConflictError extends HostError {
+  constructor(
+    message: string,
+    readonly expectedRevision: number,
+    readonly actualRevision: number,
+  ) {
+    super(message, 409)
+    this.name = 'GzhConflictError'
+  }
+}
+
+export function isRevisionConflict(value: unknown): value is GzhRevisionConflict {
+  if (!value || typeof value !== 'object') return false
+  return (value as Record<string, unknown>).errorCode === 'REVISION_CONFLICT'
+}
+
+async function apiFetchDetailed<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+  } catch (cause) {
+    throw new HostError(`无法连接到本地服务: ${cause instanceof Error ? cause.message : String(cause)}`, 0)
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string; errorCode?: string; expectedRevision?: number; actualRevision?: number } | null
+    if (body?.errorCode === 'REVISION_CONFLICT') {
+      throw new GzhConflictError(body.error ?? '文章已被其他编辑修改', body.expectedRevision ?? 0, body.actualRevision ?? 0)
+    }
+    throw new HostError(body?.error ?? `请求失败 (HTTP ${response.status})`, response.status)
+  }
+  return response.json() as Promise<T>
+}
+
+export async function getGzhCapabilities(): Promise<GzhCapabilities> {
+  const data = await apiFetch<{ capabilities: GzhCapabilities }>(`.gzh.capabilities`)
+  return data.capabilities
+}
+
+export async function createGzhProject(input: GzhCreateInput): Promise<GzhProjectRecord> {
+  const data = await apiFetch<{ project: GzhProjectRecord }>(`.gzh.projects`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  return data.project
+}
+
+export async function listGzhProjects(params?: {
+  query?: string
+  status?: string
+  limit?: number
+  offset?: number
+}): Promise<GzhProjectRecord[]> {
+  const qs = new URLSearchParams()
+  if (params?.query?.trim()) qs.set('query', params.query.trim())
+  if (params?.status) qs.set('status', params.status)
+  if (params?.limit) qs.set('limit', String(params.limit))
+  if (params?.offset) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const data = await apiFetch<{ projects: GzhProjectRecord[] }>(`.gzh.projects${suffix}`)
+  return data.projects
+}
+
+export async function getGzhProject(id: string): Promise<GzhProjectDetail> {
+  const data = await apiFetch<{ project: GzhProjectDetail }>(`.gzh.project?id=${encodeURIComponent(id)}`)
+  return data.project
+}
+
+export async function deleteGzhProject(id: string): Promise<void> {
+  await apiFetch(`.gzh.project.delete?id=${encodeURIComponent(id)}`, { method: 'POST' })
+}
+
+export async function archiveGzhProject(id: string, archived: boolean): Promise<void> {
+  await apiFetch(`.gzh.project.archive?id=${encodeURIComponent(id)}&archived=${archived ? 'true' : 'false'}`, { method: 'POST' })
+}
+
+async function projectAction(path: string, id: string, body?: Record<string, unknown>): Promise<GzhProjectRecord> {
+  const data = await apiFetchDetailed<{ project: GzhProjectRecord }>(`${path}?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  return data.project
+}
+
+export function startGzhProject(id: string): Promise<GzhProjectRecord> {
+  return projectAction('.gzh.start', id)
+}
+
+export function pauseGzhProject(id: string): Promise<GzhProjectRecord> {
+  return projectAction('.gzh.pause', id)
+}
+
+export function resumeGzhProject(id: string): Promise<GzhProjectRecord> {
+  return projectAction('.gzh.resume', id)
+}
+
+export function cancelGzhProject(id: string): Promise<GzhProjectRecord> {
+  return projectAction('.gzh.cancel', id)
+}
+
+export function approveGzhOutline(id: string, input: { titleId?: string; regenerate?: boolean }): Promise<GzhProjectRecord> {
+  return projectAction('.gzh.review', id, { titleId: input.titleId, regenerate: input.regenerate === true })
+}
+
+export function retryGzhStep(id: string, step?: GzhStep): Promise<GzhProjectRecord> {
+  return projectAction('.gzh.retry', id, { step })
+}
+
+export async function patchGzhArticle(
+  id: string,
+  expectedRevision: number,
+  patch: { title?: string; digest?: string; author?: string; markdown?: string; themeId?: 'paipiange' | 'olive' | 'brief' },
+): Promise<GzhProjectDetail> {
+  const data = await apiFetchDetailed<{ project: GzhProjectDetail }>(`.gzh.article?id=${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ expectedRevision, ...patch }),
+  })
+  return data.project
+}
+
+export async function validateGzhProject(id: string): Promise<GzhQualityReport> {
+  const data = await apiFetch<{ report: GzhQualityReport }>(`.gzh.validate?id=${encodeURIComponent(id)}`, { method: 'POST' })
+  return data.report
+}
+
+/** 导出成稿 ZIP（article.md / article.html / 图片 / 质检报告），返回 Blob 供下载。 */
+export async function exportGzhBundle(id: string): Promise<Blob> {
+  const response = await fetch(`${BASE}.gzh.export?id=${encodeURIComponent(id)}`, { method: 'POST' })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new HostError(body?.error ?? `导出失败 (HTTP ${response.status})`, response.status)
+  }
+  return response.blob()
+}
+
+export async function syncGzhWechatDraft(id: string): Promise<{ mediaId: string; imageCount: number }> {
+  const data = await apiFetch<{ draft: { mediaId: string; imageCount: number } }>(`.gzh.wechat.draft?id=${encodeURIComponent(id)}`, { method: 'POST' })
+  return data.draft
+}
+
+export function gzhWechatSyncsOf(detail: GzhProjectDetail): GzhWechatSyncRecord[] {
+  return Array.isArray(detail.wechatSyncs) ? detail.wechatSyncs : []
+}

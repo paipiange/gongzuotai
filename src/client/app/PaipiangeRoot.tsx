@@ -18,6 +18,7 @@ import { CreateHub, WorkspacePage } from './WorkspacePage'
 import { GraphicStudioPage } from './graphicStudio/GraphicStudioPage'
 import { StorybookPage, type StorybookTarget } from './storybook/StorybookPage'
 import { ComicStudioPage } from './comicStudio/ComicStudioPage'
+import { GzhStudioPage } from './gzhStudio/GzhStudioPage'
 import { ErrorBoundary } from './ErrorBoundary'
 import type { TaskRecord } from './hostClient'
 import type { ToastState } from './primitives'
@@ -52,6 +53,7 @@ export function PaipiangeRoot() {
   const [storybookTarget, setStorybookTarget] = useState<StorybookTarget | null>(null)
   const [storybookVisit, setStorybookVisit] = useState(0)
   const [comicTargetProjectId, setComicTargetProjectId] = useState<string | null>(null)
+  const [gzhTargetProjectId, setGzhTargetProjectId] = useState<string | null>(null)
   const storybookDirty = useRef(false)
   const markStorybookDirty = useCallback((dirty: boolean) => { storybookDirty.current = dirty }, [])
   const canLeaveStorybook = () => {
@@ -160,6 +162,14 @@ export function PaipiangeRoot() {
       setMobileOpen(false)
       return
     }
+    if (page === 'gzh') {
+      setActivePage('gzh')
+      setStudio('gzh')
+      setGzhTargetProjectId(null)
+      setSelectedCreation(null)
+      setMobileOpen(false)
+      return
+    }
     if (page === 'graphic') {
       // 公众号创作是独立工作台，直接打开 graphic studio。
       setActivePage('create')
@@ -179,7 +189,8 @@ export function PaipiangeRoot() {
     setStorybookTarget(null)
     if (id === 'storybook') setStorybookVisit(n => n + 1)
     if (id === 'comic') setComicTargetProjectId(null)
-    setActivePage(id === 'storybook' ? 'storybook' : id === 'comic' ? 'comic' : 'create')
+    if (id === 'gzh') setGzhTargetProjectId(null)
+    setActivePage(id === 'storybook' ? 'storybook' : id === 'comic' ? 'comic' : id === 'gzh' ? 'gzh' : 'create')
     setStudio(id)
     setSelectedCreation(null)
     setStudioResumeTask(null)
@@ -223,6 +234,17 @@ export function PaipiangeRoot() {
       setActivePage('comic')
       setMobileOpen(false)
       showToast('已回到手绘漫画作品', 'info')
+      return
+    }
+    if (destination.kind === 'gzh') {
+      setGzhTargetProjectId(destination.projectId)
+      setSelectedCreation(null)
+      setStudioResumeTask(null)
+      setTemplateResumeTask(null)
+      setStudio('gzh')
+      setActivePage('gzh')
+      setMobileOpen(false)
+      showToast('已回到公众号创作工坊项目', 'info')
       return
     }
     const resumeState = storedTaskOrigin(task)?.state ?? {}
@@ -341,10 +363,11 @@ export function PaipiangeRoot() {
 
   const goBack = () => {
     if (!canLeaveStorybook()) return
-    if (studio === 'storybook' || studio === 'comic') {
+    if (studio === 'storybook' || studio === 'comic' || studio === 'gzh') {
       setStudio(null)
       setStorybookTarget(null)
       setComicTargetProjectId(null)
+      setGzhTargetProjectId(null)
       setActivePage('home')
       return
     }
@@ -384,8 +407,9 @@ export function PaipiangeRoot() {
             {studio === 'graphic' && <GraphicStudioPage onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null) }} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
             {studio === 'storybook' && <StorybookPage key={`${storybookTarget?.key ?? 'library'}:${storybookVisit}`} target={storybookTarget} onOpenSettings={() => navigate('settings')} onDirtyChange={markStorybookDirty} />}
             {studio === 'comic' && <ComicStudioPage targetProjectId={comicTargetProjectId} onOpenSettings={() => navigate('settings')} onToast={showToast} />}
-            {studio && studio !== 'graphic' && studio !== 'storybook' && studio !== 'comic' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
-            {activePage !== 'home' && activePage !== 'create' && activePage !== 'storybook' && activePage !== 'comic' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onTemplatesChanged={setHomeTemplates} onUsePrompt={usePrompt} />}
+            {studio === 'gzh' && <GzhStudioPage targetProjectId={gzhTargetProjectId} onOpenSettings={() => navigate('settings')} onToast={showToast} />}
+            {studio && studio !== 'graphic' && studio !== 'storybook' && studio !== 'comic' && studio !== 'gzh' && <StudioPage studio={studio} initialCreation={selectedCreation} resumeTask={studioResumeTask} initialPrompt={studioInitialPrompt ?? undefined} onResumeConsumed={() => setStudioResumeTask(null)} onBack={() => { setStudio(null); setSelectedCreation(null); setStudioResumeTask(null); setStudioInitialPrompt(null) }} onSave={saveCreation} onToast={showToast} onOpenSettings={() => navigate('settings')} />}
+            {activePage !== 'home' && activePage !== 'create' && activePage !== 'storybook' && activePage !== 'comic' && activePage !== 'gzh' && !studio && <WorkspacePage page={activePage} creations={creations} storageSource={storageSource} onNavigate={navigate} onOpenStudio={openStudio} onOpenCreation={openCreation} onStatus={setCreationStatus} onDelete={deleteCreation} onToast={showToast} onRefresh={refreshCreations} theme={theme} onThemeChange={changeTheme} onResumeTask={resumeTask} templateResumeTask={templateResumeTask} onTemplateResumeConsumed={() => setTemplateResumeTask(null)} onTemplatesChanged={setHomeTemplates} onUsePrompt={usePrompt} />}
           </ErrorBoundary>
         </main>
       </div>

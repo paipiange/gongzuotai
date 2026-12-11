@@ -77,7 +77,7 @@ export interface GeneratedImageResult {
   sizeBytes: number
 }
 
-export type GenerationOriginKind = 'studio' | 'template' | 'graphic' | 'storybook' | 'comic'
+export type GenerationOriginKind = 'studio' | 'template' | 'graphic' | 'storybook' | 'comic' | 'gzh'
 
 /** Stable resume contract persisted with every generation task. Never contains credentials or image data URLs. */
 export interface GenerationOrigin {
@@ -390,7 +390,7 @@ export interface HomeCarouselConfig {
   includeDefault: boolean
 }
 
-export type TaskKind = 'text' | 'image' | 'video' | 'audio' | 'comic'
+export type TaskKind = 'text' | 'image' | 'video' | 'audio' | 'comic' | 'gzh'
 export type TaskStatus = 'queued' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
 
 export interface TaskRecord {

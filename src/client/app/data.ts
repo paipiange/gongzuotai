@@ -10,6 +10,7 @@ import {
   ImageSquare,
   Info,
   Lightbulb,
+  Newspaper,
   Palette,
   PaperPlaneTilt,
   Quotes,
@@ -25,6 +26,7 @@ export type PageId =
   | 'graphic'
   | 'storybook'
   | 'comic'
+  | 'gzh'
   | 'templates'
   | 'assets'
   | 'analytics'
@@ -36,7 +38,7 @@ export type PageId =
   | 'about'
   | 'settings'
 
-export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'storybook' | 'comic'
+export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'storybook' | 'comic' | 'gzh'
 
 export type IconComponent = ComponentType<{
   size?: number | string
@@ -97,6 +99,7 @@ export const navigation: NavItem[] = [
   { id: 'create', label: 'AI 创作', icon: Sparkle, group: 'create' },
   { id: 'comic', label: '手绘漫画', icon: Palette, group: 'create' },
   { id: 'storybook', label: '专属童话书', icon: BookOpen, group: 'create' },
+  { id: 'gzh', label: '公众号工坊', icon: Newspaper, group: 'create' },
   { id: 'templates', label: '模板与提示词', icon: TextAa, group: 'assets', matchPages: ['templates', 'prompts', 'inspiration'] },
   { id: 'history', label: '作品与素材', icon: FolderOpen, group: 'assets', matchPages: ['history', 'assets'] },
   { id: 'publish', label: '发布与数据', icon: PaperPlaneTilt, group: 'discover', matchPages: ['publish', 'analytics'] },
@@ -104,6 +107,14 @@ export const navigation: NavItem[] = [
 ]
 
 export const quickActions: QuickAction[] = [
+  {
+    id: 'gzh',
+    title: '公众号创作工坊',
+    description: '选题研究、大纲、正文、配图、排版与质检一站式成稿',
+    icon: Newspaper,
+    category: '热门推荐',
+    art: 'river',
+  },
   {
     id: 'comic',
     title: '手绘漫画',
@@ -206,6 +217,7 @@ export const pageMeta: Record<PageId, { title: string; description: string }> = 
   graphic: { title: '公众号创作', description: '多页图文分镜工作台' },
   storybook: { title: '专属童话书', description: '角色确认、故事分镜与逐页插画' },
   comic: { title: '手绘漫画', description: '把文字、图片、图文一键变成中文漫画与发布文案' },
+  gzh: { title: '公众号创作工坊', description: '从选题到排版质检的公众号长文一站式创作' },
   templates: { title: '模板中心', description: '选用创作模板，按字段快速生成内容' },
   assets: { title: '素材库', description: '统一管理图片、文字、提示词与文件' },
   analytics: { title: '数据分析', description: '查看本地创作趋势与类型分布' },
