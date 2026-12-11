@@ -1074,14 +1074,14 @@ export function GzhStudioPage({
                     <button type="button" data-active={form.mode === 'professional'} onClick={() => setForm((f) => ({ ...f, mode: 'professional' }))}>专业模式</button>
                   </div>
                 </div>
-                <label className="pa-gzh__field">
-                  <span className="pa-gzh__field-label">封面模式</span>
-                  <select className="pa-gzh__select" value={form.coverMode} onChange={(event) => setForm((f) => ({ ...f, coverMode: event.target.value as GzhCreateInput['coverMode'] }))}>
-                    <option value="generate">AI 生成封面</option>
-                    <option value="first-image">用第一张配图当封面</option>
-                    <option value="none">不生成封面</option>
-                  </select>
-                </label>
+                <div className="pa-gzh__field">
+                  <span className="pa-gzh__field-label">默认是否直接生成封面图 <em>（默认 AI 生成封面，交付时可直接一步同步）</em></span>
+                  <div className="pa-gzh__segmented" role="group" aria-label="封面生成策略" data-testid="gzh-cover-mode-segmented">
+                    <button type="button" data-active={form.coverMode === 'generate'} onClick={() => setForm((f) => ({ ...f, coverMode: 'generate' }))}>AI 生成封面</button>
+                    <button type="button" data-active={form.coverMode === 'first-image'} onClick={() => setForm((f) => ({ ...f, coverMode: 'first-image' }))}>用正文首图</button>
+                    <button type="button" data-active={form.coverMode === 'none'} onClick={() => setForm((f) => ({ ...f, coverMode: 'none' }))}>暂不生成</button>
+                  </div>
+                </div>
               </div>
 
               <div className="pa-gzh__grid">

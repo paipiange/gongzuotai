@@ -112,16 +112,18 @@ export function GzhStylePreview({
     <section className="pa-gzh__style-bar" aria-label="当前写作风格与版本策略">
       <div className="pa-gzh__style-bar-main">
         <div className="pa-gzh__style-bar-info">
-          <span className="pa-gzh__style-bar-pill">
+          <span className="pa-gzh__style-bar-pill" title={activePreset?.attribution ? `${activePreset.attribution}（仅借鉴方法，非原作者撰写）` : undefined}>
             <Sparkle aria-hidden="true" size={13} weight="duotone" />
-            风格：{styleName}
+            {styleName}
             {styleVersion ? ` v${styleVersion}` : ''}
           </span>
-          <span className="pa-gzh__style-bar-tag">版本 r{detail.currentRevision}</span>
+          <span className="pa-gzh__style-bar-tag">r{detail.currentRevision}</span>
           <span className="pa-gzh__style-bar-tag">{lengthLabel}</span>
           <span className="pa-gzh__style-bar-tag">{evidenceLabel}</span>
           {activePreset?.attribution && (
-            <span className="pa-gzh__style-bar-attr">{activePreset.attribution}（仅借鉴方法，非原作者撰写）</span>
+            <span className="pa-gzh__style-bar-attr" title={`${activePreset.attribution}（仅借鉴方法，非原作者撰写）`}>
+              {activePreset.attribution}
+            </span>
           )}
         </div>
         <div className="pa-gzh__style-bar-actions">

@@ -186,6 +186,7 @@ export function GzhWorkspace({
   const [copyingHtml, setCopyingHtml] = useState(false)
   const [uploadingInline, setUploadingInline] = useState(false)
   const [replacingAssetId, setReplacingAssetId] = useState<string | null>(null)
+  const [stepsExpanded, setStepsExpanded] = useState(false)
 
   // 正文编辑表单
   const [title, setTitle] = useState('')
@@ -424,10 +425,56 @@ export function GzhWorkspace({
     }
   }
 
+  const handleDirectDeliver = () => {
+    if (!article) return
+    if (wechatChannel && !wechatChannel.configured) {
+      onToast('尚未配置微信公众号凭证，已为你跳转到「设置中心 → 微信公众号」', 'warning')
+      onOpenSettings?.()
+      return
+    }
+    const lastMediaId = draftSyncMode === 'update' ? detail.wechatSyncs[0]?.mediaId : undefined
+    void withBusy(async () => {
+      try {
+        // 若项目尚未绑定封面且正文也没有本地配图，自动用当前主题生成 900×383 标题封面并绑定，保证一键直接交付不卡壳
+        const hasInlineImg = article.blocks.some((b) => b.kind === 'img' && b.assetId)
+        if (!detail.coverAssetId && !hasInlineImg) {
+          const currentTheme = themeOptions.find((t) => t.id === (article.themeId ?? themeId))?.tokens
+          const blob = await renderTitleCoverJpeg({
+            title: article.title || detail.title || '公众号文章',
+            subtitle: article.digest || '',
+            bg: currentTheme?.cardBg,
+            heading: currentTheme?.headingColor,
+            accent: currentTheme?.accent,
+            text: currentTheme?.textColor,
+          })
+          await uploadGzhCover(projectId, blob, 'auto-title-cover.jpg')
+        }
+        const draft = await syncGzhWechatDraft(projectId, {
+          accountId: selectedAccountId || undefined,
+          updateMediaId: lastMediaId,
+        })
+        onToast(
+          `${draft.updated ? '已原地更新' : '已直接交付到'}公众号草稿箱${draft.accountName ? `（${draft.accountName}）` : ''}（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`,
+          'success',
+        )
+      } catch (cause) {
+        const msg = cause instanceof Error ? cause.message : '直接交付失败'
+        if (/AppID|AppSecret|微信公众号/.test(msg) && onOpenSettings) {
+          onToast(`${msg}，已为你跳转到设置中心`, 'warning')
+          onOpenSettings()
+          return
+        }
+        throw cause
+      }
+    }, undefined)
+  }
+
   const issueTone = (issue: GzhQualityIssue): string => issue.severity === 'error' ? 'danger' : issue.severity === 'warning' ? 'warning' : 'info'
+  const completedStepsCount = GZH_STEPS.filter((s) => stepState(s) === 'succeeded').length
+  const showFullSteps = stepsExpanded || status === 'generating' || status === 'awaiting_review' || status === 'paused' || status === 'needs_attention' || status === 'failed'
 
   return (
-    <div className="pa-gzh">
+    <div className="pa-gzh pa-gzh--workspace">
       <div className="pa-gzh__workspace-head">
         <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={onBack} disabled={busy}>
           <ArrowLeft aria-hidden="true" size={15} />返回列表
@@ -440,44 +487,77 @@ export function GzhWorkspace({
         </div>
         <div className="pa-gzh__workspace-actions">
           {status === 'draft' && (
-            <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => startGzhProject(projectId), '已开始生成，可随时在本页查看进度')}>
-              <Play aria-hidden="true" size={15} />开始生成
+            <button type="button" className="pa-gzh__btn pa-gzh__btn--primary pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => startGzhProject(projectId), '已开始生成，可随时在本页查看进度')}>
+              <Play aria-hidden="true" size={14} />开始生成
             </button>
           )}
           {status === 'generating' && (
             <>
-              <button type="button" className="pa-gzh__btn" disabled={busy} onClick={() => void withBusy(() => pauseGzhProject(projectId), '已暂停，当前步骤完成后停止')}>
-                <Pause aria-hidden="true" size={15} />暂停
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => pauseGzhProject(projectId), '已暂停，当前步骤完成后停止')}>
+                <Pause aria-hidden="true" size={14} />暂停
               </button>
-              <button type="button" className="pa-gzh__btn pa-gzh__btn--danger" disabled={busy} onClick={() => void withBusy(() => cancelGzhProject(projectId), '已取消生成')}>
-                <Prohibit aria-hidden="true" size={15} />取消
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--danger pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => cancelGzhProject(projectId), '已取消生成')}>
+                <Prohibit aria-hidden="true" size={14} />取消
               </button>
             </>
           )}
           {status === 'paused' && (
             <>
-              <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => resumeGzhProject(projectId), '已继续生成')}>
-                <Play aria-hidden="true" size={15} />继续
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--primary pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => resumeGzhProject(projectId), '已继续生成')}>
+                <Play aria-hidden="true" size={14} />继续
               </button>
-              <button type="button" className="pa-gzh__btn pa-gzh__btn--danger" disabled={busy} onClick={() => void withBusy(() => cancelGzhProject(projectId), '已取消生成')}>
-                <Prohibit aria-hidden="true" size={15} />取消
+              <button type="button" className="pa-gzh__btn pa-gzh__btn--danger pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => cancelGzhProject(projectId), '已取消生成')}>
+                <Prohibit aria-hidden="true" size={14} />取消
               </button>
             </>
           )}
           {(status === 'needs_attention' || status === 'failed') && (
-            <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={busy} onClick={() => void withBusy(() => retryGzhStep(projectId), '已重新调度失败步骤')}>
-              <ArrowClockwise aria-hidden="true" size={15} />重试失败步骤
+            <button type="button" className="pa-gzh__btn pa-gzh__btn--primary pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => retryGzhStep(projectId), '已重新调度失败步骤')}>
+              <ArrowClockwise aria-hidden="true" size={14} />重试失败步骤
+            </button>
+          )}
+          {article && status !== 'generating' && (
+            <button
+              type="button"
+              className="pa-gzh__btn pa-gzh__btn--primary pa-gzh__btn--sm"
+              disabled={busy}
+              data-testid="gzh-direct-deliver-top"
+              onClick={handleDirectDeliver}
+            >
+              <PaperPlaneTilt aria-hidden="true" size={14} />直接交付
             </button>
           )}
           {status === 'ready' && (
-            <button type="button" className="pa-gzh__btn" disabled={busy} onClick={() => void withBusy(() => validateGzhProject(projectId), '已重新质检')}>
-              <SealCheck aria-hidden="true" size={15} />重新质检
+            <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => validateGzhProject(projectId), '已重新质检')}>
+              <SealCheck aria-hidden="true" size={14} />重新质检
             </button>
           )}
         </div>
       </div>
 
-      {/* 写作风格信息、新建版本风格切换与 P1 同素材多风格对比 */}
+      {/* 主导航标签紧贴顶部标题栏，首屏直达核心内容 */}
+      <div className="pa-gzh__tabs" role="tablist" aria-label="工作区">
+        {TABS.map((item) => (
+          <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} data-active={tab === item.id} onClick={() => setTab(item.id)}>
+            {item.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="pa-gzh__tabs-steps-toggle"
+          aria-expanded={showFullSteps}
+          onClick={() => setStepsExpanded((v) => !v)}
+          title="展开或收起九节点流水线进度"
+        >
+          <CheckCircle aria-hidden="true" size={13} weight="fill" />
+          <span>流水线 {completedStepsCount}/{GZH_STEPS.length}</span>
+        </button>
+        <button type="button" className="pa-gzh__tabs-refresh" onClick={() => void refresh()} aria-label="刷新项目状态">
+          <ArrowClockwise aria-hidden="true" size={15} />
+        </button>
+      </div>
+
+      {/* 紧凑单行风格信息条 + 可折叠九节点进度条 */}
       <GzhStylePreview
         detail={detail}
         presets={stylePresets}
@@ -490,31 +570,21 @@ export function GzhWorkspace({
         onToast={onToast}
       />
 
-      {/* 九节点进度条 */}
-      <nav className="pa-gzh__steps" aria-label="流水线进度">
-        {GZH_STEPS.map((step) => {
-          const state = stepState(step)
-          return (
-            <div key={step} className="pa-gzh__step" data-state={state}>
-              <span className="pa-gzh__step-dot">
-                {state === 'succeeded' ? <CheckCircle aria-hidden="true" size={15} weight="fill" /> : state === 'running' ? <CircleNotch aria-hidden="true" size={15} className="pa-gzh__spin" /> : <CaretRight aria-hidden="true" size={13} />}
-              </span>
-              <span className="pa-gzh__step-label">{GZH_STEP_LABELS[step]}</span>
-            </div>
-          )
-        })}
-      </nav>
-
-      <div className="pa-gzh__tabs" role="tablist" aria-label="工作区">
-        {TABS.map((item) => (
-          <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} data-active={tab === item.id} onClick={() => setTab(item.id)}>
-            {item.label}
-          </button>
-        ))}
-        <button type="button" className="pa-gzh__tabs-refresh" onClick={() => void refresh()} aria-label="刷新项目状态">
-          <ArrowClockwise aria-hidden="true" size={15} />
-        </button>
-      </div>
+      {showFullSteps && (
+        <nav className="pa-gzh__steps" aria-label="流水线进度">
+          {GZH_STEPS.map((step) => {
+            const state = stepState(step)
+            return (
+              <div key={step} className="pa-gzh__step" data-state={state}>
+                <span className="pa-gzh__step-dot">
+                  {state === 'succeeded' ? <CheckCircle aria-hidden="true" size={13} weight="fill" /> : state === 'running' ? <CircleNotch aria-hidden="true" size={13} className="pa-gzh__spin" /> : <CaretRight aria-hidden="true" size={12} />}
+                </span>
+                <span className="pa-gzh__step-label">{GZH_STEP_LABELS[step]}</span>
+              </div>
+            )
+          })}
+        </nav>
+      )}
 
       {/* 选题与大纲 */}
       {tab === 'plan' && (
@@ -1068,51 +1138,25 @@ export function GzhWorkspace({
               <button
                 type="button"
                 className="pa-gzh__deliver-card"
-                disabled={!article}
-                onClick={() => {
-                  if (wechatChannel && !wechatChannel.configured) {
-                    onToast('尚未配置微信公众号凭证，已为你跳转到「设置中心 → 微信公众号」', 'warning')
-                    onOpenSettings?.()
-                    return
-                  }
-                  const lastMediaId = draftSyncMode === 'update' ? detail.wechatSyncs[0]?.mediaId : undefined
-                  void withBusy(async () => {
-                    try {
-                      const draft = await syncGzhWechatDraft(projectId, {
-                        accountId: selectedAccountId || undefined,
-                        updateMediaId: lastMediaId,
-                      })
-                      onToast(
-                        `${draft.updated ? '已原地更新' : '已新建同步'}公众号草稿${draft.accountName ? `（${draft.accountName}）` : ''}（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`,
-                        'success',
-                      )
-                    } catch (cause) {
-                      const msg = cause instanceof Error ? cause.message : '同步草稿失败'
-                      if (/AppID|AppSecret|微信公众号/.test(msg) && onOpenSettings) {
-                        onToast(`${msg}，已为你跳转到设置中心`, 'warning')
-                        onOpenSettings()
-                        return
-                      }
-                      throw cause
-                    }
-                  }, undefined)
-                }}
+                disabled={!article || busy}
+                data-testid="gzh-direct-deliver-card"
+                onClick={handleDirectDeliver}
               >
                 <PaperPlaneTilt aria-hidden="true" size={26} weight="duotone" />
-                <strong>{draftSyncMode === 'update' && detail.wechatSyncs.length > 0 ? '更新上次公众号草稿' : '同步到公众号草稿箱'}</strong>
+                <strong>{draftSyncMode === 'update' && detail.wechatSyncs.length > 0 ? '直接更新上次公众号草稿' : '直接交付（同步到公众号草稿箱）'}</strong>
                 <p>
                   {wechatChannel && !wechatChannel.configured
                     ? '尚未配置公众号 AppID / AppSecret，点击将直接跳转至设置中心进行配置。'
                     : draftSyncMode === 'update' && detail.wechatSyncs.length > 0
                       ? `直接覆盖更新上次同步的草稿（${detail.wechatSyncs[0].mediaId.slice(0, 14)}…），避免草稿箱重复。`
-                      : '把标题、正文与配图上传为公众号草稿（支持上方选择目标公众号；不会自动群发）。'}
+                      : '一键同步标题、正文、配图与封面到公众号草稿箱（缺封面时自动兜底补封面，绝不自动群发）。'}
                 </p>
                 <span className="pa-gzh__deliver-action">
                   {wechatChannel && !wechatChannel.configured
                     ? '去配置公众号'
                     : draftSyncMode === 'update' && detail.wechatSyncs.length > 0
-                      ? '更新现有草稿'
-                      : '同步草稿'}
+                      ? '直接更新草稿'
+                      : '点击直接交付'}
                 </span>
               </button>
             </div>

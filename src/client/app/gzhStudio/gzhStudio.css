@@ -508,12 +508,16 @@
 
 /* ---------- 工作区头部 ---------- */
 
+.pa-root .pa-gzh--workspace {
+  gap: 8px;
+}
+
 .pa-root .pa-gzh__workspace-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 8px 14px;
   background: var(--pa-panel);
   border: 1px solid var(--pa-border);
   border-radius: var(--pa-radius-lg);
@@ -553,13 +557,14 @@
   gap: 8px;
 }
 
-/* ---------- 步骤进度条 ---------- */
+/* ---------- 步骤进度条（紧凑单行） ---------- */
 
 .pa-root .pa-gzh__steps {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   gap: 4px;
-  padding: 10px 14px;
+  padding: 6px 10px;
   background: var(--pa-bg-soft);
   border: 1px solid var(--pa-border-soft);
   border-radius: var(--pa-radius-sm);
@@ -568,11 +573,13 @@
 .pa-root .pa-gzh__step {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 0 10px;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 8px;
   border-radius: var(--pa-radius-sm);
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--pa-muted);
 }
 
@@ -580,8 +587,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--pa-panel-raised);
   border: 1px solid var(--pa-border);
@@ -607,8 +614,8 @@
 }
 
 .pa-root .pa-gzh__tabs button[role='tab'] {
-  min-height: 44px;
-  padding: 0 16px;
+  min-height: 38px;
+  padding: 0 14px;
   border: none;
   border-bottom: 2px solid transparent;
   background: none;
@@ -616,6 +623,30 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.pa-root .pa-gzh__tabs-steps-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--pa-border-soft);
+  background: var(--pa-bg-soft);
+  color: var(--pa-muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pa-root .pa-gzh__tabs-steps-toggle:hover {
+  border-color: var(--pa-accent, #b97e47);
+  color: var(--pa-text);
+}
+
+.pa-root .pa-gzh__tabs-steps-toggle + .pa-gzh__tabs-refresh {
+  margin-left: 6px;
 }
 
 .pa-root .pa-gzh__tabs button[role='tab'][data-active='true'] {
@@ -1888,9 +1919,9 @@
 .pa-root .pa-gzh__style-bar {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px 14px;
-  margin-bottom: 12px;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: 0;
   border-radius: var(--pa-radius-sm, 10px);
   border: 1px solid var(--pa-border-soft);
   background: var(--pa-bg-soft);
@@ -1898,27 +1929,31 @@
 
 .pa-root .pa-gzh__style-bar-main {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .pa-root .pa-gzh__style-bar-info {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .pa-root .pa-gzh__style-bar-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 999px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: color-mix(in srgb, var(--pa-accent, #b97e47) 14%, var(--pa-bg));
   border: 1px solid var(--pa-accent, #b97e47);
 }
@@ -1929,15 +1964,21 @@
   background: var(--pa-bg);
   border: 1px solid var(--pa-border-soft);
   color: var(--pa-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pa-root .pa-gzh__style-bar-attr {
   color: var(--pa-muted);
   font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pa-root .pa-gzh__style-bar-actions {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -2167,6 +2208,10 @@
 /* ---------- 窄屏适配 ---------- */
 
 @media (max-width: 900px) {
+  .pa-root .pa-gzh__style-bar-main,
+  .pa-root .pa-gzh__style-bar-info {
+    flex-wrap: wrap;
+  }
   .pa-root .pa-gzh__style-cards {
     grid-template-columns: 1fr;
   }
