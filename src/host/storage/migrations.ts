@@ -882,6 +882,26 @@ const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_gzh_schedule_runs_daily ON gzh_schedule_runs(schedule_id, run_date);
     `,
   },
+  {
+    version: 18,
+    name: 'gzh-dual-styles-revision-snapshot',
+    apply(db) {
+      const cols = new Set(
+        (db.prepare('PRAGMA table_info(gzh_revisions)').all() as Array<{ name: string }>).map((row) => row.name),
+      )
+      const additions: Array<[string, string]> = [
+        ['style_id', 'TEXT'],
+        ['style_version', 'TEXT'],
+        ['rule_digest', 'TEXT'],
+        ['resolved_options_json', 'TEXT'],
+        ['client_request_id', 'TEXT'],
+      ]
+      for (const [col, type] of additions) {
+        if (!cols.has(col)) db.exec(`ALTER TABLE gzh_revisions ADD COLUMN ${col} ${type}`)
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_gzh_revisions_client_req ON gzh_revisions(project_id, client_request_id)')
+    },
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "name": "khazix-skills",
+  "subpath": "khazix-writer",
+  "repository": "https://github.com/KKKKhazix/khazix-skills",
+  "author": "数字生命卡兹克",
+  "license": "MIT",
+  "pinnedCommit": "d7d6b2b20e6372e9be012d57897b7113d49b4f96",
+  "auditedAt": "2026-04-20",
+  "styleVersion": "1.0.0",
+  "allowedUpstreamFiles": [
+    {
+      "path": "LICENSE",
+      "bytes": 1078,
+      "sha256": "b7f53d07ea4ae2eef26a4f8b28cb7d4df95586e2aa713df408f1ffde9f5a0fea"
+    },
+    {
+      "path": "khazix-writer/SKILL.md",
+      "bytes": 25013,
+      "sha256": "8bc493fc098224827d5e694def6a25e3bac9647f74bdcd5b8937d1611de7e0d2"
+    },
+    {
+      "path": "khazix-writer/references/quality-check.md",
+      "bytes": 6074,
+      "sha256": "c229aae08f8632a35073918766758e20fca23345a7a881339a1ac4be1ee7c9ac"
+    },
+    {
+      "path": "khazix-writer/references/content_methodology.md",
+      "bytes": 6171,
+      "sha256": "e9d12c563c04a8795cb1513b222c275df0ecfbc885149d02da2bc817a10bdcd2"
+    }
+  ],
+  "excludedUpstreamFiles": [
+    "khazix-writer/references/style_examples.md"
+  ],
+  "notes": "仅固化经人工审计后的抽象写作方法、四层质检清单与 MIT 许可证；不复制上游样文原文、个人经历或品牌标识。"
+}

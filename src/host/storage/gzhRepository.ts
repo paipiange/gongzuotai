@@ -16,6 +16,7 @@ import type {
   GzhProjectRecord,
   GzhProjectStatus,
   GzhQualityReport,
+  GzhResolvedStyleOptions,
   GzhRewritePlatform,
   GzhRewriteRecord,
   GzhScheduleFrequency,
@@ -99,6 +100,11 @@ interface RevisionRow {
   rule_version: string
   humanized: number
   word_count: number
+  style_id: string | null
+  style_version: string | null
+  rule_digest: string | null
+  resolved_options_json: string | null
+  client_request_id: string | null
   created_at: string
   updated_at: string
 }
@@ -186,7 +192,44 @@ export class GzhRepository {
     return this.getProject(id)
   }
 
-  /** 版本号自增并返回新版本（正文编辑触发，旧节点结果随之失效）。 */
+  /** 更新项目配置（例如切换写作风格新建版本时同步配置快照）。 */
+  updateProjectConfig(id: string, config: GzhProjectConfig): GzhProjectRecord | null {
+    const run = this.db.prepare('UPDATE gzh_projects SET config_json = @configJson, updated_at = @now WHERE id = @id AND deleted_at IS NULL')
+      .run({ id, configJson: JSON.stringify(config), now: new Date().toISOString() })
+    return run.changes === 1 ? this.getProject(id) : null
+  }
+
+  /** 复制已抓取的来源到目标项目（供 P1 同素材多风格对比复用）。 */
+  cloneSourcesToProject(fromProjectId: string, toProjectId: string): number {
+    const existing = this.listSources(fromProjectId)
+    if (existing.length === 0) return 0
+    const now = new Date().toISOString()
+    const ins = this.db.prepare(`
+      INSERT INTO gzh_sources (id, project_id, url, title, site_name, status, excerpt, published_at, license, error, retrieved_at, created_at, updated_at)
+      VALUES (@id, @projectId, @url, @title, @siteName, @status, @excerpt, @publishedAt, @license, @error, @retrievedAt, @now, @now)
+    `)
+    this.db.transaction(() => {
+      for (const s of existing) {
+        ins.run({
+          id: randomUUID(),
+          projectId: toProjectId,
+          url: s.url,
+          title: s.title,
+          siteName: s.siteName,
+          status: s.status,
+          excerpt: s.excerpt,
+          publishedAt: s.publishedAt,
+          license: s.license,
+          error: s.error,
+          retrievedAt: s.retrievedAt,
+          now,
+        })
+      }
+    })()
+    return existing.length
+  }
+
+  /** 版本号自增并返回新版本（正文编辑或风格切换触发，旧节点结果随之失效）。 */
   bumpRevision(id: string): number {
     const row = this.db.prepare(`
       UPDATE gzh_projects SET current_revision = current_revision + 1, updated_at = @now
@@ -315,17 +358,32 @@ export class GzhRepository {
     ruleVersion: string
     humanized: boolean
     wordCount: number
+    styleId?: GzhStyleId
+    styleVersion?: string | null
+    ruleDigest?: string | null
+    resolvedOptions?: GzhResolvedStyleOptions | null
+    clientRequestId?: string | null
   }): void {
     const now = new Date().toISOString()
-    const existing = this.db.prepare('SELECT created_at FROM gzh_revisions WHERE project_id = ? AND revision = ?').get(projectId, revision) as { created_at: string } | undefined
+    const existing = this.db.prepare('SELECT created_at, style_id, style_version, rule_digest, resolved_options_json, client_request_id FROM gzh_revisions WHERE project_id = ? AND revision = ?')
+      .get(projectId, revision) as {
+        created_at: string
+        style_id: string | null
+        style_version: string | null
+        rule_digest: string | null
+        resolved_options_json: string | null
+        client_request_id: string | null
+      } | undefined
     this.db.prepare(`
       INSERT INTO gzh_revisions
-        (project_id, revision, title, digest, author, markdown, blocks_json, theme_id, rule_version, humanized, word_count, created_at, updated_at)
+        (project_id, revision, title, digest, author, markdown, blocks_json, theme_id, rule_version, humanized, word_count, style_id, style_version, rule_digest, resolved_options_json, client_request_id, created_at, updated_at)
       VALUES
-        (@projectId, @revision, @title, @digest, @author, @markdown, @blocksJson, @themeId, @ruleVersion, @humanized, @wordCount, @createdAt, @now)
+        (@projectId, @revision, @title, @digest, @author, @markdown, @blocksJson, @themeId, @ruleVersion, @humanized, @wordCount, @styleId, @styleVersion, @ruleDigest, @resolvedOptionsJson, @clientRequestId, @createdAt, @now)
       ON CONFLICT(project_id, revision) DO UPDATE SET
         title = @title, digest = @digest, author = @author, markdown = @markdown, blocks_json = @blocksJson,
-        theme_id = @themeId, rule_version = @ruleVersion, humanized = @humanized, word_count = @wordCount, updated_at = @now
+        theme_id = @themeId, rule_version = @ruleVersion, humanized = @humanized, word_count = @wordCount,
+        style_id = @styleId, style_version = @styleVersion, rule_digest = @ruleDigest,
+        resolved_options_json = @resolvedOptionsJson, client_request_id = @clientRequestId, updated_at = @now
     `).run({
       projectId,
       revision,
@@ -338,6 +396,13 @@ export class GzhRepository {
       ruleVersion: data.ruleVersion,
       humanized: data.humanized ? 1 : 0,
       wordCount: data.wordCount,
+      styleId: data.styleId !== undefined ? data.styleId : (existing?.style_id ?? null),
+      styleVersion: data.styleVersion !== undefined ? data.styleVersion : (existing?.style_version ?? null),
+      ruleDigest: data.ruleDigest !== undefined ? data.ruleDigest : (existing?.rule_digest ?? null),
+      resolvedOptionsJson: data.resolvedOptions !== undefined
+        ? (data.resolvedOptions ? JSON.stringify(data.resolvedOptions) : null)
+        : (existing?.resolved_options_json ?? null),
+      clientRequestId: data.clientRequestId !== undefined ? data.clientRequestId : (existing?.client_request_id ?? null),
       createdAt: existing?.created_at ?? now,
       now,
     })
@@ -345,21 +410,18 @@ export class GzhRepository {
 
   getRevision(projectId: string, revision: number): GzhArticleVersion | null {
     const row = this.db.prepare('SELECT * FROM gzh_revisions WHERE project_id = ? AND revision = ?').get(projectId, revision) as RevisionRow | undefined
-    if (!row) return null
-    return {
-      revision: row.revision,
-      title: row.title,
-      digest: row.digest,
-      author: row.author,
-      markdown: row.markdown,
-      blocks: parseBlocks(row.blocks_json),
-      themeId: row.theme_id as GzhArticleVersion['themeId'],
-      ruleVersion: row.rule_version,
-      humanized: row.humanized === 1,
-      wordCount: row.word_count,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    }
+    return row ? mapRevisionRow(row) : null
+  }
+
+  listRevisions(projectId: string): GzhArticleVersion[] {
+    const rows = this.db.prepare('SELECT * FROM gzh_revisions WHERE project_id = ? ORDER BY revision DESC').all(projectId) as RevisionRow[]
+    return rows.map(mapRevisionRow)
+  }
+
+  findRevisionByClientRequestId(projectId: string, clientRequestId: string): GzhArticleVersion | null {
+    const row = this.db.prepare('SELECT * FROM gzh_revisions WHERE project_id = ? AND client_request_id = ? ORDER BY revision DESC LIMIT 1')
+      .get(projectId, clientRequestId) as RevisionRow | undefined
+    return row ? mapRevisionRow(row) : null
   }
 
   // ---------- 流水线节点 ----------
@@ -1078,6 +1140,38 @@ function mapStep(row: StepRow): GzhPipelineStep {
     output: parseObject(row.output_json),
     errorCode: row.error_code,
     errorMessage: row.error_message,
+    updatedAt: row.updated_at,
+  }
+}
+
+function mapRevisionRow(row: RevisionRow): GzhArticleVersion {
+  let resolvedOptions: GzhResolvedStyleOptions | null = null
+  if (row.resolved_options_json) {
+    try {
+      const parsed = JSON.parse(row.resolved_options_json) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        resolvedOptions = parsed as GzhResolvedStyleOptions
+      }
+    } catch {
+      resolvedOptions = null
+    }
+  }
+  return {
+    revision: row.revision,
+    title: row.title,
+    digest: row.digest,
+    author: row.author,
+    markdown: row.markdown,
+    blocks: parseBlocks(row.blocks_json),
+    themeId: row.theme_id as GzhArticleVersion['themeId'],
+    ruleVersion: row.rule_version,
+    humanized: row.humanized === 1,
+    wordCount: row.word_count,
+    ...(row.style_id ? { styleId: row.style_id as GzhStyleId } : {}),
+    styleVersion: row.style_version ?? null,
+    ruleDigest: row.rule_digest ?? null,
+    resolvedOptions,
+    createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
 }

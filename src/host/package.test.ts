@@ -44,11 +44,19 @@ describe('publish packaging contract', () => {
     expect(pkg.dsh.client.inject).toContain('@deepseek-ai/dsh-client-ui-sidebar')
   })
 
-  it('ships only the lib, patch, readme, changelog and third-party notices in the tarball', () => {
+  it('ships only the lib, locale, curated writing-style notices/rules, patch, readme, changelog and third-party notices in the tarball', () => {
     const pkg = readPackage()
     // 不把 src、测试、本地预览产物 dist 打进去，避免泄露源码与用户数据。
-    // THIRD_PARTY_NOTICES.md 随包发布以符合第三方许可证合规要求。
-    expect(pkg.files).toEqual(['lib', 'locale', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md'])
+    // engines/writing-styles/khazix 与 THIRD_PARTY_NOTICES.md 随包发布以符合上游 MIT 许可证合规要求。
+    expect(pkg.files).toEqual([
+      'lib',
+      'locale',
+      'engines/writing-styles/khazix',
+      'cordis.patch.yml',
+      'README.md',
+      'CHANGELOG.md',
+      'THIRD_PARTY_NOTICES.md',
+    ])
   })
 
   it('keeps better-sqlite3 out of runtime dependencies so install never compiles it', () => {

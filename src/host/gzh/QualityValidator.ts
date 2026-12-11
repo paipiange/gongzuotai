@@ -7,12 +7,14 @@ import { validateLeafIntegrity } from './ThemeRenderer'
  * paipiange(300-500) / olive(950-1300) / brief(400-850) / tool_review(500-800) / deep(1000-2200)。
  */
 
-export const STYLE_CJK_WINDOWS: Record<GzhStyleId, { min: number; max: number }> = {
+export const STYLE_CJK_WINDOWS: Record<string, { min: number; max: number }> = {
   paipiange: { min: 300, max: 500 },
   olive: { min: 950, max: 1300 },
   brief: { min: 400, max: 850 },
   tool_review: { min: 500, max: 800 },
   deep: { min: 1000, max: 2200 },
+  khazix: { min: 1500, max: 3500 },
+  'khazix-paipiange': { min: 600, max: 1000 },
 }
 
 const TITLE_JARGON_BLACKLIST = [

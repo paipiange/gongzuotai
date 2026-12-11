@@ -33,6 +33,7 @@
   "files": [
     "lib",
     "locale",
+    "engines/writing-styles/khazix",
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
@@ -61,6 +62,7 @@
     "sync:welfare": "node scripts/sync-tool-welfare.mjs",
     "sync:about:github": "node scripts/sync-about-github.mjs",
     "sync:gzh-pipeline": "node scripts/sync-gzh-pipeline.mjs",
+    "sync:writing-style": "node scripts/sync-writing-style.mjs",
     "prepack": "pnpm build:plugin",
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build:plugin",
     "release": "pnpm typecheck && pnpm test && pnpm build:plugin && npm pack --pack-destination .artifacts"

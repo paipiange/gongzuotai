@@ -8,6 +8,8 @@ import type {
   GzhArticleVersion,
   GzhBrowserReadonlyAuth,
   GzhCapabilities,
+  GzhCompareStylesInput,
+  GzhCompareStylesResult,
   GzhCreateInput,
   GzhCustomStyle,
   GzhCustomTheme,
@@ -17,6 +19,7 @@ import type {
   GzhProjectDetail,
   GzhProjectRecord,
   GzhQualityReport,
+  GzhRestyleInput,
   GzhRewritePlatform,
   GzhRewriteRecord,
   GzhScheduleCreateInput,
@@ -26,6 +29,7 @@ import type {
   GzhStep,
   GzhStickerCard,
   GzhStickerPack,
+  GzhStylePublicInfo,
   GzhThemeId,
   GzhThemeInfo,
   GzhThemeTokens,
@@ -57,6 +61,10 @@ export type {
   GzhScheduleRecord,
   GzhScheduleRunRecord,
   GzhSchedulerRuntimeInfo,
+  GzhStylePublicInfo,
+  GzhRestyleInput,
+  GzhCompareStylesInput,
+  GzhCompareStylesResult,
 }
 
 export interface GzhRevisionConflict {
@@ -104,6 +112,28 @@ async function apiFetchDetailed<T>(path: string, init?: RequestInit): Promise<T>
 export async function getGzhCapabilities(): Promise<GzhCapabilities> {
   const data = await apiFetch<{ capabilities: GzhCapabilities }>(`.gzh.capabilities`)
   return data.capabilities
+}
+
+export async function getGzhStyles(): Promise<{
+  styles: GzhStylePublicInfo[]
+  upstream: { name: string; repository: string; author: string; license: string; pinnedCommit: string; styleVersion: string; auditedAt: string } | null
+}> {
+  return apiFetch(`.gzh.styles`)
+}
+
+export async function restyleGzhProject(id: string, input: GzhRestyleInput): Promise<GzhProjectRecord> {
+  const data = await apiFetchDetailed<{ project: GzhProjectRecord }>(`.gzh.restyle?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  return data.project
+}
+
+export async function compareGzhStyles(id: string, input: GzhCompareStylesInput): Promise<GzhCompareStylesResult> {
+  return apiFetchDetailed<GzhCompareStylesResult>(`.gzh.compare?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
 }
 
 /** 拉取热点选题候选（aihot + tophub 统一来源）。 */

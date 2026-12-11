@@ -58,13 +58,22 @@
 - 同步受 `engines/gzh-pipeline/upstream.json` 允许名单与 SHA-256 manifest 约束（`pnpm sync:gzh-pipeline`，默认 dry-run，`--apply` 才落地，运行时绝不静默从 main 下载）。
 - 该目录仅作为规则参考被 TypeScript 移植实现引用，构建产物不包含上游 Python 脚本。
 
-### 5. 可选 StoryDiffusion 推理集成（Apache-2.0）
+### 5. vendored khazix-skills（khazix-writer）写作方法与 MIT 许可证
+
+本仓库的 `engines/writing-styles/khazix/` 参考自开源项目 [khazix-skills](https://github.com/KKKKhazix/khazix-skills)（`khazix-writer/`，MIT License，`Copyright (c) 2026 数字生命卡兹克`），固定于 commit `d7d6b2b20e6372e9be012d57897b7113d49b4f96`。
+
+- 公众号创作工坊内置的「卡神」（`khazix`）与「卡神和拍片哥综合」（`khazix-paipiange`）写作风格借鉴了上游的抽象写作方法论、HKR 选题清单与四层质检框架，并与拍片哥原创短平快实操规则结合。
+- 上游 MIT LICENSE 原文随包保留在 `engines/writing-styles/khazix/LICENSE`，详细署名与边界说明见 `engines/writing-styles/khazix/NOTICE`。
+- 本仓库**不复制**上游样文原文（`style_examples.md`）、作者个人经历、头像或账号签名；所有输出均以当前用户为叙述者，不代表原作者立场或官方合作。
+- 上游核验受 `engines/writing-styles/khazix/upstream.json` 白名单与 SHA-256 约束（`pnpm sync:writing-style`，默认 `--dry-run`，支持 `--offline` 与 `--check-update`，运行时绝不自动下载远程规则）。
+
+### 6. 可选 StoryDiffusion 推理集成（Apache-2.0）
 
 `engines/storydiffusion/` 面向 [HVision-NKU/StoryDiffusion](https://github.com/HVision-NKU/StoryDiffusion)（Apache-2.0）提供可选的独立 Python HTTP Worker 适配，详见 `engines/storydiffusion/NOTICE` 与 `engines/storydiffusion/README.md`。
 - 本仓库不内置、也不随 npm 包分发上游模型权重或 PyTorch 运行时。
 - 上游代码为 Apache-2.0 不代表第三方基础模型（如 SDXL、PhotoMaker 或自定义 LoRA）均可无条件商用，使用前请分别核验对应模型与服务商许可条款。
 
-### 6. 许可证文本
+### 7. 许可证文本
 
 各依赖的完整许可证文本位于 `node_modules/<包名>/LICENSE*`。分发二进制或再发布时，请保留上述许可证及其版权声明。
 

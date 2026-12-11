@@ -144,10 +144,14 @@ export function parseTopicResult(raw: string): { topic: string; angle: string; t
       .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
       .map((t, index) => ({
         id: typeof t.id === 'string' ? t.id : `t${index + 1}`,
-        title: String(t.title ?? '').trim().slice(0, 64),
+        title: String(t.title ?? t.text ?? '').trim().slice(0, 64),
         hook: String(t.hook ?? '').trim().slice(0, 20),
         reason: String(t.reason ?? '').trim().slice(0, 200),
         score: null,
+        ...(typeof t.angle === 'string' && t.angle.trim() ? { angle: t.angle.trim().slice(0, 40) } : {}),
+        ...(Array.isArray(t.evidenceIds)
+          ? { evidenceIds: t.evidenceIds.filter((e): e is string => typeof e === 'string').slice(0, 8) }
+          : {}),
       }))
       .filter((t) => t.title.length >= 5)
     : []

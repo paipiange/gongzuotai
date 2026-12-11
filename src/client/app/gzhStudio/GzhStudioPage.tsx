@@ -14,7 +14,25 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GZH_STEP_LABELS, GZH_UPSTREAM_NOTICE, type GzhCapabilities, type GzhCreateInput, type GzhCustomStyle, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep, type GzhThemeId, type GzhThemeInfo, type GzhThemeTokens } from '../../../shared/gzh/types'
+import {
+  GZH_KHAZIX_UPSTREAM_NOTICE,
+  GZH_STEP_LABELS,
+  GZH_UPSTREAM_NOTICE,
+  type GzhArchetype,
+  type GzhCapabilities,
+  type GzhCreateInput,
+  type GzhCustomStyle,
+  type GzhEvidenceMode,
+  type GzhExperienceInput,
+  type GzhHotTopicResult,
+  type GzhLengthMode,
+  type GzhProjectRecord,
+  type GzhStep,
+  type GzhStyleWeightConfig,
+  type GzhThemeId,
+  type GzhThemeInfo,
+  type GzhThemeTokens,
+} from '../../../shared/gzh/types'
 import {
   archiveGzhProject,
   createGzhProject,
@@ -40,6 +58,8 @@ import { formatLocalTime, type ToastState } from '../primitives'
 import { GzhWorkspace } from './GzhWorkspace'
 import { GzhInsightsPanel } from './GzhInsightsPanel'
 import { GzhSchedulesPanel } from './GzhSchedulesPanel'
+import { GzhStylePicker, isDualStyle } from './GzhStylePicker'
+import { GzhExperienceForm } from './GzhExperienceForm'
 import gzhStudioStyles from './gzhStudio.css?raw'
 
 export const GZH_STATUS_LABELS: Record<GzhProjectRecord['status'], string> = {
@@ -88,7 +108,14 @@ export function GzhStudioPage({
     topic: '',
     sourceUrls: '',
     mode: 'simple' as GzhCreateInput['mode'],
-    styleId: 'paipiange' as GzhCreateInput['styleId'],
+    styleId: 'khazix-paipiange' as GzhCreateInput['styleId'],
+    lengthMode: 'standard' as GzhLengthMode,
+    customMinCjk: 600,
+    customMaxCjk: 1000,
+    evidenceMode: 'source-based' as GzhEvidenceMode,
+    archetype: 'tool-share' as GzhArchetype,
+    experience: {} as GzhExperienceInput,
+    styleWeights: undefined as GzhStyleWeightConfig | undefined,
     themeId: '' as '' | GzhThemeId,
     generateImages: true,
     imageCount: 4,
@@ -402,6 +429,11 @@ export function GzhStudioPage({
           ...current,
           mode: caps.prefs?.mode ?? current.mode,
           styleId: caps.prefs?.styleId ?? current.styleId,
+          lengthMode: caps.prefs?.lengthMode ?? current.lengthMode,
+          customMinCjk: caps.prefs?.customMinCjk ?? current.customMinCjk,
+          customMaxCjk: caps.prefs?.customMaxCjk ?? current.customMaxCjk,
+          evidenceMode: caps.prefs?.evidenceMode ?? current.evidenceMode,
+          archetype: caps.prefs?.archetype ?? current.archetype,
           themeId: caps.prefs?.themeId ?? '',
           generateImages: caps.prefs?.generateImages ?? current.generateImages,
           imageCount: caps.prefs?.imageCount ?? current.imageCount,
@@ -458,6 +490,7 @@ export function GzhStudioPage({
     submitLockRef.current = true
     setSubmitting(true)
     try {
+      const dual = isDualStyle(form.styleId)
       const project = await createGzhProject({
         topic: form.topic.trim(),
         sourceUrls,
@@ -471,6 +504,14 @@ export function GzhStudioPage({
         textBackendId: form.textBackendId || undefined,
         imageBackendId: form.imageBackendId || undefined,
         extraRequirement: form.extraRequirement.trim(),
+        ...(dual ? {
+          lengthMode: form.lengthMode,
+          ...(form.lengthMode === 'custom' ? { customMinCjk: form.customMinCjk, customMaxCjk: form.customMaxCjk } : {}),
+          evidenceMode: form.evidenceMode,
+          archetype: form.archetype,
+          experience: form.evidenceMode === 'hands-on' ? form.experience : undefined,
+          styleWeights: form.styleWeights,
+        } : {}),
       })
       setShowCreate(false)
       setOpenProjectId(project.id)
@@ -514,6 +555,7 @@ export function GzhStudioPage({
           onBack={() => { setOpenProjectId(null); void loadAll() }}
           onToast={onToast}
           onProjectDeleted={() => { setOpenProjectId(null); void loadAll() }}
+          onOpenProject={(pid) => setOpenProjectId(pid)}
         />
       </div>
     )
@@ -659,25 +701,28 @@ export function GzhStudioPage({
           <GithubLogo aria-hidden="true" size={16} weight="duotone" />
           <span>
             <strong>版权与开源致谢：</strong>
-            本工坊的选题、写作、微信排版与九项质检规则移植自开源项目{' '}
+            基础排版与质检参考{' '}
             <code>{GZH_UPSTREAM_NOTICE.author}/{GZH_UPSTREAM_NOTICE.name}</code>
-            （{GZH_UPSTREAM_NOTICE.license} License · {GZH_UPSTREAM_NOTICE.copyright}）。
+            （{GZH_UPSTREAM_NOTICE.license} · {GZH_UPSTREAM_NOTICE.copyright}）；
+            「卡神」与「卡神和拍片哥综合」写作方法参考{' '}
+            <code>{GZH_KHAZIX_UPSTREAM_NOTICE.authorHandle}/{GZH_KHAZIX_UPSTREAM_NOTICE.name}</code>
+            （{GZH_KHAZIX_UPSTREAM_NOTICE.license} · {GZH_KHAZIX_UPSTREAM_NOTICE.copyright}）。
           </span>
         </div>
         <div className="pa-gzh__attribution-links">
           <button
             type="button"
             className="pa-gzh__btn pa-gzh__btn--sm"
-            onClick={() => window.open(GZH_UPSTREAM_NOTICE.authorUrl, '_blank', 'noopener,noreferrer')}
+            onClick={() => window.open(GZH_UPSTREAM_NOTICE.repository, '_blank', 'noopener,noreferrer')}
           >
-            <GithubLogo aria-hidden="true" size={14} />作者 GitHub（@{GZH_UPSTREAM_NOTICE.author}）
+            <GithubLogo aria-hidden="true" size={14} />{GZH_UPSTREAM_NOTICE.author}/gzh-article-pipeline
           </button>
           <button
             type="button"
             className="pa-gzh__btn pa-gzh__btn--sm"
-            onClick={() => window.open(GZH_UPSTREAM_NOTICE.repository, '_blank', 'noopener,noreferrer')}
+            onClick={() => window.open(GZH_KHAZIX_UPSTREAM_NOTICE.repository, '_blank', 'noopener,noreferrer')}
           >
-            <ArrowSquareOut aria-hidden="true" size={14} />上游原项目仓库
+            <ArrowSquareOut aria-hidden="true" size={14} />{GZH_KHAZIX_UPSTREAM_NOTICE.authorHandle}/khazix-skills
           </button>
         </div>
       </footer>
@@ -997,6 +1042,29 @@ export function GzhStudioPage({
                 )}
               </div>
 
+              <GzhStylePicker
+                presets={capabilities?.stylePresets ?? []}
+                allStyles={capabilities?.styles ?? []}
+                value={{
+                  styleId: form.styleId,
+                  lengthMode: form.lengthMode,
+                  customMinCjk: form.customMinCjk,
+                  customMaxCjk: form.customMaxCjk,
+                  evidenceMode: form.evidenceMode,
+                  archetype: form.archetype,
+                  styleWeights: form.styleWeights,
+                }}
+                onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
+                onRecommendImages={(count) => setForm((f) => ({ ...f, imageCount: count }))}
+              />
+
+              {isDualStyle(form.styleId) && form.evidenceMode === 'hands-on' && (
+                <GzhExperienceForm
+                  value={form.experience}
+                  onChange={(experience) => setForm((f) => ({ ...f, experience }))}
+                />
+              )}
+
               <div className="pa-gzh__grid">
                 <div className="pa-gzh__field">
                   <span className="pa-gzh__field-label">创作模式</span>
@@ -1006,17 +1074,12 @@ export function GzhStudioPage({
                   </div>
                 </div>
                 <label className="pa-gzh__field">
-                  <span className="pa-gzh__field-label">文章风格</span>
-                  <select className="pa-gzh__select" value={form.styleId} onChange={(event) => setForm((f) => ({ ...f, styleId: event.target.value as GzhCreateInput['styleId'] }))}>
-                    {(capabilities?.styles ?? []).map((style) => (
-                      <option key={style.id} value={style.id}>{style.name}（约 {style.minCjk}~{style.maxCjk} 字）</option>
-                    ))}
+                  <span className="pa-gzh__field-label">封面模式</span>
+                  <select className="pa-gzh__select" value={form.coverMode} onChange={(event) => setForm((f) => ({ ...f, coverMode: event.target.value as GzhCreateInput['coverMode'] }))}>
+                    <option value="generate">AI 生成封面</option>
+                    <option value="first-image">用第一张配图当封面</option>
+                    <option value="none">不生成封面</option>
                   </select>
-                  {capabilities && (
-                    <span className="pa-gzh__field-hint">
-                      {(capabilities.styles.find((s) => s.id === form.styleId)?.description) ?? ''}
-                    </span>
-                  )}
                 </label>
               </div>
 
@@ -1029,17 +1092,6 @@ export function GzhStudioPage({
                   </div>
                   {form.reviewMode === 'manual' && <span className="pa-gzh__field-hint">大纲完成后会暂停，等你确认标题与大纲再继续写正文。</span>}
                 </label>
-                <label className="pa-gzh__field">
-                  <span className="pa-gzh__field-label">封面模式</span>
-                  <select className="pa-gzh__select" value={form.coverMode} onChange={(event) => setForm((f) => ({ ...f, coverMode: event.target.value as GzhCreateInput['coverMode'] }))}>
-                    <option value="generate">AI 生成封面</option>
-                    <option value="first-image">用第一张配图当封面</option>
-                    <option value="none">不生成封面</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className="pa-gzh__grid">
                 <div className="pa-gzh__field">
                   <span className="pa-gzh__field-label">配图</span>
                   <label className="pa-gzh__check">
@@ -1048,7 +1100,7 @@ export function GzhStudioPage({
                   </label>
                   {form.generateImages && (
                     <label className="pa-gzh__field">
-                      <span className="pa-gzh__field-label">配图数量</span>
+                      <span className="pa-gzh__field-label">配图数量 <em>（随风格与篇幅动态建议）</em></span>
                       <input
                         className="pa-gzh__input"
                         type="number"
@@ -1060,6 +1112,9 @@ export function GzhStudioPage({
                     </label>
                   )}
                 </div>
+              </div>
+
+              <div className="pa-gzh__grid">
                 <label className="pa-gzh__field">
                   <span className="pa-gzh__field-label">生图后端 <em>（可选，留空用默认）</em></span>
                   <select className="pa-gzh__select" value={form.imageBackendId} onChange={(event) => setForm((f) => ({ ...f, imageBackendId: event.target.value }))}>
@@ -1069,9 +1124,6 @@ export function GzhStudioPage({
                     ))}
                   </select>
                 </label>
-              </div>
-
-              <div className="pa-gzh__grid">
                 <label className="pa-gzh__field">
                   <span className="pa-gzh__field-label">文字模型 <em>（可选，留空用默认）</em></span>
                   <select className="pa-gzh__select" value={form.textBackendId} onChange={(event) => setForm((f) => ({ ...f, textBackendId: event.target.value }))}>
@@ -1081,8 +1133,11 @@ export function GzhStudioPage({
                     ))}
                   </select>
                 </label>
+              </div>
+
+              <div className="pa-gzh__grid">
                 <label className="pa-gzh__field">
-                  <span className="pa-gzh__field-label">排版主题 <em>（可选，留空跟随文章风格默认）</em></span>
+                  <span className="pa-gzh__field-label">排版主题 <em>（可选，与写作风格相互独立）</em></span>
                   <select className="pa-gzh__select" value={form.themeId} onChange={(event) => setForm((f) => ({ ...f, themeId: event.target.value as '' | GzhThemeId }))}>
                     <option value="">跟随风格默认</option>
                     {(capabilities?.themes ?? []).map((theme) => (

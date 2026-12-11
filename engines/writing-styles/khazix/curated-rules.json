@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "styleVersion": "1.0.0",
+  "upstreamCommit": "d7d6b2b20e6372e9be012d57897b7113d49b4f96",
+  "common": {
+    "forbiddenAiPhrases": [
+      { "phrase": "说白了", "replacement": "坦率讲 / 其实就是" },
+      { "phrase": "意味着什么", "replacement": "那结果会怎样呢" },
+      { "phrase": "这意味着", "replacement": "所以呢 / 直接结果是" },
+      { "phrase": "本质上", "replacement": "说到底 / 其实" },
+      { "phrase": "换句话说", "replacement": "也就是说 / 你想想看" },
+      { "phrase": "不可否认", "replacement": "直接删掉，正面陈述" },
+      { "phrase": "综上所述", "replacement": "换成一句具体的回扣" },
+      { "phrase": "总的来说", "replacement": "换成一句具体的回扣" },
+      { "phrase": "值得注意的是", "replacement": "直接删掉，直接说重点" },
+      { "phrase": "不难发现", "replacement": "直接删掉，亮出观察" }
+    ],
+    "structuralCliches": [
+      "让我们来看看",
+      "接下来让我们",
+      "在当今",
+      "随着人工智能的发展",
+      "随着科技的发展",
+      "随着时代的发展"
+    ],
+    "vagueToolNames": [
+      "某个模型",
+      "某款工具",
+      "相关技术",
+      "某些AI工具"
+    ],
+    "copiedUpstreamExamples": [
+      "北京折叠",
+      "1880年代的电力史",
+      "1880 年代的电力史",
+      "格式塔心理学",
+      "花499找人上门",
+      "淘宝上卖9块9的DeepSeek"
+    ]
+  },
+  "khazix": {
+    "id": "khazix",
+    "displayName": "卡神",
+    "tagline": "好奇心驱动的故事感与深度观察，像活人在聊天",
+    "attribution": "参考数字生命卡兹克开源 khazix-writer",
+    "titleRange": { "min": 12, "max": 30 },
+    "headingPolicy": "minimal",
+    "lengthProfiles": {
+      "quick": { "minCjk": 800, "maxCjk": 1500, "recommendedImages": 3 },
+      "standard": { "minCjk": 1500, "maxCjk": 3500, "recommendedImages": 5 },
+      "deep": { "minCjk": 4000, "maxCjk": 8000, "recommendedImages": 7 }
+    },
+    "archetypes": [
+      "investigation",
+      "product-review",
+      "phenomenon",
+      "tool-share",
+      "methodology"
+    ]
+  },
+  "khazixPaipiange": {
+    "id": "khazix-paipiange",
+    "displayName": "卡神和拍片哥综合",
+    "tagline": "卡神的故事感与洞察 + 拍片哥的短平快、真截图与实用落地",
+    "attribution": "基于 khazix-writer 写作方法与拍片哥原创规则组合",
+    "titleRange": { "min": 12, "max": 26 },
+    "headingPolicy": "compact",
+    "maxHeadings": 3,
+    "lengthProfiles": {
+      "quick": { "minCjk": 300, "maxCjk": 500, "recommendedImages": 2 },
+      "standard": { "minCjk": 600, "maxCjk": 1000, "recommendedImages": 4 },
+      "deep": { "minCjk": 1000, "maxCjk": 1500, "recommendedImages": 5 }
+    },
+    "archetypes": [
+      "tool-share",
+      "product-review",
+      "investigation",
+      "phenomenon",
+      "methodology"
+    ]
+  }
+}

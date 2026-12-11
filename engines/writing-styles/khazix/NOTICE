@@ -1,0 +1,24 @@
+Third-Party Attribution & Notice — khazix-skills (khazix-writer)
+=================================================================
+
+Upstream Repository: https://github.com/KKKKhazix/khazix-skills
+Upstream Author / Copyright: Copyright (c) 2026 数字生命卡兹克
+Upstream License: MIT License (full text preserved verbatim in ./LICENSE)
+Pinned Commit: d7d6b2b20e6372e9be012d57897b7113d49b4f96
+
+Scope of Usage in dsh-paipiange (拍片哥工作台)
+----------------------------------------------
+1. The built-in writing style「卡神」(id: khazix) adapts the abstract writing
+   methodology, HKR topic checklist, 5 article archetypes, conversational pacing
+   principles, and 4-layer quality checklist from upstream khazix-writer.
+2. The built-in writing style「卡神和拍片哥综合」(id: khazix-paipiange) combines
+   adapted narrative/discovery/evidence methodology from khazix-writer with
+   original 拍片哥 practical utility, short-sentence rhythm, and real-screenshot
+   rules into a single unified strategy.
+3. Explicitly excluded: upstream sample articles (style_examples.md), personal
+   stories/anecdotes, avatar, account signature, and historical examples are NOT
+   copied or bundled. Output articles always belong to the current user and must
+   never impersonate 卡兹克 or imply official endorsement.
+4. Runtime execution never fetches upstream files over the network. Any future
+   upstream rule sync is strictly manual and audited via:
+   `pnpm sync:writing-style` (dry-run by default).

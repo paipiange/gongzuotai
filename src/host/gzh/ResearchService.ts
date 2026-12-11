@@ -114,12 +114,13 @@ async function fetchLimited(url: string, options: FetchOptions, init: RequestIni
   }
 }
 
-/** 抓取 GitHub 仓库元数据（公开 API，无鉴权；不读取任何私有信息）。 */
+/** 抓取 GitHub 仓库元数据（公开 API，无鉴权；拉取默认分支最新提交日期，绝不以 updated_at 冒充）。 */
 async function fetchGithubRepoMeta(owner: string, repo: string, options: FetchOptions): Promise<FetchedPage> {
+  const headers = { accept: 'application/vnd.github+json', 'user-agent': 'paipiange-gzh-studio' }
   const { text } = await fetchLimited(
     `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
     { ...options, maxBytes: 256 * 1024 },
-    { headers: { accept: 'application/vnd.github+json', 'user-agent': 'paipiange-gzh-studio' } },
+    { headers },
   )
   let data: Record<string, unknown>
   try {
@@ -132,23 +133,53 @@ async function fetchGithubRepoMeta(owner: string, repo: string, options: FetchOp
   }
   const name = String(data.full_name ?? `${owner}/${repo}`)
   const description = String(data.description ?? '').trim()
-  const license = data.license && typeof data.license === 'object'
-    ? String((data.license as Record<string, unknown>).spdx_id ?? '') || null
+  const rawSpdx = data.license && typeof data.license === 'object'
+    ? String((data.license as Record<string, unknown>).spdx_id ?? '')
+    : ''
+  const license = rawSpdx && rawSpdx !== 'NOASSERTION' ? rawSpdx : null
+  const stars = typeof data.stargazers_count === 'number' && Number.isFinite(data.stargazers_count)
+    ? data.stargazers_count
     : null
-  const stars = Number(data.stargazers_count) || 0
   const archived = data.archived === true
-  const pushedAt = typeof data.pushed_at === 'string' ? data.pushed_at : null
+  const queriedAt = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+
+  // 拉取默认分支最新 commit 日期（严禁用 updated_at 代替）
+  let latestCommitDate: string | null = null
+  try {
+    const commitRes = await fetchLimited(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?per_page=1`,
+      { ...options, maxBytes: 128 * 1024, timeoutMs: 8_000 },
+      { headers },
+    )
+    const commits = JSON.parse(commitRes.text) as Array<{ commit?: { committer?: { date?: string }; author?: { date?: string } } }>
+    const rawDate = Array.isArray(commits)
+      ? (commits[0]?.commit?.committer?.date ?? commits[0]?.commit?.author?.date ?? '')
+      : ''
+    if (rawDate) latestCommitDate = rawDate.slice(0, 10)
+  } catch {
+    latestCommitDate = null
+  }
+
+  const commercialNote = license
+    ? (/^(MIT|Apache-2\.0|BSD-2-Clause|BSD-3-Clause|ISC|Unlicense)$/i.test(license)
+      ? `${license}（通常允许商用，需遵守原许可证署名与免责条款）`
+      : /^(GPL|AGPL|LGPL)/i.test(license)
+        ? `${license}（强/弱传染性开源协议，商用分发前需核查开源义务）`
+        : `${license}（商用边界需核查原协议条款）`)
+    : '开源协议：未核实（商用边界未核实）'
+
   const parts = [
     description,
-    `GitHub 仓库 ${name}${archived ? '（已归档）' : ''}，Stars ${stars}`,
-    license ? `开源协议：${license}` : '',
-    pushedAt ? `最近推送：${pushedAt.slice(0, 10)}` : '',
+    `GitHub 仓库：${name}（https://github.com/${name}）${archived ? '（已归档）' : ''}`,
+    `Stars：${stars !== null ? stars : '未核实'}（查询时间：${queriedAt}）`,
+    `最近提交日期：${latestCommitDate ?? '未核实'}`,
+    `许可证与商用评估：${commercialNote}`,
   ].filter(Boolean)
   return {
     title: name,
     siteName: 'GitHub',
     excerpt: parts.join('。') || name,
-    publishedAt: null,
+    publishedAt: latestCommitDate,
     license,
     text: parts.join('\n'),
   }

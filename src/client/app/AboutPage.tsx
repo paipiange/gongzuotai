@@ -1,6 +1,6 @@
 import { ArrowSquareOut, CloudArrowDown, GithubLogo, LockSimple, XLogo } from '@phosphor-icons/react'
 import { useState } from 'react'
-import { GZH_UPSTREAM_NOTICE } from '../../shared/gzh/types'
+import { GZH_KHAZIX_UPSTREAM_NOTICE, GZH_UPSTREAM_NOTICE } from '../../shared/gzh/types'
 import { PageIntro, SectionHeading, type ToastState } from './primitives'
 import { isSafeExternalUrl } from './toolWelfare/catalog'
 import { githubProjects, githubProjectsMeta, type GithubProjectRecord } from './about/githubProjects.data'
@@ -206,6 +206,17 @@ export function AboutPage({ onToast }: {
               {GZH_UPSTREAM_NOTICE.authorUrl}
             </button>
             。
+          </li>
+          <li>
+            公众号双写作风格（「卡神」「卡神和拍片哥综合」）：写作方法论与四层质检清单参考开源项目{' '}
+            <button type="button" className="pa-about-inline-link" onClick={() => openExternal(GZH_KHAZIX_UPSTREAM_NOTICE.repository)}>
+              {GZH_KHAZIX_UPSTREAM_NOTICE.authorHandle}/{GZH_KHAZIX_UPSTREAM_NOTICE.name}
+            </button>
+            （{GZH_KHAZIX_UPSTREAM_NOTICE.license} License，{GZH_KHAZIX_UPSTREAM_NOTICE.copyright}），原作者 GitHub 主页：
+            <button type="button" className="pa-about-inline-link" onClick={() => openExternal(GZH_KHAZIX_UPSTREAM_NOTICE.authorUrl)}>
+              {GZH_KHAZIX_UPSTREAM_NOTICE.authorUrl}
+            </button>
+            ；本工作台仅借鉴抽象写作方法与质检清单，不复制上游样文原文或冒充原作者身份。
           </li>
         </ul>
       </section>

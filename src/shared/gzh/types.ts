@@ -5,8 +5,87 @@
 
 export type GzhMode = 'simple' | 'professional'
 
-/** 文章风格（生成口径），字数区间见 PromptRegistry 中的 STYLE_DEFINITIONS。 */
-export type GzhStyleId = 'paipiange' | 'olive' | 'brief' | 'tool_review' | 'deep' | `custom:${string}`
+/** 文章风格（生成口径），字数区间见 PromptRegistry / StyleRegistry。 */
+export type GzhStyleId =
+  | 'paipiange'
+  | 'olive'
+  | 'brief'
+  | 'tool_review'
+  | 'deep'
+  | 'khazix'
+  | 'khazix-paipiange'
+  | `custom:${string}`
+
+/** 篇幅档位：支持用户显式自定义区间并优先于风格默认值。 */
+export type GzhLengthMode = 'quick' | 'standard' | 'deep' | 'custom'
+
+/** 证据与实测模式：source-based 严禁编造第一人称实测；hands-on 允许注入用户真实素材。 */
+export type GzhEvidenceMode = 'source-based' | 'hands-on'
+
+/** 文章原型（用于差异化结构与质检）。 */
+export type GzhArchetype = 'investigation' | 'product-review' | 'phenomenon' | 'tool-share' | 'methodology'
+
+/** 用户提供的真实实测素材（仅 hands-on 模式启用，写作与润色阶段严格保真）。 */
+export interface GzhExperienceInput {
+  device?: string
+  version?: string
+  steps?: string
+  metrics?: string
+  limitations?: string
+  viewpoint?: string
+}
+
+/** P1 高级可选：自定义风格维度权重（0~100，不影响两套内置默认预设）。 */
+export interface GzhStyleWeightConfig {
+  narrative?: number
+  utility?: number
+  brevity?: number
+  depth?: number
+}
+
+export interface GzhStyleLengthProfile {
+  mode: 'quick' | 'standard' | 'deep'
+  label: string
+  minCjk: number
+  maxCjk: number
+  recommendedImages: number
+}
+
+export interface GzhStylePublicInfo {
+  id: GzhStyleId
+  name: string
+  tagline: string
+  description: string
+  minCjk: number
+  maxCjk: number
+  defaultLengthMode: GzhLengthMode
+  lengthProfiles: GzhStyleLengthProfile[]
+  archetypes: Array<{ id: GzhArchetype; label: string; hint: string }>
+  titleRange: { min: number; max: number }
+  headingPolicy: 'minimal' | 'compact' | 'standard'
+  defaultThemeId: GzhThemeId
+  styleVersion: string
+  ruleDigest: string
+  attribution: string
+  upstreamRepo?: string
+  upstreamLicense?: string
+  upstreamAuthor?: string
+  isDualStyle?: boolean
+}
+
+export interface GzhResolvedStyleOptions {
+  styleId: GzhStyleId
+  styleVersion: string
+  ruleDigest: string
+  lengthMode: GzhLengthMode
+  minCjk: number
+  maxCjk: number
+  recommendedImages: number
+  evidenceMode: GzhEvidenceMode
+  archetype: GzhArchetype
+  experience?: GzhExperienceInput
+  styleWeights?: GzhStyleWeightConfig
+}
 
 /** 排版主题（渲染口径）：内置三套 + P1.3 自定义主题（custom:<uuid>）。 */
 export type GzhThemeId = 'paipiange' | 'olive' | 'brief' | `custom:${string}`
@@ -66,6 +145,8 @@ export interface GzhTitleCandidate {
   hook: string
   reason: string
   score: number | null
+  angle?: string
+  evidenceIds?: string[]
 }
 
 export type ArticleBlockKind = 'h2' | 'h3' | 'p' | 'list' | 'quote' | 'img' | 'code' | 'callout' | 'table'
@@ -116,6 +197,10 @@ export interface GzhArticleVersion {
   ruleVersion: string
   humanized: boolean
   wordCount: number
+  styleId?: GzhStyleId
+  styleVersion?: string | null
+  ruleDigest?: string | null
+  resolvedOptions?: GzhResolvedStyleOptions | null
   createdAt: string
   updatedAt: string
 }
@@ -125,6 +210,10 @@ export interface GzhQualityIssue {
   severity: 'error' | 'warning' | 'info'
   message: string
   location?: string
+  layer?: 1 | 2 | 3 | 4
+  origin?: 'local' | 'model'
+  suggestion?: string
+  evidenceIds?: string[]
 }
 
 export type GzhQualityCheckStatus = 'pass' | 'warning' | 'fail'
@@ -141,6 +230,13 @@ export interface GzhQualityReport {
   }>
   issues: GzhQualityIssue[]
   checkedAt: string
+  styleId?: GzhStyleId
+  styleVersion?: string
+  ruleDigest?: string
+  qualityProfileId?: string
+  degradedStatus?: 'ok' | 'needs-review'
+  degradedReason?: string
+  pendingConfirmations?: string[]
 }
 
 export interface GzhCreateInput {
@@ -160,7 +256,54 @@ export interface GzhCreateInput {
   imageModel?: string
   /** 排版主题（缺省按风格映射）；仅影响排版渲染，不重写正文。 */
   themeId?: GzhThemeId
+  /** 篇幅档位（quick / standard / deep / custom）。 */
+  lengthMode?: GzhLengthMode
+  customMinCjk?: number
+  customMaxCjk?: number
+  /** 证据模式（默认 source-based，严禁编造第一人称实测）。 */
+  evidenceMode?: GzhEvidenceMode
+  /** 文章原型。 */
+  archetype?: GzhArchetype
+  /** 实测素材（仅 hands-on 模式有效）。 */
+  experience?: GzhExperienceInput
+  /** P1 高级可选：自定义风格维度权重。 */
+  styleWeights?: GzhStyleWeightConfig
+  /** 固化在项目配置上的风格版本与规则摘要快照。 */
+  styleVersion?: string
+  ruleDigest?: string
   idempotencyKey?: string
+}
+
+export interface GzhRestyleInput {
+  styleId: GzhStyleId
+  expectedRevision: number
+  lengthMode?: GzhLengthMode
+  customMinCjk?: number
+  customMaxCjk?: number
+  evidenceMode?: GzhEvidenceMode
+  archetype?: GzhArchetype
+  experience?: GzhExperienceInput
+  styleWeights?: GzhStyleWeightConfig
+  reuseImages?: boolean
+  clientRequestId?: string
+}
+
+export interface GzhCompareStylesInput {
+  styleIds: GzhStyleId[]
+  lengthMode?: GzhLengthMode
+  customMinCjk?: number
+  customMaxCjk?: number
+  evidenceMode?: GzhEvidenceMode
+  archetype?: GzhArchetype
+  experience?: GzhExperienceInput
+  textBackendId?: string
+  generateImages?: boolean
+}
+
+export interface GzhCompareStylesResult {
+  sourceProjectId: string
+  estimatedModelCalls: number
+  projects: GzhProjectRecord[]
 }
 
 export interface GzhProjectConfig extends Omit<GzhCreateInput, 'idempotencyKey'> {}
@@ -230,7 +373,19 @@ export interface GzhCapabilities {
   textMode: 'direct' | 'harness' | null
   textModel: string
   imageBackends: Array<{ id: string; name: string; kind: string }>
-  styles: Array<{ id: GzhStyleId; name: string; description: string; minCjk: number; maxCjk: number }>
+  styles: Array<{
+    id: GzhStyleId
+    name: string
+    description: string
+    minCjk: number
+    maxCjk: number
+    tagline?: string
+    attribution?: string
+    styleVersion?: string
+    lengthProfiles?: GzhStyleLengthProfile[]
+    isDualStyle?: boolean
+  }>
+  stylePresets?: GzhStylePublicInfo[]
   themes: GzhThemeInfo[]
   prefs: GzhProjectConfig | null
 }
@@ -258,7 +413,7 @@ export const GZH_THEME_NAMES: Record<GzhThemeId, string> = {
 /** 风格 → 默认排版主题。 */
 export function defaultThemeForStyle(styleId: GzhStyleId): GzhThemeId {
   if (styleId === 'olive') return 'olive'
-  if (styleId === 'paipiange') return 'paipiange'
+  if (styleId === 'paipiange' || styleId === 'khazix-paipiange') return 'paipiange'
   return 'brief'
 }
 
@@ -549,4 +704,17 @@ export const GZH_UPSTREAM_NOTICE = {
   repository: 'https://github.com/lukaizj/gzh-article-pipeline',
   license: 'MIT',
   copyright: 'Copyright (c) 2026 lukaizj',
+} as const
+
+/** 双写作风格（「卡神」「卡神和拍片哥综合」）上游开源方法论版权与署名信息（MIT 许可）。 */
+export const GZH_KHAZIX_UPSTREAM_NOTICE = {
+  name: 'khazix-skills',
+  subpath: 'khazix-writer',
+  author: '数字生命卡兹克',
+  authorHandle: 'KKKKhazix',
+  authorUrl: 'https://github.com/KKKKhazix',
+  repository: 'https://github.com/KKKKhazix/khazix-skills',
+  license: 'MIT',
+  copyright: 'Copyright (c) 2026 数字生命卡兹克',
+  pinnedCommit: 'd7d6b2b20e6372e9be012d57897b7113d49b4f96',
 } as const

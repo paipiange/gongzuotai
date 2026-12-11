@@ -25,6 +25,7 @@ import {
   type GzhProjectDetail,
   type GzhQualityIssue,
   type GzhStep,
+  type GzhStylePublicInfo,
   type GzhThemeId,
 } from '../../../shared/gzh/types'
 import {
@@ -36,6 +37,7 @@ import {
   exportGzhBundle,
   generateGzhCover,
   getGzhProject,
+  getGzhStyles,
   getGzhThemes,
   patchGzhArticle,
   pauseGzhProject,
@@ -52,6 +54,7 @@ import { formatLocalTime, type ToastState } from '../primitives'
 import { GZH_STATUS_LABELS } from './GzhStudioPage'
 import { GzhStickerPanel } from './GzhStickerPanel'
 import { GzhRewritePanel } from './GzhRewritePanel'
+import { GzhStylePreview } from './GzhStylePreview'
 
 type GzhTab = 'plan' | 'article' | 'preview' | 'sticker' | 'rewrite' | 'deliver'
 
@@ -151,17 +154,20 @@ export function GzhWorkspace({
   onBack,
   onToast,
   onProjectDeleted,
+  onOpenProject,
 }: {
   projectId: string
   onBack: () => void
   onToast: (message: string, tone?: ToastState['tone']) => void
   onProjectDeleted: () => void
+  onOpenProject?: (projectId: string) => void
 }) {
   const [detail, setDetail] = useState<GzhProjectDetail | null>(null)
   const [tab, setTab] = useState<GzhTab>('plan')
   const [loadError, setLoadError] = useState('')
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
+  const [stylePresets, setStylePresets] = useState<GzhStylePublicInfo[]>([])
 
   // 正文编辑表单
   const [title, setTitle] = useState('')
@@ -174,15 +180,15 @@ export function GzhWorkspace({
 
   // 选题审核
   const [selectedTitleId, setSelectedTitleId] = useState('')
-  const formInitializedRef = useRef(false)
+  const loadedRevisionRef = useRef<number | null>(null)
   const coverInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async (silent = true) => {
     try {
       const next = await getGzhProject(projectId)
-      // 首次拿到正文时回填编辑表单（之后以编辑器内容为准）
-      if (next.article && !formInitializedRef.current) {
-        formInitializedRef.current = true
+      // 首次拿到正文或版本升级后回填编辑表单
+      if (next.article && loadedRevisionRef.current !== next.article.revision) {
+        loadedRevisionRef.current = next.article.revision
         setTitle(next.article.title)
         setDigest(next.article.digest)
         setAuthor(next.article.author)
@@ -197,11 +203,13 @@ export function GzhWorkspace({
   }, [projectId])
 
   useEffect(() => {
+    loadedRevisionRef.current = null
     void refresh(false)
   }, [refresh])
 
   useEffect(() => {
     getGzhThemes().then(setThemeOptions).catch(() => undefined)
+    getGzhStyles().then((res) => setStylePresets(res.styles)).catch(() => undefined)
   }, [projectId])
 
   // 生成中轮询（1.5s），其余状态在操作后手动刷新
@@ -363,6 +371,19 @@ export function GzhWorkspace({
           )}
         </div>
       </div>
+
+      {/* 写作风格信息、新建版本风格切换与 P1 同素材多风格对比 */}
+      <GzhStylePreview
+        detail={detail}
+        presets={stylePresets}
+        busy={busy}
+        onRestyled={async () => {
+          loadedRevisionRef.current = null
+          await refresh(false)
+        }}
+        onOpenProject={onOpenProject}
+        onToast={onToast}
+      />
 
       {/* 九节点进度条 */}
       <nav className="pa-gzh__steps" aria-label="流水线进度">
@@ -610,12 +631,27 @@ export function GzhWorkspace({
                     </li>
                   ))}
                 </ul>
+                {quality.degradedStatus === 'needs-review' && (
+                  <p className="pa-gzh__form-error" role="status">
+                    模型辅助审校已降级为待人工复核：{quality.degradedReason ?? '请人工复查第 2–4 层节奏与内容'}
+                  </p>
+                )}
+                {quality.pendingConfirmations && quality.pendingConfirmations.length > 0 && (
+                  <p className="pa-gzh__field-hint">
+                    正文含待补充/未核实标记：{quality.pendingConfirmations.join('、')}
+                  </p>
+                )}
                 {quality.issues.length > 0 && (
                   <ul className="pa-gzh__quality-issues">
                     {quality.issues.map((issue, index) => (
                       <li key={`${issue.code}-${index}`} className="pa-gzh__quality-issue" data-tone={issueTone(issue)}>
-                        <span className="pa-gzh__quality-issue-code">{issue.code}</span>
-                        <span>{issue.message}</span>
+                        <span className="pa-gzh__quality-issue-code">
+                          {issue.layer ? `L${issue.layer} · ` : ''}{issue.code}
+                        </span>
+                        <span>
+                          {issue.message}
+                          {issue.suggestion ? `（建议：${issue.suggestion}）` : ''}
+                        </span>
                       </li>
                     ))}
                   </ul>

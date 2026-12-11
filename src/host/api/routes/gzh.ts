@@ -31,6 +31,48 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
 
   register('/api/paipiange.gzh.capabilities', ['GET'], async () => wrap(() => json({ capabilities: gzh.capabilities() })))
 
+  register('/api/paipiange.gzh.styles', ['GET'], async () => wrap(() => json(gzh.listPublicStyles())))
+
+  register('/api/paipiange.gzh.restyle', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    const body = await bodyOf(request)
+    const expectedRevision = Math.round(Number(body.expectedRevision))
+    if (!Number.isFinite(expectedRevision) || expectedRevision < 1) return error('缺少 expectedRevision')
+    const project = gzh.restyleProject(id, {
+      styleId: typeof body.styleId === 'string' ? body.styleId as never : '' as never,
+      expectedRevision,
+      lengthMode: typeof body.lengthMode === 'string' ? body.lengthMode as never : undefined,
+      customMinCjk: body.customMinCjk !== undefined ? Number(body.customMinCjk) : undefined,
+      customMaxCjk: body.customMaxCjk !== undefined ? Number(body.customMaxCjk) : undefined,
+      evidenceMode: typeof body.evidenceMode === 'string' ? body.evidenceMode as never : undefined,
+      archetype: typeof body.archetype === 'string' ? body.archetype as never : undefined,
+      experience: body.experience && typeof body.experience === 'object' ? body.experience as never : undefined,
+      styleWeights: body.styleWeights && typeof body.styleWeights === 'object' ? body.styleWeights as never : undefined,
+      reuseImages: body.reuseImages === true,
+      clientRequestId: typeof body.clientRequestId === 'string' ? body.clientRequestId : undefined,
+    })
+    return json({ project })
+  }))
+
+  register('/api/paipiange.gzh.compare', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    const body = await bodyOf(request)
+    const result = gzh.compareStyles(id, {
+      styleIds: Array.isArray(body.styleIds) ? body.styleIds as never : [],
+      lengthMode: typeof body.lengthMode === 'string' ? body.lengthMode as never : undefined,
+      customMinCjk: body.customMinCjk !== undefined ? Number(body.customMinCjk) : undefined,
+      customMaxCjk: body.customMaxCjk !== undefined ? Number(body.customMaxCjk) : undefined,
+      evidenceMode: typeof body.evidenceMode === 'string' ? body.evidenceMode as never : undefined,
+      archetype: typeof body.archetype === 'string' ? body.archetype as never : undefined,
+      experience: body.experience && typeof body.experience === 'object' ? body.experience as never : undefined,
+      textBackendId: typeof body.textBackendId === 'string' ? body.textBackendId : undefined,
+      generateImages: body.generateImages === true,
+    })
+    return json(result)
+  }))
+
   register('/api/paipiange.gzh.hottopics', ['GET'], async (request) => wrap(async () => {
     const url = new URL(request.url)
     const window = url.searchParams.get('window') ?? ''

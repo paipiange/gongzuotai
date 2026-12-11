@@ -6,6 +6,8 @@ import type {
   GzhAccountInsightRecord,
   GzhBrowserReadonlyAuth,
   GzhCapabilities,
+  GzhCompareStylesInput,
+  GzhCompareStylesResult,
   GzhCreateInput,
   GzhCustomStyle,
   GzhCustomTheme,
@@ -16,6 +18,8 @@ import type {
   GzhProjectRecord,
   GzhProjectStatus,
   GzhQualityReport,
+  GzhResolvedStyleOptions,
+  GzhRestyleInput,
   GzhRewritePlatform,
   GzhRewriteRecord,
   GzhScheduleCreateInput,
@@ -26,13 +30,14 @@ import type {
   GzhStickerCard,
   GzhStickerPack,
   GzhStyleId,
+  GzhStylePublicInfo,
   GzhThemeId,
   GzhThemeInfo,
   GzhThemeTokens,
   GzhTitleCandidate,
 } from '../../shared/gzh/types'
 import { GZH_STEPS, GZH_STEP_LABELS, GZH_THEME_NAMES, defaultThemeForStyle } from '../../shared/gzh/types'
-import { GZH_BUILTIN_THEME_IDS, isCustomStyleId, isCustomThemeId, isThemeId, validateGzhArticlePatch, validateGzhCreateInput, validateGzhThemeName, validateGzhThemeTokens } from '../../shared/gzh/validation'
+import { GZH_BUILTIN_THEME_IDS, isCustomStyleId, isCustomThemeId, isKnownStyleId, isThemeId, validateGzhArticlePatch, validateGzhCreateInput, validateGzhThemeName, validateGzhThemeTokens } from '../../shared/gzh/validation'
 import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from '../queue/GenerationQueue'
 import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
 import type { CreationRepository } from '../storage/creationRepository'
@@ -75,6 +80,24 @@ import { buildStickerCaptionText, buildStickerCardPrompt, buildStickerCardsFromA
 import { GZH_REWRITE_PLATFORMS, buildRewritePrompt, computeMechanicalSimilarity, isRewritePlatform, parseRewriteOutput } from './RewriteService'
 import { computeBreakoutMetrics, defaultBrowserReadonlyAuth, deriveInsightNotes, normalizeBrowserReadonlyAuth, type RawArticleMetricInput } from './InsightsService'
 import { GZH_SCHEDULER_NOTICE, computeNextRunAt, detectDefaultTimezone, getZonedClock, validateScheduleCreateInput } from './ScheduleEngine'
+import {
+  getDualStylePreset,
+  isDualStyleId,
+  listPublicStylePresets,
+  readUpstreamStyleMeta,
+  resolveDualStyleOptions,
+  type UpstreamStyleMeta,
+} from './styles/StyleRegistry'
+import {
+  DUAL_STYLE_SYSTEM_PROMPT,
+  buildDualOutlinePrompt,
+  buildDualRevisePrompt,
+  buildDualTopicPrompt,
+  buildDualWritePrompt,
+} from './styles/StylePromptBuilder'
+import { runDualStyleValidation } from './styles/StyleValidator'
+
+const MAX_AUTO_REVISE_ROUNDS = 2
 
 /** 阻塞节点失败 → 项目进入 needs_attention；非阻塞节点失败 → 继续下一节点。 */
 const BLOCKING_STEPS = new Set<GzhStep>(['research', 'topic', 'outline', 'write', 'render'])
@@ -143,6 +166,21 @@ export class GzhPipelineService {
     if (!validated.ok || !validated.value) throw new GzhError(validated.error ?? '参数无效', 'PLAN_INVALID', 400)
     const config = validated.value
     const fallbackTitle = config.topic.trim().slice(0, 30) || '未命名选题'
+    let styleVersion = config.styleVersion
+    let ruleDigest = config.ruleDigest
+    let lengthMode = config.lengthMode
+    let evidenceMode = config.evidenceMode
+    let archetype = config.archetype
+    let imageCount = config.imageCount
+    if (isDualStyleId(config.styleId)) {
+      const resolved = resolveDualStyleOptions(config)
+      styleVersion = resolved.styleVersion
+      ruleDigest = resolved.ruleDigest
+      lengthMode = resolved.lengthMode
+      evidenceMode = resolved.evidenceMode
+      archetype = resolved.archetype
+      if (input.imageCount === undefined) imageCount = resolved.recommendedImages
+    }
     const project = this.deps.repo.createProject({
       title: fallbackTitle,
       mode: config.mode,
@@ -152,7 +190,7 @@ export class GzhPipelineService {
         mode: config.mode,
         styleId: config.styleId,
         generateImages: config.generateImages,
-        imageCount: config.imageCount,
+        imageCount,
         coverMode: config.coverMode,
         extraRequirement: config.extraRequirement,
         reviewMode: config.reviewMode,
@@ -161,10 +199,259 @@ export class GzhPipelineService {
         imageBackendId: config.imageBackendId,
         imageModel: config.imageModel,
         themeId: config.themeId,
+        lengthMode,
+        customMinCjk: config.customMinCjk,
+        customMaxCjk: config.customMaxCjk,
+        evidenceMode,
+        archetype,
+        experience: config.experience,
+        styleWeights: config.styleWeights,
+        styleVersion,
+        ruleDigest,
       },
     })
     if (config.sourceUrls.length > 0) this.deps.repo.addSourceUrls(project.id, config.sourceUrls)
     return project
+  }
+
+  /** 公开的写作风格预设清单（不含内部系统提示词与任何密钥）。 */
+  listPublicStyles(): { styles: GzhStylePublicInfo[]; upstream: UpstreamStyleMeta | null } {
+    return {
+      styles: listPublicStylePresets(),
+      upstream: readUpstreamStyleMeta(),
+    }
+  }
+
+  /**
+   * 切换写作风格并新建文章版本重写：
+   * - 强校验风格 ID（未知直接 400，绝不静默回退）
+   * - 乐观锁 expectedRevision（冲突返回 409）
+   * - clientRequestId 幂等防重
+   * - 保留旧版本正文、封面、排版主题与已同步草稿记录，新版本重新执行流水线并失效旧质检报告
+   */
+  restyleProject(projectId: string, input: GzhRestyleInput): GzhProjectRecord {
+    const project = this.requireProject(projectId)
+    const rawStyleId = typeof input?.styleId === 'string' ? input.styleId.trim() : ''
+    if (!rawStyleId || !isKnownStyleId(rawStyleId)) {
+      throw new GzhError(`不支持的写作风格「${rawStyleId || '空'}」`, 'PLAN_INVALID', 400)
+    }
+    const targetStyleId = (isCustomStyleId(rawStyleId) ? rawStyleId.toLowerCase() : rawStyleId) as GzhStyleId
+    if (isCustomStyleId(targetStyleId) && !this.deps.repo.getCustomStyle(targetStyleId)) {
+      throw new GzhError('所选自定义风格不存在或已删除', 'PLAN_INVALID', 400)
+    }
+
+    const clientReqId = typeof input.clientRequestId === 'string' && input.clientRequestId.trim()
+      ? input.clientRequestId.trim().slice(0, 80)
+      : null
+    if (clientReqId) {
+      const existingRev = this.deps.repo.findRevisionByClientRequestId(projectId, clientReqId)
+      if (existingRev) return this.requireProject(projectId)
+    }
+
+    if (input.expectedRevision !== project.currentRevision) {
+      throw new VersionConflictError('内容已被其他操作更新，请刷新后重试', input.expectedRevision, project.currentRevision)
+    }
+    if (project.status === 'generating') {
+      throw new GzhError('项目正在生成中，请暂停或等待完成后再切换风格重写', 'PLAN_INVALID', 409)
+    }
+
+    const validatedOpts = validateGzhCreateInput({
+      topic: project.config.topic || project.title || '重写',
+      sourceUrls: project.config.sourceUrls,
+      mode: project.config.mode,
+      styleId: targetStyleId,
+      generateImages: project.config.generateImages,
+      imageCount: project.config.imageCount,
+      coverMode: project.config.coverMode,
+      extraRequirement: project.config.extraRequirement,
+      reviewMode: project.config.reviewMode,
+      themeId: project.config.themeId,
+      lengthMode: input.lengthMode ?? project.config.lengthMode,
+      customMinCjk: input.customMinCjk ?? project.config.customMinCjk,
+      customMaxCjk: input.customMaxCjk ?? project.config.customMaxCjk,
+      evidenceMode: input.evidenceMode ?? project.config.evidenceMode,
+      archetype: input.archetype ?? project.config.archetype,
+      experience: input.experience ?? project.config.experience,
+      styleWeights: input.styleWeights ?? project.config.styleWeights,
+    })
+    if (!validatedOpts.ok || !validatedOpts.value) {
+      throw new GzhError(validatedOpts.error ?? '风格参数无效', 'PLAN_INVALID', 400)
+    }
+    const nextValidated = validatedOpts.value
+    let resolvedOptions: GzhResolvedStyleOptions | null = null
+    let nextStyleVersion: string | undefined
+    let nextRuleDigest: string | undefined
+    if (isDualStyleId(targetStyleId)) {
+      resolvedOptions = resolveDualStyleOptions({
+        styleId: targetStyleId,
+        lengthMode: nextValidated.lengthMode,
+        customMinCjk: nextValidated.customMinCjk,
+        customMaxCjk: nextValidated.customMaxCjk,
+        evidenceMode: nextValidated.evidenceMode,
+        archetype: nextValidated.archetype,
+        experience: nextValidated.experience,
+        styleWeights: nextValidated.styleWeights,
+      })
+      nextStyleVersion = resolvedOptions.styleVersion
+      nextRuleDigest = resolvedOptions.ruleDigest
+    }
+
+    const nextConfig = {
+      ...project.config,
+      styleId: targetStyleId,
+      lengthMode: resolvedOptions?.lengthMode ?? nextValidated.lengthMode,
+      customMinCjk: nextValidated.customMinCjk,
+      customMaxCjk: nextValidated.customMaxCjk,
+      evidenceMode: resolvedOptions?.evidenceMode ?? nextValidated.evidenceMode,
+      archetype: resolvedOptions?.archetype ?? nextValidated.archetype,
+      experience: nextValidated.experience,
+      styleWeights: nextValidated.styleWeights,
+      styleVersion: nextStyleVersion,
+      ruleDigest: nextRuleDigest,
+    }
+
+    const prevRev = this.deps.repo.getRevision(projectId, project.currentRevision)
+    const newRevision = this.deps.repo.bumpRevision(projectId)
+    this.deps.repo.updateProjectConfig(projectId, nextConfig)
+    // 在新版本记录 clientRequestId 与目标风格快照，同时保留旧版本不动；主题沿用已有排版主题（与写作风格正交）
+    if (prevRev) {
+      this.deps.repo.upsertRevision(projectId, newRevision, {
+        title: prevRev.title,
+        digest: prevRev.digest,
+        author: prevRev.author,
+        markdown: prevRev.markdown,
+        blocks: prevRev.blocks,
+        themeId: prevRev.themeId,
+        ruleVersion: nextStyleVersion ? `${targetStyleId}@${nextStyleVersion}` : RULE_VERSION,
+        humanized: false,
+        wordCount: prevRev.wordCount,
+        styleId: targetStyleId,
+        styleVersion: nextStyleVersion ?? null,
+        ruleDigest: nextRuleDigest ?? null,
+        resolvedOptions,
+        clientRequestId: clientReqId,
+      })
+    } else if (clientReqId) {
+      this.deps.repo.upsertRevision(projectId, newRevision, {
+        title: project.title || '待重写',
+        digest: '',
+        author: '拍片哥',
+        markdown: '',
+        blocks: [],
+        themeId: project.config.themeId ?? defaultThemeForStyle(targetStyleId),
+        ruleVersion: nextStyleVersion ? `${targetStyleId}@${nextStyleVersion}` : RULE_VERSION,
+        humanized: false,
+        wordCount: 0,
+        styleId: targetStyleId,
+        styleVersion: nextStyleVersion ?? null,
+        ruleDigest: nextRuleDigest ?? null,
+        resolvedOptions,
+        clientRequestId: clientReqId,
+      })
+    }
+
+    this.deps.repo.stalePendingSteps(projectId, newRevision)
+    const sources = this.deps.repo.listSources(projectId)
+    const hasRetrievedOrNoSources = sources.length === 0 || sources.some((s) => s.status === 'retrieved')
+    if (hasRetrievedOrNoSources) {
+      this.deps.repo.ensureStep(projectId, 'research', newRevision, 'skipped')
+      this.deps.repo.updateStep(projectId, 'research', newRevision, {
+        status: 'skipped',
+        output: { skipped: '切换风格复用既有素材', sourceCount: sources.length },
+      })
+    }
+    if (input.reuseImages === true) {
+      this.deps.repo.ensureStep(projectId, 'visuals', newRevision, 'skipped')
+      this.deps.repo.updateStep(projectId, 'visuals', newRevision, {
+        status: 'skipped',
+        output: { skipped: '切换风格复用既有配图' },
+      })
+    }
+
+    this.deps.repo.updateProject(projectId, {
+      status: 'generating',
+      currentDetail: `正在按新风格（${targetStyleId}）重写第 ${newRevision} 版…`,
+      errorCode: null,
+      errorMessage: null,
+    })
+    this.scheduleNext(this.requireProject(projectId))
+    return this.requireProject(projectId)
+  }
+
+  /**
+   * P1：同素材多风格一键对比生成（仅由用户显式发起，创建独立对比项目，不覆盖原稿，
+   * 明确返回预计模型调用次数供用户核对成本）。
+   */
+  compareStyles(projectId: string, input: GzhCompareStylesInput): GzhCompareStylesResult {
+    const sourceProject = this.requireProject(projectId)
+    const rawIds = Array.isArray(input?.styleIds) ? input.styleIds : []
+    const uniqueStyles: GzhStyleId[] = []
+    for (const raw of rawIds) {
+      if (typeof raw !== 'string') continue
+      const trimmed = raw.trim()
+      if (!isKnownStyleId(trimmed)) {
+        throw new GzhError(`对比列表包含不支持的风格「${trimmed}」`, 'PLAN_INVALID', 400)
+      }
+      const norm = (isCustomStyleId(trimmed) ? trimmed.toLowerCase() : trimmed) as GzhStyleId
+      if (!uniqueStyles.includes(norm)) uniqueStyles.push(norm)
+    }
+    if (uniqueStyles.length < 2 || uniqueStyles.length > 3) {
+      throw new GzhError('多风格对比需要选择 2 到 3 种不同风格', 'PLAN_INVALID', 400)
+    }
+
+    const sourceRows = this.deps.repo.listSources(projectId)
+    const hasRetrieved = sourceRows.some((s) => s.status === 'retrieved')
+    const created: GzhProjectRecord[] = []
+
+    for (const styleId of uniqueStyles) {
+      const styleLabel = isDualStyleId(styleId)
+        ? getDualStylePreset(styleId).displayName
+        : this.resolveStyleOf(styleId).name
+      const child = this.createProject({
+        topic: sourceProject.config.topic || sourceProject.title,
+        sourceUrls: hasRetrieved ? [] : sourceProject.config.sourceUrls,
+        mode: sourceProject.config.mode,
+        styleId,
+        generateImages: input.generateImages ?? false,
+        imageCount: sourceProject.config.imageCount,
+        coverMode: input.generateImages ? sourceProject.config.coverMode : 'none',
+        extraRequirement: [sourceProject.config.extraRequirement, `同素材多风格对比（来源项目：${sourceProject.title}，风格：${styleLabel}）`]
+          .filter(Boolean)
+          .join('\n'),
+        reviewMode: 'auto',
+        textBackendId: input.textBackendId ?? sourceProject.config.textBackendId,
+        textModel: sourceProject.config.textModel,
+        imageBackendId: sourceProject.config.imageBackendId,
+        imageModel: sourceProject.config.imageModel,
+        lengthMode: input.lengthMode ?? sourceProject.config.lengthMode,
+        customMinCjk: input.customMinCjk ?? sourceProject.config.customMinCjk,
+        customMaxCjk: input.customMaxCjk ?? sourceProject.config.customMaxCjk,
+        evidenceMode: input.evidenceMode ?? sourceProject.config.evidenceMode,
+        archetype: input.archetype ?? sourceProject.config.archetype,
+        experience: input.experience ?? sourceProject.config.experience,
+      })
+      if (hasRetrieved) {
+        this.deps.repo.cloneSourcesToProject(projectId, child.id)
+        this.deps.repo.ensureStep(child.id, 'research', child.currentRevision, 'skipped')
+        this.deps.repo.updateStep(child.id, 'research', child.currentRevision, {
+          status: 'skipped',
+          output: { skipped: '复用原项目已抓取素材', sourceCount: sourceRows.length },
+        })
+      }
+      this.deps.repo.updateProject(child.id, {
+        title: `[${styleLabel}] ${(sourceProject.title || sourceProject.config.topic).slice(0, 24)}`,
+        status: 'generating',
+        currentDetail: `多风格对比（${styleLabel}）排队中…`,
+      })
+      this.scheduleNext(this.requireProject(child.id))
+      created.push(this.requireProject(child.id))
+    }
+
+    return {
+      sourceProjectId: projectId,
+      estimatedModelCalls: uniqueStyles.length * 4,
+      projects: created,
+    }
   }
 
   // ---------- 生命周期 ----------
@@ -344,16 +631,32 @@ export class GzhPipelineService {
     const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
     if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
     const html = renderArticleHtml({ theme: this.resolveThemeOf(revision.themeId), themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
-    const style = this.resolveStyleOf(project.config.styleId)
-    const report = runQualityValidation({
-      title: revision.title,
-      blocks: revision.blocks,
-      styleId: project.config.styleId,
-      cjkWindow: { min: style.minCjk, max: style.maxCjk },
-      themeHtml: html,
-      imageCount: countImageBlocks(revision.blocks),
-      ruleVersion: RULE_VERSION,
-    })
+    let report: GzhQualityReport
+    if (isDualStyleId(project.config.styleId)) {
+      const options = revision.resolvedOptions ?? resolveDualStyleOptions(project.config)
+      const sources = this.deps.repo.listSources(projectId).filter((s) => s.status === 'retrieved')
+      report = await runDualStyleValidation({
+        title: revision.title,
+        markdown: revision.markdown,
+        blocks: revision.blocks,
+        options,
+        sources,
+        topicText: project.config.topic,
+        themeHtml: html,
+        imageCount: countImageBlocks(revision.blocks),
+      })
+    } else {
+      const style = this.resolveStyleOf(project.config.styleId)
+      report = runQualityValidation({
+        title: revision.title,
+        blocks: revision.blocks,
+        styleId: project.config.styleId,
+        cjkWindow: { min: style.minCjk, max: style.maxCjk },
+        themeHtml: html,
+        imageCount: countImageBlocks(revision.blocks),
+        ruleVersion: RULE_VERSION,
+      })
+    }
     this.deps.repo.saveQualityReport(projectId, project.currentRevision, report)
     this.deps.repo.updateProject(projectId, {
       status: report.passed ? 'ready' : 'needs_attention',
@@ -373,7 +676,10 @@ export class GzhPipelineService {
     const entries: Array<{ name: string; data: Uint8Array }> = []
     const encoder = new TextEncoder()
 
-    entries.push({ name: 'article.md', data: encoder.encode(`# ${revision.title}\n\n${revision.digest ? `> ${revision.digest}\n\n` : ''}${blocksToMarkdown(revision.blocks)}\n`) })
+    const mdContent = `# ${revision.title}\n\n${revision.digest ? `> ${revision.digest}\n\n` : ''}${blocksToMarkdown(revision.blocks)}\n`
+    entries.push({ name: 'article.md', data: encoder.encode(mdContent) })
+    const plainTxt = `${revision.title}\n\n${revision.digest ? `${revision.digest}\n\n` : ''}${blocksToPlainText(revision.blocks)}\n`
+    entries.push({ name: 'article.txt', data: encoder.encode(plainTxt) })
     const html = renderArticleHtml({
       theme: this.resolveThemeOf(revision.themeId),
       themeId: revision.themeId,
@@ -383,6 +689,20 @@ export class GzhPipelineService {
       author: revision.author,
     })
     entries.push({ name: 'article.html', data: encoder.encode(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(revision.title)}</title></head><body style="max-width:720px;margin:0 auto;padding:16px;">${html}</body></html>`) })
+
+    const topicStep = this.latestSucceededStep(projectId, 'topic', project.currentRevision)
+      ?? this.latestSucceededStepAnyRevision(projectId, 'topic')
+    const titleCandidates = titlesFromOutput(topicStep)
+    const titlesTxt = titleCandidates.length > 0
+      ? titleCandidates.map((t, idx) => `${idx + 1}. ${t.title}${t.angle ? ` [${t.angle}]` : ''}${t.reason ? ` — ${t.reason}` : ''}`).join('\n') + '\n'
+      : `1. ${revision.title}\n`
+    entries.push({ name: 'titles.txt', data: encoder.encode(titlesTxt) })
+
+    const sources = this.deps.repo.listSources(projectId)
+    const sourcesMd = sources.length > 0
+      ? `# 参考来源\n\n` + sources.map((s, idx) => `- [S${idx + 1}] ${s.title || s.url} (${s.url})${s.license ? ` · 许可：${s.license}` : ''}${s.retrievedAt ? ` · 抓取：${s.retrievedAt}` : ''}`).join('\n') + '\n'
+      : '# 参考来源\n\n（本次创作基于用户直接输入的主题与素材）\n'
+    entries.push({ name: 'sources.md', data: encoder.encode(sourcesMd) })
 
     let imageIndex = 0
     for (const block of revision.blocks) {
@@ -399,7 +719,30 @@ export class GzhPipelineService {
       }
     }
     const report = this.deps.repo.getQualityReport(projectId, project.currentRevision)
-    if (report) entries.push({ name: '质检报告.json', data: encoder.encode(JSON.stringify(report, null, 2)) })
+    if (report) {
+      const reportJson = JSON.stringify(report, null, 2)
+      entries.push({ name: '质检报告.json', data: encoder.encode(reportJson) })
+      entries.push({ name: 'quality-report.json', data: encoder.encode(reportJson) })
+    }
+
+    const manifest = {
+      kind: 'gzh-article-bundle',
+      projectId: project.id,
+      revision: revision.revision,
+      styleId: revision.styleId ?? project.config.styleId,
+      styleVersion: revision.styleVersion ?? project.config.styleVersion ?? null,
+      ruleDigest: revision.ruleDigest ?? project.config.ruleDigest ?? null,
+      themeId: revision.themeId,
+      evidenceMode: project.config.evidenceMode ?? 'source-based',
+      lengthMode: project.config.lengthMode ?? 'standard',
+      exportedAt: new Date().toISOString(),
+      files: entries.map((entry) => ({
+        name: entry.name,
+        bytes: entry.data.byteLength,
+        sha256: createHash('sha256').update(entry.data).digest('hex'),
+      })),
+    }
+    entries.push({ name: 'manifest.json', data: encoder.encode(JSON.stringify(manifest, null, 2)) })
 
     const result = this.deps.exports.exportZip(`gzh-${project.title}`, entries)
     return { id: result.id, fileName: result.fileName, relativePath: result.relativePath, sizeBytes: result.sizeBytes }
@@ -1336,8 +1679,19 @@ export class GzhPipelineService {
     })
   }
 
-  /** 解析风格定义：内置按表查；自定义从仓库读，被删除时给可操作错误。 */
+  /** 解析风格定义：双风格预设优先；内置按表查；自定义从仓库读，被删除时给可操作错误。 */
   private resolveStyleOf(styleId: GzhStyleId): GzhStyleDefinition {
+    if (isDualStyleId(styleId)) {
+      const preset = getDualStylePreset(styleId)
+      return {
+        id: preset.id,
+        name: preset.displayName,
+        description: preset.description,
+        minCjk: preset.lengthProfiles.standard.minCjk,
+        maxCjk: preset.lengthProfiles.standard.maxCjk,
+        guidance: preset.tagline,
+      }
+    }
     if (!isCustomStyleId(styleId)) return styleDefinitionOf(styleId)
     const profile = this.deps.repo.getCustomStyle(styleId)
     if (!profile) {
@@ -1353,21 +1707,31 @@ export class GzhPipelineService {
     } catch {
       resolution = null
     }
+    const presets = listPublicStylePresets()
     return {
       textOk: Boolean(resolution),
       textMode: resolution?.mode ?? null,
       textModel: resolution?.model ?? '',
       imageBackends: GzhVisualService.describeBackends(this.deps.settings.listBackends()),
       styles: [
-        ...STYLE_DEFINITIONS.map((style) => ({
-          id: style.id, name: style.name, description: style.description,
-          minCjk: style.minCjk, maxCjk: style.maxCjk,
+        ...presets.map((preset) => ({
+          id: preset.id,
+          name: preset.name,
+          description: preset.description,
+          minCjk: preset.minCjk,
+          maxCjk: preset.maxCjk,
+          tagline: preset.tagline,
+          attribution: preset.attribution,
+          styleVersion: preset.styleVersion,
+          lengthProfiles: preset.lengthProfiles,
+          isDualStyle: preset.isDualStyle,
         })),
         ...this.deps.repo.listCustomStyles().map((style) => ({
           id: style.id, name: `${style.name}（自定义）`, description: style.description,
           minCjk: style.minCjk, maxCjk: style.maxCjk,
         })),
       ],
+      stylePresets: presets,
       themes: this.listThemes().map((theme) => ({ id: theme.id, name: theme.isCustom ? `${theme.name}（自定义）` : theme.name, isCustom: theme.isCustom, tokens: theme.tokens })),
       prefs: this.deps.repo.listProjects('', undefined, 1, 0)[0]?.config ?? null,
     }
@@ -1474,6 +1838,8 @@ export class GzhPipelineService {
     const { repo } = this.deps
     const config = project.config
     const style = this.resolveStyleOf(config.styleId)
+    const dualOptions = isDualStyleId(config.styleId) ? resolveDualStyleOptions(config) : null
+    const systemPrompt = dualOptions ? DUAL_STYLE_SYSTEM_PROMPT : SAFETY_SYSTEM
     const backend = () => resolveGzhTextBackend(this.deps, config.textBackendId, config.textModel)
 
     switch (step) {
@@ -1503,14 +1869,25 @@ export class GzhPipelineService {
       }
       case 'topic': {
         const sources = repo.listSources(project.id).filter((source) => source.status === 'retrieved')
-        const prompt = buildTopicPrompt({
-          topic: config.topic, sources, style, mode: config.mode, extraRequirement: config.extraRequirement,
-        })
-        let parsed = parseTopicResult(await runGzhTextPrompt(this.deps, backend(), { system: SAFETY_SYSTEM, user: prompt }, signal))
-        if (!parsed) parsed = parseTopicResult(await runGzhTextPrompt(this.deps, backend(), { system: SAFETY_SYSTEM, user: prompt }, signal))
+        const prompt = dualOptions
+          ? buildDualTopicPrompt({
+              topic: config.topic,
+              sources,
+              options: dualOptions,
+              extraRequirement: config.extraRequirement,
+            })
+          : buildTopicPrompt({
+              topic: config.topic, sources, style, mode: config.mode, extraRequirement: config.extraRequirement,
+            })
+        let parsed = parseTopicResult(await runGzhTextPrompt(this.deps, backend(), { system: systemPrompt, user: prompt }, signal))
+        if (!parsed) parsed = parseTopicResult(await runGzhTextPrompt(this.deps, backend(), { system: systemPrompt, user: prompt }, signal))
         if (!parsed) throw new GzhError('选题结果无法解析为有效内容，请重试', 'QUALITY_BLOCKED', 502)
-        const titles = parsed.titles.map((candidate) => ({ ...candidate, score: scoreTitle4Dim(candidate.title).score }))
-        const best = [...titles].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
+        const titles = dualOptions
+          ? parsed.titles.map((candidate) => ({ ...candidate, score: null }))
+          : parsed.titles.map((candidate) => ({ ...candidate, score: scoreTitle4Dim(candidate.title).score }))
+        const best = dualOptions
+          ? titles[0]
+          : [...titles].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
         const output: TopicStepOutput = { topic: parsed.topic, angle: parsed.angle, titles, chosenTitle: best.title }
         return output as unknown as Record<string, unknown>
       }
@@ -1519,14 +1896,26 @@ export class GzhPipelineService {
         const topicOut = topicStep?.output as unknown as TopicStepOutput | undefined
         const chosenTitle = project.title.trim() || topicOut?.chosenTitle || '未命名文章'
         const sources = repo.listSources(project.id).filter((source) => source.status === 'retrieved')
-        const prompt = buildOutlinePrompt({
-          topic: topicOut?.topic ?? config.topic, angle: topicOut?.angle ?? '',
-          chosenTitle, sources, topicText: config.topic, style, mode: config.mode,
-          generateImages: config.generateImages, imageCount: config.imageCount,
-          extraRequirement: config.extraRequirement,
-        })
-        let outline = parseOutlineResult(await runGzhTextPrompt(this.deps, backend(), { system: SAFETY_SYSTEM, user: prompt }, signal))
-        if (!outline) outline = parseOutlineResult(await runGzhTextPrompt(this.deps, backend(), { system: SAFETY_SYSTEM, user: prompt }, signal))
+        const prompt = dualOptions
+          ? buildDualOutlinePrompt({
+              topic: topicOut?.topic ?? config.topic,
+              angle: topicOut?.angle ?? '',
+              chosenTitle,
+              topicText: config.topic,
+              sources,
+              options: dualOptions,
+              generateImages: config.generateImages,
+              imageCount: config.imageCount,
+              extraRequirement: config.extraRequirement,
+            })
+          : buildOutlinePrompt({
+              topic: topicOut?.topic ?? config.topic, angle: topicOut?.angle ?? '',
+              chosenTitle, sources, topicText: config.topic, style, mode: config.mode,
+              generateImages: config.generateImages, imageCount: config.imageCount,
+              extraRequirement: config.extraRequirement,
+            })
+        let outline = parseOutlineResult(await runGzhTextPrompt(this.deps, backend(), { system: systemPrompt, user: prompt }, signal))
+        if (!outline) outline = parseOutlineResult(await runGzhTextPrompt(this.deps, backend(), { system: systemPrompt, user: prompt }, signal))
         if (!outline) throw new GzhError('大纲结果无法解析为有效内容，请重试', 'QUALITY_BLOCKED', 502)
         repo.replaceFacts(project.id, outline.facts)
         repo.updateProject(project.id, { title: chosenTitle })
@@ -1536,30 +1925,58 @@ export class GzhPipelineService {
         const outline = outlineFromOutput(this.latestSucceededStep(project.id, 'outline', inputRevision))
         if (!outline) throw new GzhError('大纲尚未生成，无法撰写正文', 'PLAN_INVALID', 409)
         const sources = repo.listSources(project.id).filter((source) => source.status === 'retrieved')
-        const prompt = buildWritePrompt({
-          title: project.title, outline, sources, style, mode: config.mode, extraRequirement: config.extraRequirement,
-        })
-        const raw = await runGzhTextPrompt(this.deps, backend(), { system: SAFETY_SYSTEM, user: prompt }, signal)
+        const prompt = dualOptions
+          ? buildDualWritePrompt({
+              title: project.title,
+              outline,
+              sources,
+              topicText: config.topic,
+              options: dualOptions,
+              extraRequirement: config.extraRequirement,
+            })
+          : buildWritePrompt({
+              title: project.title, outline, sources, style, mode: config.mode, extraRequirement: config.extraRequirement,
+            })
+        const raw = await runGzhTextPrompt(this.deps, backend(), { system: systemPrompt, user: prompt }, signal)
         const markdown = cleanMarkdown(raw)
         const blocks = markdownToBlocks(markdown)
         const cjk = countCjk(blocksToPlainText(blocks))
-        if (blocks.length < 3 || cjk < Math.max(80, Math.floor(style.minCjk * 0.3))) {
+        const minThreshold = dualOptions ? Math.max(80, Math.floor(dualOptions.minCjk * 0.3)) : Math.max(80, Math.floor(style.minCjk * 0.3))
+        if (blocks.length < 3 || cjk < minThreshold) {
           throw new GzhError('正文生成结果过短或为空，已阻断（避免发布空文）', 'QUALITY_BLOCKED', 502)
         }
+        const existingRev = repo.getRevision(project.id, inputRevision)
         repo.upsertRevision(project.id, inputRevision, {
-          title: project.title, digest: outline.summary, author: '拍片哥',
-          markdown, blocks, themeId: config.themeId ?? defaultThemeForStyle(config.styleId),
-          ruleVersion: RULE_VERSION, humanized: false, wordCount: cjk,
+          title: project.title,
+          digest: outline.summary,
+          author: existingRev?.author ?? '拍片哥',
+          markdown,
+          blocks,
+          themeId: existingRev?.themeId ?? config.themeId ?? defaultThemeForStyle(config.styleId),
+          ruleVersion: dualOptions ? `${dualOptions.styleId}@${dualOptions.styleVersion}` : RULE_VERSION,
+          humanized: false,
+          wordCount: cjk,
+          styleId: config.styleId,
+          styleVersion: dualOptions?.styleVersion ?? null,
+          ruleDigest: dualOptions?.ruleDigest ?? null,
+          resolvedOptions: dualOptions,
         })
         repo.updateProject(project.id, { wordCount: cjk })
-        return { wordCount: cjk, blockCount: blocks.length }
+        return { wordCount: cjk, blockCount: blocks.length, styleId: config.styleId }
       }
       case 'humanize': {
         const revision = repo.getRevision(project.id, inputRevision)
         if (!revision) throw new GzhError('正文版本不存在', 'PLAN_INVALID', 409)
         const facts = repo.listFacts(project.id)
-        const prompt = buildHumanizePrompt({ title: revision.title, markdown: revision.markdown, style, facts })
-        const raw = await runGzhTextPrompt(this.deps, backend(), { system: SAFETY_SYSTEM, user: prompt }, signal)
+        const prompt = dualOptions
+          ? buildDualRevisePrompt({
+              title: revision.title,
+              markdown: revision.markdown,
+              facts,
+              options: dualOptions,
+            })
+          : buildHumanizePrompt({ title: revision.title, markdown: revision.markdown, style, facts })
+        const raw = await runGzhTextPrompt(this.deps, backend(), { system: systemPrompt, user: prompt }, signal)
         const markdown = cleanMarkdown(raw)
         const blocks = markdownToBlocks(markdown)
         const cjk = countCjk(blocksToPlainText(blocks))
@@ -1570,11 +1987,16 @@ export class GzhPipelineService {
         return { humanized: false, wordCount: revision.wordCount, keptOriginal: true, note: '润色结果与原稿差异过大，保留初稿' }
       }
       case 'visuals': {
+        const sanitizeCoverTopic = (rawTitle: string) => (
+          config.styleId === 'khazix-paipiange'
+            ? rawTitle.replace(/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+/g, '开源工具')
+            : rawTitle
+        )
         if (!config.generateImages) {
           if (config.coverMode === 'generate') {
             try {
               const cover = await this.visuals.generateCover({
-                prompt: `公众号封面插画：${project.title || config.topic}。居中构图、干净背景、无文字水印。`,
+                prompt: `公众号封面插画：${sanitizeCoverTopic(project.title || config.topic)}。居中构图、干净背景、无文字水印。`,
                 backendId: config.imageBackendId,
                 model: config.imageModel,
                 signal,
@@ -1615,7 +2037,7 @@ export class GzhPipelineService {
         if (config.coverMode === 'generate') {
           try {
             const cover = await this.visuals.generateCover({
-              prompt: `公众号封面插画：${outline?.topic ?? project.title}。居中构图、干净背景、无文字水印。`,
+              prompt: `公众号封面插画：${sanitizeCoverTopic(outline?.topic ?? project.title)}。居中构图、干净背景、无文字水印。`,
               backendId: config.imageBackendId,
               model: config.imageModel,
               signal,
@@ -1654,17 +2076,80 @@ export class GzhPipelineService {
         return { html, wordCount: revision.wordCount, blockCount: blocks.length, themeId: revision.themeId }
       }
       case 'validate': {
-        const revision = repo.getRevision(project.id, inputRevision)
+        let revision = repo.getRevision(project.id, inputRevision)
         if (!revision) throw new GzhError('正文版本不存在', 'PLAN_INVALID', 409)
         const renderStep = this.latestSucceededStep(project.id, 'render', inputRevision)
-        const themeHtml = typeof renderStep?.output?.html === 'string' ? renderStep.output.html : undefined
-        const report = runQualityValidation({
-          title: revision.title, blocks: revision.blocks, styleId: config.styleId,
-          cjkWindow: { min: style.minCjk, max: style.maxCjk },
-          themeHtml, imageCount: countImageBlocks(revision.blocks), ruleVersion: RULE_VERSION,
-        })
+        let themeHtml = typeof renderStep?.output?.html === 'string' ? renderStep.output.html : undefined
+        let report: GzhQualityReport
+        let autoReviseRounds = 0
+        if (dualOptions) {
+          const sources = repo.listSources(project.id).filter((s) => s.status === 'retrieved')
+          const facts = repo.listFacts(project.id)
+          report = await runDualStyleValidation({
+            title: revision.title,
+            markdown: revision.markdown,
+            blocks: revision.blocks,
+            options: dualOptions,
+            sources,
+            topicText: config.topic,
+            themeHtml,
+            imageCount: countImageBlocks(revision.blocks),
+          })
+          // 有上限自动返修（最多 2 轮，仅当存在阻塞性 blocker 问题时触发，绝不无限循环）
+          while (report.hardFails > 0 && autoReviseRounds < MAX_AUTO_REVISE_ROUNDS) {
+            let textBackend: ReturnType<typeof resolveGzhTextBackend> | null = null
+            try { textBackend = backend() } catch { textBackend = null }
+            if (!textBackend) break
+            autoReviseRounds += 1
+            const revisePrompt = buildDualRevisePrompt({
+              title: revision.title,
+              markdown: revision.markdown,
+              facts,
+              options: dualOptions,
+              issues: report.issues,
+            })
+            const rawFixed = await runGzhTextPrompt(this.deps, textBackend, { system: systemPrompt, user: revisePrompt }, signal)
+            const fixedMd = cleanMarkdown(rawFixed)
+            const fixedBlocks = markdownToBlocks(fixedMd)
+            const fixedCjk = countCjk(blocksToPlainText(fixedBlocks))
+            if (fixedBlocks.length < 3 || fixedCjk < Math.max(80, Math.floor(dualOptions.minCjk * 0.3))) break
+            repo.upsertRevision(project.id, inputRevision, {
+              ...revision,
+              markdown: fixedMd,
+              blocks: fixedBlocks,
+              humanized: true,
+              wordCount: fixedCjk,
+            })
+            repo.updateProject(project.id, { wordCount: fixedCjk })
+            revision = repo.getRevision(project.id, inputRevision) ?? revision
+            themeHtml = renderArticleHtml({
+              theme: this.resolveThemeOf(revision.themeId),
+              themeId: revision.themeId,
+              blocks: revision.blocks,
+              inlineImageTokens: true,
+              title: revision.title,
+              author: revision.author,
+            })
+            report = await runDualStyleValidation({
+              title: revision.title,
+              markdown: revision.markdown,
+              blocks: revision.blocks,
+              options: dualOptions,
+              sources,
+              topicText: config.topic,
+              themeHtml,
+              imageCount: countImageBlocks(revision.blocks),
+            })
+          }
+        } else {
+          report = runQualityValidation({
+            title: revision.title, blocks: revision.blocks, styleId: config.styleId,
+            cjkWindow: { min: style.minCjk, max: style.maxCjk },
+            themeHtml, imageCount: countImageBlocks(revision.blocks), ruleVersion: RULE_VERSION,
+          })
+        }
         repo.saveQualityReport(project.id, inputRevision, report)
-        return { passed: report.passed, hardFails: report.hardFails, warnings: report.warnings, checkCount: report.checks.length }
+        return { passed: report.passed, hardFails: report.hardFails, warnings: report.warnings, checkCount: report.checks.length, autoReviseRounds }
       }
       case 'finalize': {
         const revision = repo.getRevision(project.id, inputRevision)

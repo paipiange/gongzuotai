@@ -1,9 +1,37 @@
-import type { GzhCoverMode, GzhCreateInput, GzhMode, GzhReviewMode, GzhStyleId, GzhThemeId, GzhThemeTokens } from './types'
+import type {
+  GzhArchetype,
+  GzhCoverMode,
+  GzhCreateInput,
+  GzhEvidenceMode,
+  GzhExperienceInput,
+  GzhLengthMode,
+  GzhMode,
+  GzhReviewMode,
+  GzhStyleId,
+  GzhStyleWeightConfig,
+  GzhThemeId,
+  GzhThemeTokens,
+} from './types'
 
-export const GZH_STYLE_IDS: GzhStyleId[] = ['paipiange', 'olive', 'brief', 'tool_review', 'deep']
+export const GZH_STYLE_IDS: GzhStyleId[] = [
+  'paipiange',
+  'olive',
+  'brief',
+  'tool_review',
+  'deep',
+  'khazix',
+  'khazix-paipiange',
+]
+export const GZH_LENGTH_MODES: GzhLengthMode[] = ['quick', 'standard', 'deep', 'custom']
+export const GZH_EVIDENCE_MODES: GzhEvidenceMode[] = ['source-based', 'hands-on']
+export const GZH_ARCHETYPES: GzhArchetype[] = ['investigation', 'product-review', 'phenomenon', 'tool-share', 'methodology']
 export const GZH_MODES: GzhMode[] = ['simple', 'professional']
 export const GZH_REVIEW_MODES: GzhReviewMode[] = ['auto', 'manual']
 export const GZH_COVER_MODES: GzhCoverMode[] = ['generate', 'first-image', 'none']
+
+export function isKnownStyleId(value: string): value is GzhStyleId {
+  return GZH_STYLE_IDS.includes(value as GzhStyleId) || isCustomStyleId(value)
+}
 
 /** 自定义风格 id 规则：custom: 前缀 + 小写 UUID。 */
 export const GZH_CUSTOM_STYLE_RE = /^custom:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -194,11 +222,12 @@ export function validateGzhCreateInput(raw: unknown): GzhValidationResult {
 
   const mode: GzhMode = body.mode === 'professional' ? 'professional' : 'simple'
   const rawStyleId = str(body.styleId)
-  const styleId: GzhStyleId = GZH_STYLE_IDS.includes(rawStyleId as GzhStyleId)
-    ? rawStyleId as GzhStyleId
-    : isCustomStyleId(rawStyleId)
-      ? rawStyleId.toLowerCase() as GzhStyleId
-      : 'paipiange'
+  if (rawStyleId && !isKnownStyleId(rawStyleId)) {
+    return { ok: false, error: `不支持的写作风格「${rawStyleId}」` }
+  }
+  const styleId: GzhStyleId = rawStyleId
+    ? (isCustomStyleId(rawStyleId) ? rawStyleId.toLowerCase() as GzhStyleId : rawStyleId as GzhStyleId)
+    : 'paipiange'
   const reviewMode: GzhReviewMode = str(body.reviewMode) === 'manual' ? 'manual' : 'auto'
   const coverMode: GzhCoverMode = GZH_COVER_MODES.includes(str(body.coverMode) as GzhCoverMode)
     ? str(body.coverMode) as GzhCoverMode
@@ -215,6 +244,73 @@ export function validateGzhCreateInput(raw: unknown): GzhValidationResult {
     : (GZH_BUILTIN_THEME_IDS as string[]).includes(rawThemeId)
       ? rawThemeId as GzhThemeId
       : undefined
+
+  const rawLengthMode = str(body.lengthMode)
+  if (rawLengthMode && !GZH_LENGTH_MODES.includes(rawLengthMode as GzhLengthMode)) {
+    return { ok: false, error: `不支持的篇幅档位「${rawLengthMode}」` }
+  }
+  const lengthMode = (rawLengthMode || undefined) as GzhLengthMode | undefined
+
+  let customMinCjk: number | undefined
+  let customMaxCjk: number | undefined
+  if (lengthMode === 'custom' || body.customMinCjk !== undefined || body.customMaxCjk !== undefined) {
+    const minVal = body.customMinCjk !== undefined ? Math.round(Number(body.customMinCjk)) : undefined
+    const maxVal = body.customMaxCjk !== undefined ? Math.round(Number(body.customMaxCjk)) : undefined
+    if (lengthMode === 'custom') {
+      if (minVal === undefined || maxVal === undefined || !Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+        return { ok: false, error: '自定义字数模式需要填写有效的最小字数与最大字数' }
+      }
+      if (minVal < 200 || maxVal > 12000 || minVal > maxVal) {
+        return { ok: false, error: '自定义字数区间需在 200~12000 字内且下限不大于上限' }
+      }
+      customMinCjk = minVal
+      customMaxCjk = maxVal
+    } else {
+      if (minVal !== undefined && Number.isFinite(minVal) && minVal >= 200 && minVal <= 12000) customMinCjk = minVal
+      if (maxVal !== undefined && Number.isFinite(maxVal) && maxVal >= 200 && maxVal <= 12000) customMaxCjk = maxVal
+      if (customMinCjk !== undefined && customMaxCjk !== undefined && customMinCjk > customMaxCjk) {
+        return { ok: false, error: '自定义字数下限不能大于上限' }
+      }
+    }
+  }
+
+  const rawEvidenceMode = str(body.evidenceMode)
+  if (rawEvidenceMode && !GZH_EVIDENCE_MODES.includes(rawEvidenceMode as GzhEvidenceMode)) {
+    return { ok: false, error: `不支持的证据模式「${rawEvidenceMode}」` }
+  }
+  const evidenceMode = (rawEvidenceMode || undefined) as GzhEvidenceMode | undefined
+
+  const rawArchetype = str(body.archetype)
+  if (rawArchetype && !GZH_ARCHETYPES.includes(rawArchetype as GzhArchetype)) {
+    return { ok: false, error: `不支持的文章原型「${rawArchetype}」` }
+  }
+  const archetype = (rawArchetype || undefined) as GzhArchetype | undefined
+
+  let experience: GzhExperienceInput | undefined
+  if (body.experience && typeof body.experience === 'object' && !Array.isArray(body.experience)) {
+    const expObj = body.experience as Record<string, unknown>
+    const cleaned: GzhExperienceInput = {}
+    for (const key of ['device', 'version', 'steps', 'metrics', 'limitations', 'viewpoint'] as const) {
+      const val = str(expObj[key]).slice(0, 600)
+      if (val) cleaned[key] = val
+    }
+    if (Object.keys(cleaned).length > 0) experience = cleaned
+  }
+
+  let styleWeights: GzhStyleWeightConfig | undefined
+  if (body.styleWeights && typeof body.styleWeights === 'object' && !Array.isArray(body.styleWeights)) {
+    const wObj = body.styleWeights as Record<string, unknown>
+    const cleaned: GzhStyleWeightConfig = {}
+    for (const key of ['narrative', 'utility', 'brevity', 'depth'] as const) {
+      if (wObj[key] === undefined) continue
+      const num = Math.round(Number(wObj[key]))
+      if (!Number.isFinite(num) || num < 0 || num > 100) {
+        return { ok: false, error: `风格权重「${key}」需为 0~100 的整数` }
+      }
+      cleaned[key] = num
+    }
+    if (Object.keys(cleaned).length > 0) styleWeights = cleaned
+  }
 
   return {
     ok: true,
@@ -233,6 +329,13 @@ export function validateGzhCreateInput(raw: unknown): GzhValidationResult {
       imageBackendId: str(body.imageBackendId) || undefined,
       imageModel: str(body.imageModel) || undefined,
       themeId,
+      lengthMode,
+      customMinCjk,
+      customMaxCjk,
+      evidenceMode,
+      archetype,
+      experience,
+      styleWeights,
       idempotencyKey: str(body.idempotencyKey) || undefined,
     },
   }
