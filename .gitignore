@@ -15,6 +15,7 @@ uploads/
 backups/
 .artifacts/
 .workbuddy/
+.cache/
 .DS_Store
 Thumbs.db
 

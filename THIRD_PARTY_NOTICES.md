@@ -50,13 +50,21 @@
 
 两者均为 OFL-1.1，可免费用于商业与非商业视频分发。完整声明见 `src/host/videoEngine/packages/shared/fonts/LICENSES.md`。
 
-### 4. 可选 StoryDiffusion 推理集成（Apache-2.0）
+### 4. vendored gzh-article-pipeline 规则文件（MIT）
+
+本仓库的 `engines/gzh-pipeline/` 为从 [gzh-article-pipeline](https://github.com/lukaizj/gzh-article-pipeline)（MIT，Copyright (c) 2026 lukaizj）固化的上游规则文件（选题/写作/视觉/爆款/流量变现参考手册与 `validate_article.py` 质检脚本），固定于 commit `bb598b8153fa0b531cf64d4de6f31c4bda7435b0`。公众号创作工坊的提示词口径与 9 项质检规则移植自这些文件。
+
+- 上游 LICENSE 原文随目录保留在 `engines/gzh-pipeline/LICENSE`。
+- 同步受 `engines/gzh-pipeline/upstream.json` 允许名单与 SHA-256 manifest 约束（`pnpm sync:gzh-pipeline`，默认 dry-run，`--apply` 才落地，运行时绝不静默从 main 下载）。
+- 该目录仅作为规则参考被 TypeScript 移植实现引用，构建产物不包含上游 Python 脚本。
+
+### 5. 可选 StoryDiffusion 推理集成（Apache-2.0）
 
 `engines/storydiffusion/` 面向 [HVision-NKU/StoryDiffusion](https://github.com/HVision-NKU/StoryDiffusion)（Apache-2.0）提供可选的独立 Python HTTP Worker 适配，详见 `engines/storydiffusion/NOTICE` 与 `engines/storydiffusion/README.md`。
 - 本仓库不内置、也不随 npm 包分发上游模型权重或 PyTorch 运行时。
 - 上游代码为 Apache-2.0 不代表第三方基础模型（如 SDXL、PhotoMaker 或自定义 LoRA）均可无条件商用，使用前请分别核验对应模型与服务商许可条款。
 
-### 5. 许可证文本
+### 6. 许可证文本
 
 各依赖的完整许可证文本位于 `node_modules/<包名>/LICENSE*`。分发二进制或再发布时，请保留上述许可证及其版权声明。
 
