@@ -1,5 +1,7 @@
-import { ArrowRight, CaretRight, FileText, Shuffle, Sparkle } from '@phosphor-icons/react'
+import { ArrowRight, ArrowSquareOut, CaretRight, CopySimple, FileText, GithubLogo, Shuffle, Sparkle } from '@phosphor-icons/react'
 import { useMemo } from 'react'
+
+const HOME_GITHUB_REPO_URL = 'https://github.com/paipiange/gongzuotai'
 import { categoryPills, inspirations, quickActions, type PageId, type QuickAction, type StudioId } from './data'
 import type { CreationRecord } from './workspaceStore'
 import { assetUrl } from './hostClient'
@@ -91,6 +93,19 @@ export function HomePage({
     return quickActions.filter((item) => item.category === activeCategory)
   }, [activeCategory])
 
+  const openGithubRepo = () => {
+    window.open(HOME_GITHUB_REPO_URL, '_blank', 'noopener,noreferrer')
+  }
+
+  const copyGithubRepo = async () => {
+    try {
+      await navigator.clipboard.writeText(HOME_GITHUB_REPO_URL)
+      onToast(`已复制仓库地址：${HOME_GITHUB_REPO_URL}`, 'success')
+    } catch {
+      onToast('复制失败，请点击打开仓库后从地址栏复制', 'warning')
+    }
+  }
+
   return (
     <div className="pa-home">
       <div className="pa-home__hero-grid">
@@ -98,7 +113,21 @@ export function HomePage({
           onStart={() => onOpenStudio('article')}
           images={carouselImages}
           intervalMs={carouselIntervalMs}
-          secondaryAction={<HomeUpdateButton onToast={onToast} />}
+          secondaryAction={
+            <>
+              <HomeUpdateButton onToast={onToast} />
+              <button
+                type="button"
+                className="pa-hero-update-button pa-hero-github-button"
+                onClick={openGithubRepo}
+                title={`打开开源仓库：${HOME_GITHUB_REPO_URL}`}
+              >
+                <GithubLogo aria-hidden="true" size={16} weight="duotone" />
+                <span>GitHub · paipiange/gongzuotai</span>
+                <ArrowSquareOut aria-hidden="true" size={14} />
+              </button>
+            </>
+          }
         />
         <InspirationCard index={inspirationIndex} onShuffle={onShuffle} onCreate={() => onOpenStudio('article')} />
       </div>
@@ -145,6 +174,25 @@ export function HomePage({
             : <EmptyState title="还没有创作记录" description="完成并保存内容后，会在这里显示真实的本地记录。" action="开始创作" onAction={() => onOpenStudio('article')} />}
         </section>
       </div>
+
+      <footer className="pa-panel pa-home__repo-bar" aria-label="开源仓库地址">
+        <div className="pa-home__repo-info">
+          <GithubLogo aria-hidden="true" size={18} weight="duotone" />
+          <strong>开源仓库</strong>
+          <button type="button" className="pa-home__repo-link" onClick={openGithubRepo}>
+            {HOME_GITHUB_REPO_URL}
+            <ArrowSquareOut aria-hidden="true" size={14} />
+          </button>
+        </div>
+        <div className="pa-home__repo-actions">
+          <button type="button" className="pa-secondary-button" onClick={() => void copyGithubRepo()}>
+            <CopySimple aria-hidden="true" size={15} />复制地址
+          </button>
+          <button type="button" className="pa-secondary-button" onClick={openGithubRepo}>
+            <GithubLogo aria-hidden="true" size={15} />打开 GitHub
+          </button>
+        </div>
+      </footer>
     </div>
   )
 }
