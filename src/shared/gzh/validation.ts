@@ -5,6 +5,13 @@ export const GZH_MODES: GzhMode[] = ['simple', 'professional']
 export const GZH_REVIEW_MODES: GzhReviewMode[] = ['auto', 'manual']
 export const GZH_COVER_MODES: GzhCoverMode[] = ['generate', 'first-image', 'none']
 
+/** 自定义风格 id 规则：custom: 前缀 + 小写 UUID。 */
+export const GZH_CUSTOM_STYLE_RE = /^custom:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isCustomStyleId(value: string): value is `custom:${string}` {
+  return GZH_CUSTOM_STYLE_RE.test(value)
+}
+
 export const GZH_TOPIC_MAX = 2000
 export const GZH_SOURCE_URL_MAX = 5
 export const GZH_URL_MAX = 2048
@@ -59,9 +66,12 @@ export function validateGzhCreateInput(raw: unknown): GzhValidationResult {
   }
 
   const mode: GzhMode = body.mode === 'professional' ? 'professional' : 'simple'
-  const styleId = GZH_STYLE_IDS.includes(str(body.styleId) as GzhStyleId)
-    ? str(body.styleId) as GzhStyleId
-    : 'paipiange'
+  const rawStyleId = str(body.styleId)
+  const styleId: GzhStyleId = GZH_STYLE_IDS.includes(rawStyleId as GzhStyleId)
+    ? rawStyleId as GzhStyleId
+    : isCustomStyleId(rawStyleId)
+      ? rawStyleId.toLowerCase() as GzhStyleId
+      : 'paipiange'
   const reviewMode: GzhReviewMode = str(body.reviewMode) === 'manual' ? 'manual' : 'auto'
   const coverMode: GzhCoverMode = GZH_COVER_MODES.includes(str(body.coverMode) as GzhCoverMode)
     ? str(body.coverMode) as GzhCoverMode

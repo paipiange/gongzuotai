@@ -6,7 +6,7 @@
 export type GzhMode = 'simple' | 'professional'
 
 /** 文章风格（生成口径），字数区间见 PromptRegistry 中的 STYLE_DEFINITIONS。 */
-export type GzhStyleId = 'paipiange' | 'olive' | 'brief' | 'tool_review' | 'deep'
+export type GzhStyleId = 'paipiange' | 'olive' | 'brief' | 'tool_review' | 'deep' | `custom:${string}`
 
 /** 排版主题（渲染口径）：拍片哥简洁 / 橄榄手记 / 原生清爽。 */
 export type GzhThemeId = 'paipiange' | 'olive' | 'brief'
@@ -251,6 +251,29 @@ export function defaultThemeForStyle(styleId: GzhStyleId): GzhThemeId {
   if (styleId === 'olive') return 'olive'
   if (styleId === 'paipiange') return 'paipiange'
   return 'brief'
+}
+
+/**
+ * P1 自定义风格（导入自己或获授权的文章，LLM 抽取风格摘要）。
+ * 仅保存结构化摘要，不保存文章原文；目标字数由文章实际长度推导。
+ */
+export interface GzhCustomStyle {
+  /** `custom:<uuid>` 形式的风格 id，用作 GzhStyleId。 */
+  id: GzhStyleId
+  name: string
+  description: string
+  minCjk: number
+  maxCjk: number
+  /** 句式特征（短句口语 / 长句书面等）。 */
+  sentenceStyle: string
+  bannedWords: string[]
+  audience: string
+  /** 配图与版式习惯。 */
+  visual: string
+  /** 结尾习惯。 */
+  endingHabit: string
+  createdAt: string
+  updatedAt: string
 }
 
 /** P1 热点选题：统一来源的热点候选（aihot / tophub 适配后归一）。 */

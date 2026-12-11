@@ -1,4 +1,4 @@
-import type { GzhFact, GzhOutline, GzhSource, GzhStyleId, GzhTitleCandidate } from '../../shared/gzh/types'
+import type { GzhCustomStyle, GzhFact, GzhOutline, GzhSource, GzhStyleId, GzhTitleCandidate } from '../../shared/gzh/types'
 
 /**
  * 公众号创作工坊规则注册表。
@@ -74,6 +74,25 @@ export const STYLE_DEFINITIONS: GzhStyleDefinition[] = [
 
 export function styleDefinitionOf(styleId: GzhStyleId): GzhStyleDefinition {
   return STYLE_DEFINITIONS.find((style) => style.id === styleId) ?? STYLE_DEFINITIONS[0]
+}
+
+/** 把自定义风格摘要组装成与内置风格同构的写法指引（供所有阶段提示词使用）。 */
+export function customStyleDefinitionOf(profile: GzhCustomStyle): GzhStyleDefinition {
+  const parts = [
+    profile.sentenceStyle,
+    profile.audience ? `目标受众：${profile.audience}` : '',
+    profile.visual ? `配图与版式：${profile.visual}` : '',
+    profile.endingHabit ? `结尾：${profile.endingHabit}` : '',
+    profile.bannedWords.length > 0 ? `禁用词：${profile.bannedWords.join('、')}` : '',
+  ].filter(Boolean)
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    minCjk: profile.minCjk,
+    maxCjk: profile.maxCjk,
+    guidance: parts.join('；') || profile.description,
+  }
 }
 
 // ---------- 系统安全层（每次生成都注入） ----------

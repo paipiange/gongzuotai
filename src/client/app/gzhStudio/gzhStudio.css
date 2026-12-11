@@ -1235,6 +1235,111 @@
   line-height: 1.5;
 }
 
+/* ---------- 自定义风格面板（P1.2） ---------- */
+
+.pa-root .pa-gzh__custom {
+  margin-top: 12px;
+}
+
+.pa-root .pa-gzh__custom-panel {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--pa-border, #e5dbc8);
+  border-radius: 10px;
+  background: var(--pa-bg-soft, #faf6ec);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pa-root .pa-gzh__custom-note {
+  font-size: 12px;
+  color: var(--pa-text-soft, #7a6a55);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.pa-root .pa-gzh__custom-note strong {
+  color: var(--pa-danger, #c0392b);
+}
+
+.pa-root .pa-gzh__custom-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pa-root .pa-gzh__custom-msg {
+  font-size: 12px;
+  line-height: 1.5;
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pa-root .pa-gzh__custom-msg--ok {
+  color: var(--pa-ok, #2e7d32);
+}
+
+.pa-root .pa-gzh__custom-msg--err {
+  color: var(--pa-danger, #c0392b);
+}
+
+.pa-root .pa-gzh__custom-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pa-root .pa-gzh__custom-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--pa-border, #e5dbc8);
+  border-radius: 8px;
+  background: var(--pa-bg, #fffdf8);
+}
+
+.pa-root .pa-gzh__custom-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.pa-root .pa-gzh__custom-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pa-root .pa-gzh__custom-name em {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--pa-muted);
+  margin-left: 4px;
+}
+
+.pa-root .pa-gzh__custom-desc {
+  font-size: 11px;
+  color: var(--pa-text-soft, #7a6a55);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- 窄屏适配 ---------- */
 
 @media (max-width: 900px) {

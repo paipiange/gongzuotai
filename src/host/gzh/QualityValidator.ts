@@ -216,6 +216,8 @@ export interface QualityInput {
   title: string
   blocks: ArticleBlock[]
   styleId: GzhStyleId
+  /** 目标字数窗口；自定义风格由风格摘要提供（内置风格按 styleId 查表）。 */
+  cjkWindow?: { min: number; max: number }
   /** render 节点输出的排版 HTML（可选，提供时执行 HTML 结构 + leaf 检测）。 */
   themeHtml?: string
   /** 实际配图数量（默认取 blocks 中 img 数量）。 */
@@ -227,7 +229,7 @@ export function runQualityValidation(input: QualityInput): GzhQualityReport {
   const { title, blocks, styleId, ruleVersion } = input
   const isToolReview = styleId === 'tool_review'
   const isBrief = styleId === 'brief'
-  const window = STYLE_CJK_WINDOWS[styleId]
+  const window = input.cjkWindow ?? STYLE_CJK_WINDOWS[styleId] ?? { min: 300, max: 2200 }
   const paragraphs = blocksToParagraphs(blocks)
   const plainParts: string[] = []
   for (const block of blocks) {

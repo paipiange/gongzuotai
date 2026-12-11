@@ -85,6 +85,16 @@ const WRITE_MARKDOWN = `## 先别急着拍视频
 - 把选题当成最值得花时间的一步
 `
 
+const STYLE_JSON = JSON.stringify({
+  name: '极简快评',
+  description: '短句口语、直接给结论',
+  sentenceStyle: '短句口语，每段两三句',
+  bannedWords: ['赋能', '抓手'],
+  audience: '内容创作者',
+  visual: '每 300 字一张示意图',
+  endingHabit: '一句轻收加行动建议',
+})
+
 const cleanups: Array<() => void> = []
 afterEach(() => { vi.unstubAllGlobals(); for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
 
@@ -130,6 +140,7 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
   let failTopic = options.failTopic ?? false
   const pickReply = (config: GenerateOptions): string => {
     const prompt = config.messages.map((message) => String(message.content)).join('\n')
+    if (prompt.includes('提取风格摘要')) return STYLE_JSON
     if (prompt.includes('策划选题')) {
       if (failTopic) throw new Error('测试注入的选题失败')
       return TOPIC_JSON
@@ -413,5 +424,53 @@ describe('GzhPipelineService 流水线冒烟测试', () => {
     expect(caps.textMode).toBe('harness')
     expect(caps.themes.map((t) => t.id)).toEqual(['paipiange', 'olive', 'brief'])
     expect(caps.imageBackends.length).toBeGreaterThan(0)
+  })
+})
+
+describe('自定义风格（P1.2）', () => {
+  const ARTICLE = '先把结论放前面：这个话题普通人也能上手。'.repeat(30)
+
+  it('导入文章抽取风格摘要：不保存原文、结构化字段完整、能力探测可见', async () => {
+    const x = await setup({ startQueue: false })
+    const tooShort = await x.service.importCustomStyle({ articleText: '太短。' }).catch((cause: unknown) => cause)
+    expect(tooShort).toBeInstanceOf(GzhError)
+
+    const style = await x.service.importCustomStyle({ articleText: ARTICLE })
+    expect(style.id).toMatch(/^custom:[0-9a-f-]{36}$/i)
+    expect(style.name).toBe('极简快评')
+    expect(style.bannedWords).toEqual(['赋能', '抓手'])
+    expect(style.minCjk).toBeGreaterThanOrEqual(300)
+    expect(style.maxCjk).toBeGreaterThanOrEqual(style.minCjk)
+
+    // 原文不落库
+    expect(JSON.stringify(x.repo.listCustomStyles())).not.toContain('普通人也能上手')
+    expect(x.service.capabilities().styles.map((s) => s.id)).toContain(style.id)
+    expect(x.service.exportCustomStyle(style.id)?.name).toBe('极简快评')
+  })
+
+  it('自定义风格参与完整流水线直到 ready', async () => {
+    const x = await setup({ startQueue: false })
+    const style = await x.service.importCustomStyle({ articleText: ARTICLE })
+    const id = x.create({ styleId: style.id })
+    x.service.startGeneration(id)
+    x.queue.start()
+    const detail = await waitReady(x, id)
+    expect(detail.status).toBe('ready')
+    expect(detail.quality?.passed).toBe(true)
+  })
+
+  it('删除风格后已有项目继续生成会得到可操作错误', async () => {
+    const x = await setup({ startQueue: false })
+    const style = await x.service.importCustomStyle({ articleText: ARTICLE })
+    const id = x.create({ styleId: style.id })
+    expect(x.service.deleteCustomStyle(style.id)).toBe(true)
+    expect(x.service.deleteCustomStyle(style.id)).toBe(false)
+    expect(x.service.exportCustomStyle(style.id)).toBeNull()
+
+    x.service.startGeneration(id)
+    x.queue.start()
+    await eventually(() => x.repo.getProject(id)?.status === 'needs_attention', 20000)
+    const stuck = x.detail(id)!
+    expect(stuck.errorMessage).toContain('所选自定义风格已被删除')
   })
 })

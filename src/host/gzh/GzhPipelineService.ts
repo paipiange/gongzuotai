@@ -4,17 +4,19 @@ import type {
   ArticleBlock,
   GzhCapabilities,
   GzhCreateInput,
+  GzhCustomStyle,
   GzhOutline,
   GzhProjectDetail,
   GzhProjectRecord,
   GzhProjectStatus,
   GzhQualityReport,
   GzhStep,
+  GzhStyleId,
   GzhThemeId,
   GzhTitleCandidate,
 } from '../../shared/gzh/types'
 import { GZH_STEPS, GZH_STEP_LABELS, GZH_THEME_NAMES, defaultThemeForStyle } from '../../shared/gzh/types'
-import { validateGzhCreateInput, validateGzhArticlePatch } from '../../shared/gzh/validation'
+import { isCustomStyleId, validateGzhCreateInput, validateGzhArticlePatch } from '../../shared/gzh/validation'
 import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from '../queue/GenerationQueue'
 import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
 import type { AssetRepository } from '../storage/assetRepository'
@@ -30,6 +32,7 @@ import { GzhVisualService } from './VisualService'
 import { runGzhTextPrompt, resolveGzhTextBackend } from './textBackend'
 import { fetchSourcePage } from './ResearchService'
 import { fetchHotTopics, type HotTopicResult, type HotTopicWindow } from './HotTopicProvider'
+import { extractStyleProfile, validateStyleArticle } from './StyleProfiler'
 import {
   RULE_VERSION,
   SAFETY_SYSTEM,
@@ -38,9 +41,11 @@ import {
   buildOutlinePrompt,
   buildTopicPrompt,
   buildWritePrompt,
+  customStyleDefinitionOf,
   parseOutlineResult,
   parseTopicResult,
   styleDefinitionOf,
+  type GzhStyleDefinition,
 } from './PromptRegistry'
 import { runQualityValidation, scoreTitle4Dim } from './QualityValidator'
 import { blocksToMarkdown, blocksToPlainText, countCjk, countImageBlocks, markdownToBlocks } from './ArticleService'
@@ -311,10 +316,12 @@ export class GzhPipelineService {
     const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
     if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
     const html = renderArticleHtml({ themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
+    const style = this.resolveStyleOf(project.config.styleId)
     const report = runQualityValidation({
       title: revision.title,
       blocks: revision.blocks,
       styleId: project.config.styleId,
+      cjkWindow: { min: style.minCjk, max: style.maxCjk },
       themeHtml: html,
       imageCount: countImageBlocks(revision.blocks),
       ruleVersion: RULE_VERSION,
@@ -444,6 +451,39 @@ export class GzhPipelineService {
     })
   }
 
+  // ---------- P1.2 自定义风格 ----------
+
+  listCustomStyles(): GzhCustomStyle[] {
+    return this.deps.repo.listCustomStyles()
+  }
+
+  /** 从获授权文章抽取风格摘要并保存（一次 LLM 调用，不保存原文）。 */
+  async importCustomStyle(input: { articleText: string; textBackendId?: string }, signal?: AbortSignal): Promise<GzhCustomStyle> {
+    const checked = validateStyleArticle(input?.articleText)
+    if (!checked.ok || !checked.articleText) throw new GzhError(checked.error ?? '文章内容无效', 'PLAN_INVALID', 400)
+    const style = await extractStyleProfile(this.deps, checked.articleText, input.textBackendId, signal)
+    this.deps.repo.upsertCustomStyle(style)
+    return style
+  }
+
+  deleteCustomStyle(id: string): boolean {
+    return this.deps.repo.deleteCustomStyle(id)
+  }
+
+  exportCustomStyle(id: string): GzhCustomStyle | null {
+    return this.deps.repo.getCustomStyle(id)
+  }
+
+  /** 解析风格定义：内置按表查；自定义从仓库读，被删除时给可操作错误。 */
+  private resolveStyleOf(styleId: GzhStyleId): GzhStyleDefinition {
+    if (!isCustomStyleId(styleId)) return styleDefinitionOf(styleId)
+    const profile = this.deps.repo.getCustomStyle(styleId)
+    if (!profile) {
+      throw new GzhError('所选自定义风格已被删除，请在创建界面重新选择风格后新建项目', 'PLAN_INVALID', 400)
+    }
+    return customStyleDefinitionOf(profile)
+  }
+
   capabilities(): GzhCapabilities {
     let resolution: ReturnType<typeof resolveGzhTextBackend> | null = null
     try {
@@ -456,10 +496,16 @@ export class GzhPipelineService {
       textMode: resolution?.mode ?? null,
       textModel: resolution?.model ?? '',
       imageBackends: GzhVisualService.describeBackends(this.deps.settings.listBackends()),
-      styles: STYLE_DEFINITIONS.map((style) => ({
-        id: style.id, name: style.name, description: style.description,
-        minCjk: style.minCjk, maxCjk: style.maxCjk,
-      })),
+      styles: [
+        ...STYLE_DEFINITIONS.map((style) => ({
+          id: style.id, name: style.name, description: style.description,
+          minCjk: style.minCjk, maxCjk: style.maxCjk,
+        })),
+        ...this.deps.repo.listCustomStyles().map((style) => ({
+          id: style.id, name: `${style.name}（自定义）`, description: style.description,
+          minCjk: style.minCjk, maxCjk: style.maxCjk,
+        })),
+      ],
       themes: (Object.keys(GZH_THEME_NAMES) as GzhThemeId[]).map((id) => ({ id, name: GZH_THEME_NAMES[id] })),
       prefs: this.deps.repo.listProjects('', undefined, 1, 0)[0]?.config ?? null,
     }
@@ -559,7 +605,7 @@ export class GzhPipelineService {
   ): Promise<Record<string, unknown>> {
     const { repo } = this.deps
     const config = project.config
-    const style = styleDefinitionOf(config.styleId)
+    const style = this.resolveStyleOf(config.styleId)
     const backend = () => resolveGzhTextBackend(this.deps, config.textBackendId, config.textModel)
 
     switch (step) {
@@ -728,6 +774,7 @@ export class GzhPipelineService {
         const themeHtml = typeof renderStep?.output?.html === 'string' ? renderStep.output.html : undefined
         const report = runQualityValidation({
           title: revision.title, blocks: revision.blocks, styleId: config.styleId,
+          cjkWindow: { min: style.minCjk, max: style.maxCjk },
           themeHtml, imageCount: countImageBlocks(revision.blocks), ruleVersion: RULE_VERSION,
         })
         repo.saveQualityReport(project.id, inputRevision, report)

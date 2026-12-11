@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3'
 import type {
   ArticleBlock,
   GzhArticleVersion,
+  GzhCustomStyle,
   GzhFact,
   GzhOutline,
   GzhPipelineStep,
@@ -431,6 +432,43 @@ export class GzhRepository {
     } catch {
       return null
     }
+  }
+
+  // ---------- 自定义风格（gzh_profiles） ----------
+
+  /** 列出全部自定义风格（is_builtin = 0），按更新时间倒序。 */
+  listCustomStyles(): GzhCustomStyle[] {
+    const rows = this.db.prepare(`
+      SELECT id, config_json FROM gzh_profiles
+      WHERE is_builtin = 0
+      ORDER BY updated_at DESC, rowid DESC
+    `).all() as Array<{ id: string; config_json: string }>
+    return rows.flatMap((row) => {
+      const parsed = parseObject(row.config_json)
+      if (typeof parsed.style !== 'object' || parsed.style === null) return []
+      return [parsed.style as unknown as GzhCustomStyle]
+    })
+  }
+
+  getCustomStyle(id: string): GzhCustomStyle | null {
+    const row = this.db.prepare(`SELECT config_json FROM gzh_profiles WHERE id = ? AND is_builtin = 0`).get(id) as { config_json: string } | undefined
+    if (!row) return null
+    const style = parseObject(row.config_json).style
+    return style && typeof style === 'object' ? style as unknown as GzhCustomStyle : null
+  }
+
+  upsertCustomStyle(style: GzhCustomStyle): void {
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      INSERT INTO gzh_profiles (id, name, config_json, is_builtin, updated_at)
+      VALUES (@id, @name, @configJson, 0, @now)
+      ON CONFLICT(id) DO UPDATE SET name = @name, config_json = @configJson, updated_at = @now
+    `).run({ id: style.id, name: style.name, configJson: JSON.stringify({ style }), now })
+  }
+
+  deleteCustomStyle(id: string): boolean {
+    const run = this.db.prepare(`DELETE FROM gzh_profiles WHERE id = ? AND is_builtin = 0`).run(id)
+    return run.changes === 1
   }
 
   // ---------- 公众号同步记录 ----------

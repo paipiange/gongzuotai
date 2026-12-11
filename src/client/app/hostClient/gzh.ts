@@ -7,6 +7,7 @@ import type {
   GzhArticleVersion,
   GzhCapabilities,
   GzhCreateInput,
+  GzhCustomStyle,
   GzhHotTopicResult,
   GzhProjectDetail,
   GzhProjectRecord,
@@ -16,7 +17,7 @@ import type {
 } from '../../../shared/gzh/types'
 import { apiFetch, BASE, HostError } from './client'
 
-export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult }
+export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult, GzhCustomStyle }
 
 export interface GzhRevisionConflict {
   errorCode: 'REVISION_CONFLICT'
@@ -73,6 +74,49 @@ export async function getGzhHotTopics(params?: { window?: '2h' | '24h' | '7d'; c
   if (params?.limit) qs.set('limit', String(params.limit))
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return apiFetch<GzhHotTopicResult>(`.gzh.hottopics${suffix}`)
+}
+
+/** 列出全部自定义风格。 */
+export async function getGzhCustomStyles(): Promise<GzhCustomStyle[]> {
+  const data = await apiFetch<{ styles: GzhCustomStyle[] }>('.gzh.customstyles')
+  return data.styles
+}
+
+/** 从获授权文章抽取并保存自定义风格（不保存原文）。 */
+export async function importGzhCustomStyle(articleText: string, textBackendId?: string): Promise<GzhCustomStyle> {
+  const data = await apiFetch<{ style: GzhCustomStyle }>('.gzh.customstyles', {
+    method: 'POST',
+    body: JSON.stringify({ articleText, textBackendId: textBackendId || undefined }),
+  })
+  return data.style
+}
+
+export async function deleteGzhCustomStyle(id: string): Promise<boolean> {
+  try {
+    const data = await apiFetch<{ ok: boolean }>(`.gzh.customstyle.delete?id=${encodeURIComponent(id)}`, { method: 'POST' })
+    return data.ok === true
+  } catch (cause) {
+    if (cause instanceof HostError && cause.status === 404) return false
+    throw cause
+  }
+}
+
+/** 导出自定义风格 JSON（浏览器端触发下载）。 */
+export async function downloadGzhCustomStyle(id: string, name: string): Promise<void> {
+  const response = await fetch(`/api/paipiange.gzh.customstyle.export?id=${encodeURIComponent(id)}`)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new HostError((body as { error?: string } | null)?.error ?? '导出失败', response.status)
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `gzh-style-${name}.json`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }
 
 export async function createGzhProject(input: GzhCreateInput): Promise<GzhProjectRecord> {

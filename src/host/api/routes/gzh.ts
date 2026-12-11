@@ -44,6 +44,40 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
     return json(result)
   }))
 
+  register('/api/paipiange.gzh.customstyles', ['GET', 'POST'], async (request) => wrap(async () => {
+    if (request.method === 'GET') {
+      return json({ styles: gzh.listCustomStyles() })
+    }
+    const body = await bodyOf(request)
+    const style = await gzh.importCustomStyle({
+      articleText: typeof body.articleText === 'string' ? body.articleText : '',
+      textBackendId: typeof body.textBackendId === 'string' ? body.textBackendId : undefined,
+    })
+    return json({ style })
+  }))
+
+  register('/api/paipiange.gzh.customstyle.delete', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少风格 id')
+    if (!gzh.deleteCustomStyle(id)) return error('风格不存在或已删除', 404)
+    return json({ ok: true })
+  }))
+
+  register('/api/paipiange.gzh.customstyle.export', ['GET'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少风格 id')
+    const style = gzh.exportCustomStyle(id)
+    if (!style) return error('风格不存在或已删除', 404)
+    const payload = new TextEncoder().encode(JSON.stringify(style, null, 2))
+    return new Response(new Uint8Array(payload), {
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`gzh-style-${style.name}.json`)}`,
+        'Cache-Control': 'no-store',
+      },
+    })
+  }))
+
   register('/api/paipiange.gzh.projects', ['GET', 'POST'], async (request) => wrap(async () => {
     if (request.method === 'POST') {
       const body = await bodyOf(request)

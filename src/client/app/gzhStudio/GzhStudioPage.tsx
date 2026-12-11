@@ -10,13 +10,17 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep } from '../../../shared/gzh/types'
+import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhCustomStyle, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep } from '../../../shared/gzh/types'
 import {
   archiveGzhProject,
   createGzhProject,
+  deleteGzhCustomStyle,
   deleteGzhProject,
+  downloadGzhCustomStyle,
   getGzhCapabilities,
+  getGzhCustomStyles,
   getGzhHotTopics,
+  importGzhCustomStyle,
   listBackends,
   listGzhProjects,
   type Backend,
@@ -125,6 +129,70 @@ export function GzhStudioPage({
       sourceUrls: item.source === 'aihot' && item.url ? item.url : f.sourceUrls,
     }))
     onToast('已填入热点选题，可在主题框内继续修改', 'success')
+  }
+
+  // 自定义风格面板状态（P1.2）
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customStyles, setCustomStyles] = useState<GzhCustomStyle[]>([])
+  const [customLoaded, setCustomLoaded] = useState(false)
+  const [styleArticle, setStyleArticle] = useState('')
+  const [styleBusy, setStyleBusy] = useState(false)
+  const [styleMsg, setStyleMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+
+  const ensureCustomStyles = async () => {
+    if (customLoaded) return
+    setCustomLoaded(true)
+    try {
+      setCustomStyles(await getGzhCustomStyles())
+    } catch (cause) {
+      setStyleMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '加载自定义风格失败' })
+    }
+  }
+
+  const importStyle = async () => {
+    if (styleBusy || !styleArticle.trim()) return
+    setStyleBusy(true)
+    setStyleMsg(null)
+    try {
+      const style = await importGzhCustomStyle(styleArticle, form.textBackendId || undefined)
+      setCustomStyles((list) => [style, ...list])
+      setCapabilities((caps) => caps ? {
+        ...caps,
+        styles: [...caps.styles, { id: style.id, name: `${style.name}（自定义）`, description: style.description, minCjk: style.minCjk, maxCjk: style.maxCjk }],
+      } : caps)
+      setForm((f) => ({ ...f, styleId: style.id }))
+      setStyleArticle('')
+      setStyleMsg({ kind: 'ok', text: `已保存风格「${style.name}」，仅保留风格摘要。已自动选用，可直接创建文章。` })
+    } catch (cause) {
+      setStyleMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '风格抽取失败' })
+    } finally {
+      setStyleBusy(false)
+    }
+  }
+
+  const removeCustomStyle = async (style: GzhCustomStyle) => {
+    if (!window.confirm(`确定删除自定义风格「${style.name}」吗？已按此风格创建的项目会提示重新选择风格。`)) return
+    setStyleBusy(true)
+    try {
+      const ok = await deleteGzhCustomStyle(style.id)
+      setCustomStyles((list) => list.filter((s) => s.id !== style.id))
+      setCapabilities((caps) => caps ? { ...caps, styles: caps.styles.filter((s) => s.id !== style.id) } : caps)
+      setForm((f) => (f.styleId === style.id ? { ...f, styleId: 'paipiange' as GzhCreateInput['styleId'] } : f))
+      if (!ok) setStyleMsg({ kind: 'error', text: '风格不存在或已删除' })
+    } catch (cause) {
+      setStyleMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '删除失败' })
+    } finally {
+      setStyleBusy(false)
+    }
+  }
+
+  const exportCustomStyle = async (style: GzhCustomStyle) => {
+    try {
+      await downloadGzhCustomStyle(style.id, style.name)
+      onToast(`已导出风格「${style.name}」`, 'success')
+    } catch (cause) {
+      setStyleMsg({ kind: 'error', text: cause instanceof Error ? cause.message : '导出失败' })
+    }
   }
 
   const loadAll = useCallback(async () => {
@@ -459,6 +527,67 @@ export function GzhStudioPage({
                           </ul>
                         )}
                       </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="pa-gzh__custom">
+                <button
+                  type="button"
+                  className="pa-gzh__btn pa-gzh__btn--sm"
+                  aria-expanded={customOpen}
+                  onClick={() => { setCustomOpen((v) => !v); void ensureCustomStyles() }}
+                >
+                  自定义风格{customOpen ? '收起' : '展开'}{customStyles.length > 0 ? `（${customStyles.length}）` : ''}
+                </button>
+                {customOpen && (
+                  <div className="pa-gzh__custom-panel">
+                    <p className="pa-gzh__custom-note">
+                      粘贴一篇你本人创作或已获作者授权的文章，AI 会抽取可复用的风格摘要（目标长度、句式、禁用词、受众、配图与结尾习惯），使用的文字模型与下方「文字模型」选择一致。
+                      仅保存风格摘要，<strong>不保存文章原文</strong>；可随时删除或导出。
+                    </p>
+                    <textarea
+                      className="pa-gzh__input"
+                      rows={5}
+                      value={styleArticle}
+                      onChange={(event) => setStyleArticle(event.target.value)}
+                      placeholder="把文章全文粘贴到这里（至少 120 个汉字，越长抽取越准）…"
+                    />
+                    <div className="pa-gzh__custom-actions">
+                      <button
+                        type="button"
+                        className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary"
+                        onClick={() => void importStyle()}
+                        disabled={styleBusy || !styleArticle.trim()}
+                      >
+                        {styleBusy ? '抽取中（约 10~30 秒）…' : '提取并保存风格'}
+                      </button>
+                      {styleMsg && (
+                        <span className={styleMsg.kind === 'ok' ? 'pa-gzh__custom-msg pa-gzh__custom-msg--ok' : 'pa-gzh__custom-msg pa-gzh__custom-msg--err'} role={styleMsg.kind === 'error' ? 'alert' : 'status'}>
+                          {styleMsg.text}
+                        </span>
+                      )}
+                    </div>
+                    {customStyles.length > 0 && (
+                      <ul className="pa-gzh__custom-list">
+                        {customStyles.map((style) => (
+                          <li key={style.id} className="pa-gzh__custom-item">
+                            <button
+                              type="button"
+                              className="pa-gzh__custom-pick"
+                              onClick={() => { setForm((f) => ({ ...f, styleId: style.id })); onToast(`已选用风格「${style.name}」`, 'success') }}
+                            >
+                              <span className="pa-gzh__custom-name">{style.name} <em>约 {style.minCjk}~{style.maxCjk} 字</em></span>
+                              <span className="pa-gzh__custom-desc">
+                                {[style.description, style.audience ? `受众：${style.audience}` : '', style.bannedWords.length > 0 ? `禁用词：${style.bannedWords.join('、')}` : ''].filter(Boolean).join('；')}
+                              </span>
+                            </button>
+                            <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={() => void exportCustomStyle(style)} disabled={styleBusy}>导出</button>
+                            <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={() => void removeCustomStyle(style)} disabled={styleBusy}>删除</button>
+                          </li>
+                        ))}
+                      </ul>
                     )}
                   </div>
                 )}
