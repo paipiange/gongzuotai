@@ -540,3 +540,13 @@ export interface GzhSchedulerRuntimeInfo {
   defaultTimezone: string
   notice: string
 }
+
+/** 公众号创作工坊上游开源规则仓库版权与署名信息（MIT 许可保留原作者署名）。 */
+export const GZH_UPSTREAM_NOTICE = {
+  name: 'gzh-article-pipeline',
+  author: 'lukaizj',
+  authorUrl: 'https://github.com/lukaizj',
+  repository: 'https://github.com/lukaizj/gzh-article-pipeline',
+  license: 'MIT',
+  copyright: 'Copyright (c) 2026 lukaizj',
+} as const

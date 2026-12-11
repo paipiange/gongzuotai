@@ -1,5 +1,6 @@
 import { ArrowSquareOut, CloudArrowDown, GithubLogo, LockSimple, XLogo } from '@phosphor-icons/react'
 import { useState } from 'react'
+import { GZH_UPSTREAM_NOTICE } from '../../shared/gzh/types'
 import { PageIntro, SectionHeading, type ToastState } from './primitives'
 import { isSafeExternalUrl } from './toolWelfare/catalog'
 import { githubProjects, githubProjectsMeta, type GithubProjectRecord } from './about/githubProjects.data'
@@ -195,6 +196,17 @@ export function AboutPage({ onToast }: {
         <SectionHeading title="内容来源与整理说明" />
         <ul className="pa-about-list">
           {SOURCE_NOTES.map((note) => <li key={note}>{note}</li>)}
+          <li>
+            公众号创作工坊：选题、写作、微信排版与九项质检规则移植自开源项目{' '}
+            <button type="button" className="pa-about-inline-link" onClick={() => openExternal(GZH_UPSTREAM_NOTICE.repository)}>
+              {GZH_UPSTREAM_NOTICE.author}/{GZH_UPSTREAM_NOTICE.name}
+            </button>
+            （{GZH_UPSTREAM_NOTICE.license} License，{GZH_UPSTREAM_NOTICE.copyright}），原作者 GitHub 主页：
+            <button type="button" className="pa-about-inline-link" onClick={() => openExternal(GZH_UPSTREAM_NOTICE.authorUrl)}>
+              {GZH_UPSTREAM_NOTICE.authorUrl}
+            </button>
+            。
+          </li>
         </ul>
       </section>
 

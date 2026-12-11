@@ -1,4 +1,4 @@
-import type { GzhCustomStyle, GzhFact, GzhOutline, GzhSource, GzhStyleId, GzhTitleCandidate } from '../../shared/gzh/types'
+import { GZH_UPSTREAM_NOTICE, type GzhCustomStyle, type GzhFact, type GzhOutline, type GzhSource, type GzhStyleId, type GzhTitleCandidate } from '../../shared/gzh/types'
 
 /**
  * 公众号创作工坊规则注册表。
@@ -11,12 +11,7 @@ import type { GzhCustomStyle, GzhFact, GzhOutline, GzhSource, GzhStyleId, GzhTit
 
 export const RULE_VERSION = 'gzh-rules-v1.0'
 
-export const UPSTREAM_NOTICE = {
-  name: 'gzh-article-pipeline',
-  repository: 'https://github.com/lukaizj/gzh-article-pipeline',
-  license: 'MIT',
-  copyright: 'Copyright (c) 2026 lukaizj',
-} as const
+export const UPSTREAM_NOTICE = GZH_UPSTREAM_NOTICE
 
 // ---------- 风格定义（字数窗口与写法指引） ----------
 

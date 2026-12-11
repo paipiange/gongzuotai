@@ -1,9 +1,11 @@
 import {
   Archive,
   ArrowClockwise,
+  ArrowSquareOut,
   CaretRight,
   ChartBar,
   Clock,
+  GithubLogo,
   Newspaper,
   Plus,
   Trash,
@@ -12,7 +14,7 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhCustomStyle, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep, type GzhThemeId, type GzhThemeInfo, type GzhThemeTokens } from '../../../shared/gzh/types'
+import { GZH_STEP_LABELS, GZH_UPSTREAM_NOTICE, type GzhCapabilities, type GzhCreateInput, type GzhCustomStyle, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep, type GzhThemeId, type GzhThemeInfo, type GzhThemeTokens } from '../../../shared/gzh/types'
 import {
   archiveGzhProject,
   createGzhProject,
@@ -651,6 +653,34 @@ export function GzhStudioPage({
           })}
         </ul>
       )}
+
+      <footer className="pa-gzh__attribution" aria-label="版权与开源致谢">
+        <div className="pa-gzh__attribution-text">
+          <GithubLogo aria-hidden="true" size={16} weight="duotone" />
+          <span>
+            <strong>版权与开源致谢：</strong>
+            本工坊的选题、写作、微信排版与九项质检规则移植自开源项目{' '}
+            <code>{GZH_UPSTREAM_NOTICE.author}/{GZH_UPSTREAM_NOTICE.name}</code>
+            （{GZH_UPSTREAM_NOTICE.license} License · {GZH_UPSTREAM_NOTICE.copyright}）。
+          </span>
+        </div>
+        <div className="pa-gzh__attribution-links">
+          <button
+            type="button"
+            className="pa-gzh__btn pa-gzh__btn--sm"
+            onClick={() => window.open(GZH_UPSTREAM_NOTICE.authorUrl, '_blank', 'noopener,noreferrer')}
+          >
+            <GithubLogo aria-hidden="true" size={14} />作者 GitHub（@{GZH_UPSTREAM_NOTICE.author}）
+          </button>
+          <button
+            type="button"
+            className="pa-gzh__btn pa-gzh__btn--sm"
+            onClick={() => window.open(GZH_UPSTREAM_NOTICE.repository, '_blank', 'noopener,noreferrer')}
+          >
+            <ArrowSquareOut aria-hidden="true" size={14} />上游原项目仓库
+          </button>
+        </div>
+      </footer>
 
       {showCreate && (
         <div className="pa-gzh__modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget && !submitting) setShowCreate(false) }}>
