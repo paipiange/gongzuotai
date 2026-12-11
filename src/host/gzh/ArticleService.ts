@@ -55,15 +55,17 @@ export function markdownToBlocks(markdown: string): ArticleBlock[] {
       continue
     }
 
-    // 图片（独立成行）
+    // 图片（独立成行：支持 https?:// 外链与本地 asset:<id> 素材引用）
     const image = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)\s*$/.exec(trimmed)
     if (image) {
-      const [, alt, src, caption] = image
+      const [, alt, rawSrc, caption] = image
+      const assetMatch = /^asset:([a-zA-Z0-9_-]{4,80})$/.exec(rawSrc)
       blocks.push({
         id: nextId(),
         kind: 'img',
         alt: stripInlineHtml(alt).trim().slice(0, 120),
-        src: /^https?:\/\//i.test(src) ? src.slice(0, 2048) : undefined,
+        assetId: assetMatch ? assetMatch[1] : undefined,
+        src: !assetMatch && /^https?:\/\//i.test(rawSrc) ? rawSrc.slice(0, 2048) : undefined,
         caption: caption?.trim().slice(0, 200),
       })
       index += 1

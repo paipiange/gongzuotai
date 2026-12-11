@@ -222,7 +222,7 @@ export class WechatPublishService {
   }
 
   /** Create a long-article draft: uploads inline images and replaces __INLINE_n__ tokens. */
-  async createArticleDraft(input: CreateWechatArticleDraftInput): Promise<WechatDraftResult> {
+  async createArticleDraft(input: CreateWechatArticleDraftInput, configOverride?: WechatChannelConfig): Promise<WechatDraftResult> {
     const title = input.title.trim()
     if (!title) throw new Error('公众号文章标题不能为空')
     if (!input.contentHtml.trim()) throw new Error('公众号正文不能为空')
@@ -257,7 +257,51 @@ export class WechatPublishService {
       const mediaId = typeof payload.media_id === 'string' ? payload.media_id : ''
       if (!mediaId) throw new Error('微信草稿接口未返回 media_id')
       return { mediaId, imageCount: input.inlineImages.length }
-    })
+    }, configOverride)
+  }
+
+  /** Update an existing long-article draft in-place by media_id to avoid duplicate drafts. */
+  async updateArticleDraft(
+    input: CreateWechatArticleDraftInput & { mediaId: string; index?: number },
+    configOverride?: WechatChannelConfig,
+  ): Promise<WechatDraftResult> {
+    const mediaId = input.mediaId.trim()
+    if (!mediaId) throw new Error('缺少需要更新的微信草稿 media_id')
+    const title = input.title.trim()
+    if (!title) throw new Error('公众号文章标题不能为空')
+    if (!input.contentHtml.trim()) throw new Error('公众号正文不能为空')
+    if (input.inlineImages.length > 10) throw new Error('单篇图文最多上传 10 张行内图片')
+
+    return this.withTokenRetry(async (token) => {
+      let content = input.contentHtml
+      const imageUrls: string[] = []
+      for (let index = 0; index < input.inlineImages.length; index += 1) {
+        imageUrls.push(await this.uploadInlineImage(token, input.inlineImages[index].dataUrl, index))
+      }
+      content = content.replace(/__INLINE_(\d+)__/g, (_, rawIndex: string) => imageUrls[Number(rawIndex)] ?? '')
+      if (/__INLINE_\d+__/.test(content)) throw new Error('正文图片上传不完整，已中止草稿更新')
+      const thumbMediaId = await this.uploadCover(token, input.coverDataUrl)
+      const response = await this.fetchImpl(`https://api.weixin.qq.com/cgi-bin/draft/update?access_token=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          media_id: mediaId,
+          index: input.index ?? 0,
+          articles: {
+            title: title.slice(0, 64),
+            author: input.author?.trim().slice(0, 16) || undefined,
+            digest: input.digest?.trim().slice(0, 120) || undefined,
+            content,
+            thumb_media_id: thumbMediaId,
+            need_open_comment: 0,
+            only_fans_can_comment: 0,
+          },
+        }),
+      })
+      const payload = await parseWechatJson(response)
+      assertWechatOk(payload, response.status)
+      return { mediaId, imageCount: input.inlineImages.length }
+    }, configOverride)
   }
 
   /** Submit a draft media_id for publication, then poll until the async publish task settles. */
@@ -335,20 +379,23 @@ export class WechatPublishService {
     })
   }
 
-  private async withTokenRetry<T>(operation: (token: string) => Promise<T>): Promise<T> {
+  private async withTokenRetry<T>(operation: (token: string) => Promise<T>, configOverride?: WechatChannelConfig): Promise<T> {
     try {
-      return await operation(await this.getAccessToken())
+      return await operation(await this.getAccessToken(false, configOverride))
     } catch (cause) {
       if (cause instanceof WechatApiError && [40014, 42001].includes(cause.code ?? -1)) {
         this.invalidateToken()
-        return operation(await this.getAccessToken(true))
+        return operation(await this.getAccessToken(true, configOverride))
       }
       throw cause
     }
   }
 
-  private async getAccessToken(force = false): Promise<string> {
-    const config = this.requireConfig()
+  private async getAccessToken(force = false, configOverride?: WechatChannelConfig): Promise<string> {
+    const config = configOverride ?? this.requireConfig()
+    if (!config.appId || !config.appSecret) {
+      throw new Error('请先在「设置中心 → 微信公众号」配置 AppID 和 AppSecret')
+    }
     const now = Date.now()
     if (!force && this.tokenCache?.appId === config.appId && this.tokenCache.expiresAt > now) {
       return this.tokenCache.token

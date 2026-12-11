@@ -314,9 +314,99 @@ export async function patchGzhArticle(
   return data.project
 }
 
-export async function validateGzhProject(id: string): Promise<GzhQualityReport> {
-  const data = await apiFetch<{ report: GzhQualityReport }>(`.gzh.validate?id=${encodeURIComponent(id)}`, { method: 'POST' })
+export async function validateGzhProject(id: string, options?: { deepReview?: boolean }): Promise<GzhQualityReport> {
+  const data = await apiFetch<{ report: GzhQualityReport }>(`.gzh.validate?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ deepReview: options?.deepReview === true }),
+  })
   return data.report
+}
+
+export async function fixGzhArticleByQuality(
+  id: string,
+  expectedRevision: number,
+): Promise<{ fixed: boolean; project: GzhProjectRecord; report: GzhQualityReport; note?: string }> {
+  return apiFetchDetailed(`.gzh.fix?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ expectedRevision }),
+  })
+}
+
+export async function getGzhCopyableHtml(id: string): Promise<{ html: string; plainText: string }> {
+  return apiFetch(`.gzh.copyhtml?id=${encodeURIComponent(id)}`)
+}
+
+export async function listGzhRevisions(id: string): Promise<GzhArticleVersion[]> {
+  const data = await apiFetch<{ revisions: GzhArticleVersion[] }>(`.gzh.revisions?id=${encodeURIComponent(id)}`)
+  return data.revisions
+}
+
+export async function rollbackGzhRevision(
+  id: string,
+  targetRevision: number,
+  expectedRevision: number,
+): Promise<GzhProjectRecord> {
+  const data = await apiFetchDetailed<{ project: GzhProjectRecord }>(`.gzh.rollback?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ targetRevision, expectedRevision }),
+  })
+  return data.project
+}
+
+export async function uploadGzhInlineImage(
+  id: string,
+  file: Blob,
+  fileName = 'screenshot.png',
+): Promise<{ assetId: string; alt: string; markdown: string; url: string }> {
+  const response = await fetch(`${BASE}.gzh.image?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'image/png',
+      'X-File-Name': encodeURIComponent(fileName),
+    },
+    body: file,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new HostError(body?.error ?? `上传截图失败 (HTTP ${response.status})`, response.status)
+  }
+  return response.json()
+}
+
+export async function replaceGzhInlineImage(
+  id: string,
+  oldAssetId: string,
+  file: Blob,
+  fileName = 'screenshot.png',
+): Promise<GzhProjectRecord> {
+  const response = await fetch(
+    `${BASE}.gzh.image?id=${encodeURIComponent(id)}&replaceAssetId=${encodeURIComponent(oldAssetId)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'image/png',
+        'X-File-Name': encodeURIComponent(fileName),
+      },
+      body: file,
+    },
+  )
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new HostError(body?.error ?? `替换配图失败 (HTTP ${response.status})`, response.status)
+  }
+  const data = await response.json() as { project: GzhProjectRecord }
+  return data.project
+}
+
+export async function regenerateGzhInlineImage(
+  id: string,
+  input: { assetId: string; prompt?: string; alt?: string; imageBackendId?: string },
+): Promise<GzhProjectRecord> {
+  const data = await apiFetchDetailed<{ project: GzhProjectRecord }>(`.gzh.image?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'regenerate', ...input }),
+  })
+  return data.project
 }
 
 /** 导出成稿 ZIP（article.md / article.html / 图片 / 质检报告），返回 Blob 供下载。 */
@@ -329,8 +419,20 @@ export async function exportGzhBundle(id: string): Promise<Blob> {
   return response.blob()
 }
 
-export async function syncGzhWechatDraft(id: string): Promise<{ mediaId: string; imageCount: number }> {
-  const data = await apiFetch<{ draft: { mediaId: string; imageCount: number } }>(`.gzh.wechat.draft?id=${encodeURIComponent(id)}`, { method: 'POST' })
+export async function syncGzhWechatDraft(
+  id: string,
+  options?: { accountId?: string; updateMediaId?: string },
+): Promise<{ mediaId: string; imageCount: number; updated?: boolean; accountName?: string }> {
+  const data = await apiFetch<{ draft: { mediaId: string; imageCount: number; updated?: boolean; accountName?: string } }>(
+    `.gzh.wechat.draft?id=${encodeURIComponent(id)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(options?.accountId ? { accountId: options.accountId } : {}),
+        ...(options?.updateMediaId ? { updateMediaId: options.updateMediaId } : {}),
+      }),
+    },
+  )
   return data.draft
 }
 

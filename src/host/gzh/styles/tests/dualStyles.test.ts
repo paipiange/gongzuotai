@@ -153,8 +153,16 @@ async function createHarness(options?: {
     },
   } as unknown as LlmService
 
+  const wechatCalls: Array<{ kind: 'create' | 'update'; mediaId?: string; appId?: string; imageCount: number }> = []
   const wechat = {
-    createArticleDraft: async () => ({ mediaId: 'media-mock', imageCount: 0 }),
+    createArticleDraft: async (input: { inlineImages: unknown[] }, cfg?: { appId?: string }) => {
+      wechatCalls.push({ kind: 'create', appId: cfg?.appId, imageCount: input.inlineImages.length })
+      return { mediaId: `media-mock-${wechatCalls.length}`, imageCount: input.inlineImages.length }
+    },
+    updateArticleDraft: async (input: { mediaId: string; inlineImages: unknown[] }, cfg?: { appId?: string }) => {
+      wechatCalls.push({ kind: 'update', mediaId: input.mediaId, appId: cfg?.appId, imageCount: input.inlineImages.length })
+      return { mediaId: input.mediaId, imageCount: input.inlineImages.length }
+    },
     createStickerDraft: async () => ({ mediaId: 'sticker-mock', imageCount: 0 }),
     fetchArticleSummary: async () => [],
   } as unknown as WechatPublishService
@@ -181,7 +189,7 @@ async function createHarness(options?: {
   })
   queue.onTaskChange(() => service.reconcile())
 
-  return { service, repo, exports, queue, textBackendId: textBackend.id, capturedPrompts }
+  return { service, repo, settings, exports, queue, textBackendId: textBackend.id, capturedPrompts, wechatCalls }
 }
 
 describe('dual writing styles (khazix & khazix-paipiange)', () => {
@@ -437,5 +445,90 @@ describe('dual writing styles (khazix & khazix-paipiange)', () => {
 
     await eventually(() => cmp.projects.every((p) => h.service.getDetail(p.id)?.status === 'ready'))
     expect(h.repo.getRevision(project.id, 2)?.markdown).toBe(rev2.markdown)
+  })
+
+  it('supports inline screenshot upload/replace, copyable rich HTML, quality auto-fix, revision rollback, deep review, and multi-account draft update', async () => {
+    const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lN8AAAAASUVORK5CYII=', 'base64')
+    const h = await createHarness({
+      onPrompt: ({ user }) => {
+        if (user.includes('严格审稿编辑')) {
+          return JSON.stringify({
+            issues: [
+              { layer: 2, severity: 'warning', code: 'review:rhythm', message: '中段可以再加一句短停顿', suggestion: '拆出一句独立短段' },
+            ],
+          })
+        }
+        return null
+      },
+    })
+    h.queue.start()
+
+    const project = h.service.createProject({
+      topic: 'LocalTidy 本地文件整理工具',
+      sourceUrls: [],
+      mode: 'simple',
+      styleId: 'khazix-paipiange',
+      lengthMode: 'standard',
+      evidenceMode: 'source-based',
+      generateImages: false,
+      imageCount: 2,
+      coverMode: 'none',
+      extraRequirement: '',
+      reviewMode: 'auto',
+      textBackendId: h.textBackendId,
+    })
+    h.service.startGeneration(project.id)
+    await eventually(() => h.service.getDetail(project.id)?.status === 'ready')
+
+    // 1. 上传实拍截图并插入正文（asset:<id> 完整回读）+ 替换单图
+    const uploaded = h.service.uploadInlineImage(project.id, { bytes: TINY_PNG, name: 'main-ui.png' })
+    expect(uploaded.markdown).toBe(`![main-ui](asset:${uploaded.assetId})`)
+    const cur1 = h.service.getDetail(project.id)!.article!
+    h.service.updateArticle(project.id, cur1.revision, {
+      markdown: `${cur1.markdown}\n\n${uploaded.markdown}\n`,
+    })
+    await eventually(() => h.service.getDetail(project.id)?.currentRevision === 2 && h.service.getDetail(project.id)?.status === 'ready')
+    const rev2 = h.service.getDetail(project.id)!.article!
+    expect(rev2.blocks.some((b) => b.kind === 'img' && b.assetId === uploaded.assetId)).toBe(true)
+
+    const replacedProj = await h.service.replaceInlineImage(project.id, { oldAssetId: uploaded.assetId, bytes: TINY_PNG, name: 'better-ui.png' })
+    expect(replacedProj.currentRevision).toBe(3)
+    const rev3 = h.service.getDetail(project.id)!.article!
+    expect(rev3.blocks.some((b) => b.kind === 'img' && b.assetId && b.assetId !== uploaded.assetId)).toBe(true)
+
+    // 2. 复制富文本 HTML（含内联 data:image）+ 深度风格审校（deepReview）+ 一键按质检修复
+    const copyable = h.service.renderCopyableHtml(project.id)
+    expect(copyable.html).toContain('data:image/png;base64,')
+    expect(copyable.plainText).toContain('LocalTidy')
+
+    const deepReport = await h.service.validateNow(project.id, { deepReview: true })
+    expect(deepReport.issues.some((i) => i.code === 'review:rhythm' && i.origin === 'model')).toBe(true)
+
+    const fixed = await h.service.fixArticleByQuality(project.id, { expectedRevision: 3 })
+    expect(fixed.fixed).toBe(true)
+    expect(fixed.project.currentRevision).toBe(4)
+
+    // 3. 历史版本列表 + 追加式回滚 + 乐观锁 409
+    const revisions = h.service.listRevisions(project.id)
+    expect(revisions.map((r) => r.revision)).toEqual([4, 3, 2, 1])
+    await expect(h.service.rollbackRevision(project.id, { targetRevision: 1, expectedRevision: 99 })).rejects.toThrow(VersionConflictError)
+    const rolled = await h.service.rollbackRevision(project.id, { targetRevision: 1, expectedRevision: 4 })
+    expect(rolled.currentRevision).toBe(5)
+    expect(h.repo.getRevision(project.id, 5)?.markdown).toBe(h.repo.getRevision(project.id, 1)?.markdown)
+
+    // 4. 多公众号账号选择 + 原地更新已有草稿 media_id
+    const accA = h.settings.saveWechatAccount({ name: '主号', appId: 'wx_main_001', appSecret: 'sec_main_001', defaultAuthor: '拍片哥主号' })
+    const accB = h.settings.saveWechatAccount({ name: '工具号', appId: 'wx_tool_002', appSecret: 'sec_tool_002', defaultAuthor: '拍片哥工具号' })
+    h.service.uploadProjectCover(project.id, { bytes: TINY_PNG, name: 'cover.png' })
+
+    const firstSync = await h.service.syncWechatDraft(project.id, { accountId: accB.id })
+    expect(firstSync.updated).toBe(false)
+    expect(firstSync.accountName).toBe('工具号')
+    expect(h.wechatCalls[0]).toMatchObject({ kind: 'create', appId: 'wx_tool_002' })
+
+    const secondSync = await h.service.syncWechatDraft(project.id, { accountId: accA.id, updateMediaId: firstSync.mediaId })
+    expect(secondSync.updated).toBe(true)
+    expect(secondSync.mediaId).toBe(firstSync.mediaId)
+    expect(h.wechatCalls[1]).toMatchObject({ kind: 'update', mediaId: firstSync.mediaId, appId: 'wx_main_001' })
   })
 })

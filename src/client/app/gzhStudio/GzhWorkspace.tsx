@@ -4,9 +4,11 @@ import {
   CaretRight,
   CheckCircle,
   CircleNotch,
+  Copy,
   DownloadSimple,
   FileZip,
   ImageSquare,
+  MagicWand,
   PaperPlaneTilt,
   Pause,
   Play,
@@ -35,19 +37,24 @@ import {
   cancelGzhProject,
   deleteGzhProject,
   exportGzhBundle,
+  fixGzhArticleByQuality,
   generateGzhCover,
+  getGzhCopyableHtml,
   getGzhProject,
   getGzhStyles,
   getGzhThemes,
   getWechatChannelConfig,
   patchGzhArticle,
   pauseGzhProject,
+  regenerateGzhInlineImage,
+  replaceGzhInlineImage,
   resumeGzhProject,
   retryGzhStep,
   setGzhCoverAsset,
   startGzhProject,
   syncGzhWechatDraft,
   uploadGzhCover,
+  uploadGzhInlineImage,
   validateGzhProject,
   type WechatChannelSummary,
 } from '../hostClient'
@@ -57,6 +64,7 @@ import { GZH_STATUS_LABELS } from './GzhStudioPage'
 import { GzhStickerPanel } from './GzhStickerPanel'
 import { GzhRewritePanel } from './GzhRewritePanel'
 import { GzhStylePreview } from './GzhStylePreview'
+import { GzhRevisionHistory } from './GzhRevisionHistory'
 
 type GzhTab = 'plan' | 'article' | 'preview' | 'sticker' | 'rewrite' | 'deliver'
 
@@ -173,6 +181,11 @@ export function GzhWorkspace({
   const busyRef = useRef(false)
   const [stylePresets, setStylePresets] = useState<GzhStylePublicInfo[]>([])
   const [wechatChannel, setWechatChannel] = useState<WechatChannelSummary | null>(null)
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('')
+  const [draftSyncMode, setDraftSyncMode] = useState<'new' | 'update'>('new')
+  const [copyingHtml, setCopyingHtml] = useState(false)
+  const [uploadingInline, setUploadingInline] = useState(false)
+  const [replacingAssetId, setReplacingAssetId] = useState<string | null>(null)
 
   // 正文编辑表单
   const [title, setTitle] = useState('')
@@ -187,6 +200,9 @@ export function GzhWorkspace({
   const [selectedTitleId, setSelectedTitleId] = useState('')
   const loadedRevisionRef = useRef<number | null>(null)
   const coverInputRef = useRef<HTMLInputElement | null>(null)
+  const inlineImageInputRef = useRef<HTMLInputElement | null>(null)
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null)
+  const markdownRef = useRef<HTMLTextAreaElement | null>(null)
 
   const refresh = useCallback(async (silent = true) => {
     try {
@@ -215,12 +231,18 @@ export function GzhWorkspace({
   useEffect(() => {
     getGzhThemes().then(setThemeOptions).catch(() => undefined)
     getGzhStyles().then((res) => setStylePresets(res.styles)).catch(() => undefined)
-    getWechatChannelConfig().then(setWechatChannel).catch(() => undefined)
+    getWechatChannelConfig().then((cfg) => {
+      setWechatChannel(cfg)
+      if (cfg.activeId) setSelectedAccountId((prev) => prev || cfg.activeId || '')
+    }).catch(() => undefined)
   }, [projectId])
 
   useEffect(() => {
     if (tab === 'deliver' || tab === 'sticker') {
-      getWechatChannelConfig().then(setWechatChannel).catch(() => undefined)
+      getWechatChannelConfig().then((cfg) => {
+        setWechatChannel(cfg)
+        if (cfg.activeId) setSelectedAccountId((prev) => prev || cfg.activeId || '')
+      }).catch(() => undefined)
     }
   }, [tab])
 
@@ -328,6 +350,77 @@ export function GzhWorkspace({
       onToast('成稿包已导出', 'success')
     } catch (cause) {
       onToast(cause instanceof Error ? cause.message : '导出失败', 'warning')
+    }
+  }
+
+  const insertMarkdownAtCaret = (snippet: string) => {
+    const el = markdownRef.current
+    if (!el) {
+      setMarkdown((prev) => `${prev.trimEnd()}\n\n${snippet}\n`)
+      return
+    }
+    const start = el.selectionStart ?? markdown.length
+    const end = el.selectionEnd ?? markdown.length
+    const prefix = markdown.slice(0, start)
+    const suffix = markdown.slice(end)
+    const lead = prefix && !prefix.endsWith('\n\n') ? (prefix.endsWith('\n') ? '\n' : '\n\n') : ''
+    const trail = suffix && !suffix.startsWith('\n') ? '\n\n' : '\n'
+    const next = `${prefix}${lead}${snippet}${trail}${suffix}`
+    setMarkdown(next)
+    const caret = (prefix + lead + snippet + trail).length
+    window.requestAnimationFrame(() => {
+      el.focus()
+      el.setSelectionRange(caret, caret)
+    })
+  }
+
+  const handleUploadInlineFile = async (file: Blob, fileName = 'screenshot.png') => {
+    if (uploadingInline) return
+    setUploadingInline(true)
+    try {
+      const uploaded = await uploadGzhInlineImage(projectId, file, fileName)
+      insertMarkdownAtCaret(uploaded.markdown)
+      onToast('截图已入库并插入正文，点击「保存正文」即可生效并参与预览与同步', 'success')
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : '截图上传失败', 'warning')
+    } finally {
+      setUploadingInline(false)
+    }
+  }
+
+  const handleCopyRichHtml = async () => {
+    if (copyingHtml) return
+    setCopyingHtml(true)
+    try {
+      const { html, plainText } = await getGzhCopyableHtml(projectId)
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([plainText], { type: 'text/plain' }),
+          }),
+        ])
+        onToast('已复制带样式的公众号富文本，可直接 Ctrl+V 粘贴到微信公众平台编辑器', 'success')
+      } else {
+        const container = document.createElement('div')
+        container.innerHTML = html
+        container.style.position = 'fixed'
+        container.style.left = '-9999px'
+        document.body.appendChild(container)
+        const range = document.createRange()
+        range.selectNodeContents(container)
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(range)
+        document.execCommand('copy')
+        sel?.removeAllRanges()
+        container.remove()
+        onToast('已复制带样式正文，可直接粘贴到公众号编辑器', 'success')
+      }
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : '复制富文本失败', 'warning')
+    } finally {
+      setCopyingHtml(false)
     }
   }
 
@@ -567,22 +660,119 @@ export function GzhWorkspace({
               <section className="pa-gzh__panel pa-gzh__editor-body">
                 <div className="pa-gzh__editor-toolbar">
                   <h3 className="pa-gzh__panel-title">正文 Markdown（版本 r{article.revision}）</h3>
-                  <span className="pa-gzh__editor-count">共 {markdown.length} 字符 · 纯汉字 {countCjk(markdown)} 字</span>
+                  <div className="pa-gzh__style-bar-actions">
+                    <input
+                      ref={inlineImageInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      style={{ display: 'none' }}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        event.target.value = ''
+                        if (file) void handleUploadInlineFile(file, file.name)
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="pa-gzh__btn pa-gzh__btn--sm"
+                      disabled={uploadingInline || busy}
+                      onClick={() => inlineImageInputRef.current?.click()}
+                    >
+                      <UploadSimple aria-hidden="true" size={14} />{uploadingInline ? '上传中…' : '上传截图插入正文'}
+                    </button>
+                    <span className="pa-gzh__editor-count">共 {markdown.length} 字符 · 纯汉字 {countCjk(markdown)} 字</span>
+                  </div>
                 </div>
                 <textarea
+                  ref={markdownRef}
                   className="pa-gzh__input pa-gzh__editor-textarea"
                   value={markdown}
                   onChange={(event) => setMarkdown(event.target.value)}
+                  onPaste={(event) => {
+                    const items = Array.from(event.clipboardData?.items ?? [])
+                    const imgItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+                    if (!imgItem) return
+                    const file = imgItem.getAsFile()
+                    if (!file) return
+                    event.preventDefault()
+                    void handleUploadInlineFile(file, file.name || `pasted-${Date.now()}.png`)
+                  }}
                   spellCheck={false}
                   aria-label="正文 Markdown 编辑器"
                 />
-                <p className="pa-gzh__editor-hint">支持 ## 小节标题、**加粗**、列表与引用块语法。保存后会自动重新排版并跑一遍质量质检。</p>
+                <p className="pa-gzh__editor-hint">支持 ## 小节标题、**加粗**、列表、引用块，以及直接 <strong>Ctrl+V 粘贴截图</strong>插入正文。保存后会自动重新排版并跑一遍质量质检。</p>
               </section>
               <div className="pa-gzh__editor-foot">
                 <button type="button" className="pa-gzh__btn pa-gzh__btn--primary" disabled={saving || busy} onClick={() => void saveArticle()}>
                   {saving ? '保存中…' : '保存正文'}
                 </button>
               </div>
+
+              {article.blocks.some((b) => b.kind === 'img' && b.assetId) && (
+                <section className="pa-gzh__panel" data-testid="gzh-inline-images">
+                  <h3 className="pa-gzh__panel-title"><ImageSquare aria-hidden="true" size={16} /> 正文配图管理（替换本地截图 / AI 单图重画）</h3>
+                  <input
+                    ref={replaceImageInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    style={{ display: 'none' }}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      const oldId = replacingAssetId
+                      setReplacingAssetId(null)
+                      if (!file || !oldId) return
+                      void withBusy(async () => {
+                        loadedRevisionRef.current = null
+                        await replaceGzhInlineImage(projectId, oldId, file, file.name)
+                      }, '已替换为本地实拍截图并生成新版本')
+                    }}
+                  />
+                  <div className="pa-gzh__inline-imgs">
+                    {article.blocks.filter((b): b is typeof b & { assetId: string } => b.kind === 'img' && Boolean(b.assetId)).map((img, idx) => (
+                      <div key={`${img.id}-${img.assetId}`} className="pa-gzh__inline-img-card">
+                        <img src={assetUrl(img.assetId)} alt={img.alt || `正文配图 ${idx + 1}`} />
+                        <div className="pa-gzh__inline-img-info">
+                          <strong>图 {idx + 1}：{img.alt || '未命名配图'}</strong>
+                          <div className="pa-gzh__style-bar-actions">
+                            <button
+                              type="button"
+                              className="pa-gzh__btn pa-gzh__btn--sm"
+                              disabled={busy}
+                              onClick={() => { setReplacingAssetId(img.assetId); replaceImageInputRef.current?.click() }}
+                            >
+                              <UploadSimple aria-hidden="true" size={13} />换成本地截图
+                            </button>
+                            <button
+                              type="button"
+                              className="pa-gzh__btn pa-gzh__btn--sm"
+                              disabled={busy}
+                              onClick={() => void withBusy(async () => {
+                                loadedRevisionRef.current = null
+                                await regenerateGzhInlineImage(projectId, { assetId: img.assetId, alt: img.alt })
+                              }, `第 ${idx + 1} 张配图已 AI 重画并生成新版本`)}
+                            >
+                              <Sparkle aria-hidden="true" size={13} />AI 重画此图
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <GzhRevisionHistory
+                projectId={projectId}
+                currentRevision={article.revision}
+                currentMarkdown={markdown}
+                busy={busy}
+                onRolledBack={async () => {
+                  loadedRevisionRef.current = null
+                  await refresh(false)
+                }}
+                onToast={onToast}
+              />
             </div>
           ) : (
             <section className="pa-gzh__panel pa-gzh__empty">
@@ -598,7 +788,19 @@ export function GzhWorkspace({
           <section className="pa-gzh__panel pa-gzh__preview-box">
             <div className="pa-gzh__editor-toolbar">
               <h3 className="pa-gzh__panel-title">排版预览</h3>
-              {article && <span className="pa-gzh__editor-count">主题：{GZH_THEME_NAMES[article.themeId] ?? '自定义主题'}</span>}
+              <div className="pa-gzh__style-bar-actions">
+                {article && <span className="pa-gzh__editor-count">主题：{GZH_THEME_NAMES[article.themeId] ?? '自定义主题'}</span>}
+                {detail.renderedHtml && (
+                  <button
+                    type="button"
+                    className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary"
+                    disabled={copyingHtml}
+                    onClick={() => void handleCopyRichHtml()}
+                  >
+                    <Copy aria-hidden="true" size={14} />{copyingHtml ? '复制中…' : '复制带样式正文'}
+                  </button>
+                )}
+              </div>
             </div>
             {detail.renderedHtml ? (
               <iframe
@@ -617,9 +819,36 @@ export function GzhWorkspace({
           <section className="pa-gzh__panel pa-gzh__quality">
             <div className="pa-gzh__editor-toolbar">
               <h3 className="pa-gzh__panel-title">质量质检</h3>
-              <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => validateGzhProject(projectId), '质检完成')}>
-                <SealCheck aria-hidden="true" size={14} />重新质检
-              </button>
+              <div className="pa-gzh__style-bar-actions">
+                <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" disabled={busy} onClick={() => void withBusy(() => validateGzhProject(projectId), '质检完成')}>
+                  <SealCheck aria-hidden="true" size={14} />重新质检
+                </button>
+                {(detail.config.styleId === 'khazix' || detail.config.styleId === 'khazix-paipiange') && (
+                  <button
+                    type="button"
+                    className="pa-gzh__btn pa-gzh__btn--sm"
+                    disabled={busy || !article}
+                    title="消耗 1 次文字模型调用，检查故事节奏、是否强行升维与活人感"
+                    onClick={() => void withBusy(() => validateGzhProject(projectId, { deepReview: true }), '深度风格审校完成')}
+                  >
+                    <Sparkle aria-hidden="true" size={14} />深度风格审校（AI）
+                  </button>
+                )}
+                {article && quality && (quality.hardFails > 0 || quality.warnings > 0) && (
+                  <button
+                    type="button"
+                    className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary"
+                    disabled={busy}
+                    onClick={() => void withBusy(async () => {
+                      loadedRevisionRef.current = null
+                      const res = await fixGzhArticleByQuality(projectId, article.revision)
+                      if (!res.fixed && res.note) onToast(res.note, 'info')
+                    }, '已按质检建议一键修复并生成新版本')}
+                  >
+                    <MagicWand aria-hidden="true" size={14} />一键按质检修复
+                  </button>
+                )}
+              </div>
             </div>
             {quality ? (
               <>
@@ -792,8 +1021,38 @@ export function GzhWorkspace({
               </div>
             )}
             {wechatChannel?.configured && (
-              <div className="pa-gzh__wechat-status">
-                <span>当前同步账号：<strong>{wechatChannel.appId}</strong></span>
+              <div className="pa-gzh__wechat-status" data-testid="gzh-wechat-controls">
+                <div className="pa-gzh__wechat-status-left">
+                  {wechatChannel.accounts.length > 0 ? (
+                    <label className="pa-gzh__wechat-account-pick">
+                      <span>同步目标账号：</span>
+                      <select
+                        className="pa-gzh__select"
+                        aria-label="同步目标公众号"
+                        value={selectedAccountId || wechatChannel.activeId || ''}
+                        onChange={(event) => setSelectedAccountId(event.target.value)}
+                      >
+                        {wechatChannel.accounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.name}（{acc.appId}）{acc.id === wechatChannel.activeId ? ' · 默认' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <span>当前同步账号：<strong>{wechatChannel.appId}</strong></span>
+                  )}
+                  {detail.wechatSyncs.length > 0 && (
+                    <div className="pa-gzh__segmented" role="group" aria-label="草稿同步模式">
+                      <button type="button" data-active={draftSyncMode === 'update'} onClick={() => setDraftSyncMode('update')}>
+                        更新上次草稿
+                      </button>
+                      <button type="button" data-active={draftSyncMode === 'new'} onClick={() => setDraftSyncMode('new')}>
+                        新建一条草稿
+                      </button>
+                    </div>
+                  )}
+                </div>
                 {onOpenSettings && (
                   <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" onClick={onOpenSettings}>公众号设置</button>
                 )}
@@ -816,10 +1075,17 @@ export function GzhWorkspace({
                     onOpenSettings?.()
                     return
                   }
+                  const lastMediaId = draftSyncMode === 'update' ? detail.wechatSyncs[0]?.mediaId : undefined
                   void withBusy(async () => {
                     try {
-                      const draft = await syncGzhWechatDraft(projectId)
-                      onToast(`已同步到公众号草稿箱（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`, 'success')
+                      const draft = await syncGzhWechatDraft(projectId, {
+                        accountId: selectedAccountId || undefined,
+                        updateMediaId: lastMediaId,
+                      })
+                      onToast(
+                        `${draft.updated ? '已原地更新' : '已新建同步'}公众号草稿${draft.accountName ? `（${draft.accountName}）` : ''}（media_id: ${draft.mediaId}，含 ${draft.imageCount} 张图）`,
+                        'success',
+                      )
                     } catch (cause) {
                       const msg = cause instanceof Error ? cause.message : '同步草稿失败'
                       if (/AppID|AppSecret|微信公众号/.test(msg) && onOpenSettings) {
@@ -833,14 +1099,20 @@ export function GzhWorkspace({
                 }}
               >
                 <PaperPlaneTilt aria-hidden="true" size={26} weight="duotone" />
-                <strong>同步到公众号草稿箱</strong>
+                <strong>{draftSyncMode === 'update' && detail.wechatSyncs.length > 0 ? '更新上次公众号草稿' : '同步到公众号草稿箱'}</strong>
                 <p>
                   {wechatChannel && !wechatChannel.configured
                     ? '尚未配置公众号 AppID / AppSecret，点击将直接跳转至设置中心进行配置。'
-                    : '把标题、正文与配图上传为公众号草稿（需在设置中配置公众号凭证；不会自动群发）。'}
+                    : draftSyncMode === 'update' && detail.wechatSyncs.length > 0
+                      ? `直接覆盖更新上次同步的草稿（${detail.wechatSyncs[0].mediaId.slice(0, 14)}…），避免草稿箱重复。`
+                      : '把标题、正文与配图上传为公众号草稿（支持上方选择目标公众号；不会自动群发）。'}
                 </p>
                 <span className="pa-gzh__deliver-action">
-                  {wechatChannel && !wechatChannel.configured ? '去配置公众号' : '同步草稿'}
+                  {wechatChannel && !wechatChannel.configured
+                    ? '去配置公众号'
+                    : draftSyncMode === 'update' && detail.wechatSyncs.length > 0
+                      ? '更新现有草稿'
+                      : '同步草稿'}
                 </span>
               </button>
             </div>

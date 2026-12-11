@@ -250,7 +250,74 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.gzh.validate', ['POST'], async (request) => wrap(async () => {
     const id = queryId(request)
     if (!id) return error('缺少项目 id')
-    return json({ report: await gzh.validateNow(id) })
+    const body = await bodyOf(request)
+    const deepReview = body.deepReview === true
+    return json({ report: await gzh.validateNow(id, { deepReview, signal: request.signal }) })
+  }))
+
+  register('/api/paipiange.gzh.fix', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    const body = await bodyOf(request)
+    const expectedRevision = Math.round(Number(body.expectedRevision))
+    if (!Number.isFinite(expectedRevision) || expectedRevision < 1) return error('缺少 expectedRevision')
+    return json(await gzh.fixArticleByQuality(id, { expectedRevision, signal: request.signal }))
+  }))
+
+  register('/api/paipiange.gzh.copyhtml', ['GET'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    return json(gzh.renderCopyableHtml(id))
+  }))
+
+  register('/api/paipiange.gzh.revisions', ['GET'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    return json({ revisions: gzh.listRevisions(id) })
+  }))
+
+  register('/api/paipiange.gzh.rollback', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    const body = await bodyOf(request)
+    const targetRevision = Math.round(Number(body.targetRevision))
+    const expectedRevision = Math.round(Number(body.expectedRevision))
+    if (!Number.isFinite(targetRevision) || targetRevision < 1) return error('缺少 targetRevision')
+    if (!Number.isFinite(expectedRevision) || expectedRevision < 1) return error('缺少 expectedRevision')
+    return json({ project: await gzh.rollbackRevision(id, { targetRevision, expectedRevision }) })
+  }))
+
+  register('/api/paipiange.gzh.image', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    const contentType = (request.headers.get('content-type') || '').toLowerCase()
+    const replaceAssetId = new URL(request.url).searchParams.get('replaceAssetId')?.trim() || ''
+    if (contentType.startsWith('image/') || contentType.includes('application/octet-stream')) {
+      const rawName = request.headers.get('x-file-name') || 'screenshot.png'
+      let name = rawName
+      try { name = decodeURIComponent(rawName) } catch { /* keep raw */ }
+      const bytes = Buffer.from(await request.arrayBuffer())
+      if (replaceAssetId) {
+        return json({ project: await gzh.replaceInlineImage(id, { oldAssetId: replaceAssetId, bytes, name }) })
+      }
+      const uploaded = gzh.uploadInlineImage(id, { bytes, name })
+      return json({ ...uploaded, url: `/api/paipiange.asset?id=${encodeURIComponent(uploaded.assetId)}` })
+    }
+    const body = await bodyOf(request)
+    if (body.mode === 'regenerate') {
+      const assetId = typeof body.assetId === 'string' ? body.assetId.trim() : ''
+      if (!assetId) return error('缺少需要重画的配图 assetId')
+      return json({
+        project: await gzh.regenerateInlineImage(id, {
+          assetId,
+          prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+          alt: typeof body.alt === 'string' ? body.alt : undefined,
+          imageBackendId: typeof body.imageBackendId === 'string' && body.imageBackendId.trim() ? body.imageBackendId.trim() : undefined,
+          signal: request.signal,
+        }),
+      })
+    }
+    return error('请上传图片文件，或指定 mode="regenerate"')
   }))
 
   register('/api/paipiange.gzh.export', ['POST'], async (request) => wrap(async () => {
@@ -271,7 +338,13 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
   register('/api/paipiange.gzh.wechat.draft', ['POST'], async (request) => wrap(async () => {
     const id = queryId(request)
     if (!id) return error('缺少项目 id')
-    return json({ draft: await gzh.syncWechatDraft(id) })
+    const body = await bodyOf(request)
+    return json({
+      draft: await gzh.syncWechatDraft(id, {
+        accountId: typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : undefined,
+        updateMediaId: typeof body.updateMediaId === 'string' && body.updateMediaId.trim() ? body.updateMediaId.trim() : undefined,
+      }),
+    })
   }))
 
   register('/api/paipiange.gzh.cover', ['POST'], async (request) => wrap(async () => {

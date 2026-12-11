@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer'
 import type {
   ArticleBlock,
   GzhAccountInsightRecord,
+  GzhArticleVersion,
   GzhBrowserReadonlyAuth,
   GzhCapabilities,
   GzhCompareStylesInput,
@@ -91,6 +92,7 @@ import {
 import {
   DUAL_STYLE_SYSTEM_PROMPT,
   buildDualOutlinePrompt,
+  buildDualReviewPrompt,
   buildDualRevisePrompt,
   buildDualTopicPrompt,
   buildDualWritePrompt,
@@ -592,7 +594,15 @@ export class GzhPipelineService {
     const current = this.deps.repo.getRevision(projectId, expectedRevision)
     if (!current) throw new GzhError('正文版本不存在', 'PROJECT_NOT_FOUND', 404)
 
-    const blocks = safe.markdown !== undefined ? markdownToBlocks(safe.markdown) : current.blocks
+    const rawBlocks = safe.markdown !== undefined ? markdownToBlocks(safe.markdown) : current.blocks
+    const blocks = rawBlocks.map((block) => {
+      if (block.kind !== 'img' || !block.assetId) return block
+      const asset = this.deps.assets.getById(block.assetId)
+      if (!asset || asset.kind !== 'image' || asset.deletedAt || isPrivateAsset(asset)) {
+        return { ...block, assetId: undefined }
+      }
+      return block
+    })
     const markdown = safe.markdown ?? current.markdown
     if (blocks.length === 0 && safe.markdown !== undefined) {
       throw new GzhError('编辑后的正文为空，已保留原版本', 'PLAN_INVALID', 400)
@@ -604,15 +614,27 @@ export class GzhPipelineService {
       markdown,
       blocks,
       themeId: safe.themeId ?? current.themeId,
-      ruleVersion: RULE_VERSION,
+      ruleVersion: current.ruleVersion || RULE_VERSION,
       humanized: safe.markdown !== undefined ? false : current.humanized,
       wordCount: countCjk(blocksToPlainText(blocks)),
+      styleId: current.styleId ?? project.config.styleId,
+      styleVersion: current.styleVersion ?? project.config.styleVersion ?? null,
+      ruleDigest: current.ruleDigest ?? project.config.ruleDigest ?? null,
+      resolvedOptions: current.resolvedOptions ?? null,
     }
     if (!next.title) throw new GzhError('标题不能为空', 'PLAN_INVALID', 400)
 
     const newRevision = this.deps.repo.bumpRevision(projectId)
     this.deps.repo.upsertRevision(projectId, newRevision, next)
     this.deps.repo.stalePendingSteps(projectId, newRevision)
+    // 手动编辑正文只重跑 render → validate → finalize，绝不能重跑前置生成节点覆盖用户修改
+    for (const priorStep of ['research', 'topic', 'outline', 'write', 'humanize', 'visuals'] as const) {
+      this.deps.repo.ensureStep(projectId, priorStep, newRevision, 'skipped')
+      this.deps.repo.updateStep(projectId, priorStep, newRevision, {
+        status: 'skipped',
+        output: { skipped: '手动编辑正文，保留当前内容直接重新排版与质检' },
+      })
+    }
     this.deps.repo.updateProject(projectId, {
       title: next.title,
       wordCount: next.wordCount,
@@ -625,26 +647,260 @@ export class GzhPipelineService {
     return this.requireProject(projectId)
   }
 
-  /** 同步重跑排版 + 质检（UI 的「重新质检」按钮）。 */
-  async validateNow(projectId: string): Promise<GzhQualityReport> {
+  // ---------- 历史版本与回滚 ----------
+
+  listRevisions(projectId: string): GzhArticleVersion[] {
+    this.requireProject(projectId)
+    return this.deps.repo.listRevisions(projectId)
+  }
+
+  /** 回滚到指定历史版本（追加为新版本，不覆盖也不删除中间版本）。 */
+  async rollbackRevision(
+    projectId: string,
+    input: { targetRevision: number; expectedRevision: number },
+  ): Promise<GzhProjectRecord> {
+    const project = this.requireProject(projectId)
+    if (input.expectedRevision !== project.currentRevision) {
+      throw new VersionConflictError('内容已被其他操作更新，请刷新后重试', input.expectedRevision, project.currentRevision)
+    }
+    const target = this.deps.repo.getRevision(projectId, input.targetRevision)
+    if (!target) throw new GzhError(`历史版本 r${input.targetRevision} 不存在`, 'PROJECT_NOT_FOUND', 404)
+    if (target.revision === project.currentRevision) return project
+
+    const newRevision = this.deps.repo.bumpRevision(projectId)
+    this.deps.repo.upsertRevision(projectId, newRevision, {
+      title: target.title,
+      digest: target.digest,
+      author: target.author,
+      markdown: target.markdown,
+      blocks: target.blocks,
+      themeId: target.themeId,
+      ruleVersion: target.ruleVersion,
+      humanized: target.humanized,
+      wordCount: target.wordCount,
+      styleId: target.styleId ?? project.config.styleId,
+      styleVersion: target.styleVersion ?? null,
+      ruleDigest: target.ruleDigest ?? null,
+      resolvedOptions: target.resolvedOptions ?? null,
+    })
+    if (target.styleId && target.styleId !== project.config.styleId) {
+      this.deps.repo.updateProjectConfig(projectId, {
+        ...project.config,
+        styleId: target.styleId,
+        styleVersion: target.styleVersion ?? undefined,
+        ruleDigest: target.ruleDigest ?? undefined,
+      })
+    }
+    this.deps.repo.stalePendingSteps(projectId, newRevision)
+    this.deps.repo.updateProject(projectId, {
+      title: target.title,
+      wordCount: target.wordCount,
+      currentDetail: `已从 r${target.revision} 回滚并生成 r${newRevision}`,
+      errorCode: null,
+      errorMessage: null,
+    })
+    await this.validateNow(projectId)
+    return this.requireProject(projectId)
+  }
+
+  // ---------- 正文截图上传、单图替换与 AI 单图重画 ----------
+
+  uploadInlineImage(projectId: string, input: { bytes: Buffer; name?: string; alt?: string }): { assetId: string; alt: string; markdown: string } {
+    this.requireProject(projectId)
+    if (!input.bytes || input.bytes.byteLength === 0) throw new GzhError('图片数据为空', 'PLAN_INVALID', 400)
+    if (input.bytes.byteLength > 10 * 1024 * 1024) throw new GzhError('图片不能超过 10MB', 'PLAN_INVALID', 413)
+    const mimeType = detectImageMimeFromMagic(input.bytes)
+    if (!mimeType) throw new GzhError('图片格式无效，仅支持 JPEG、PNG 或 WebP', 'PLAN_INVALID', 400)
+    const cleanName = (input.name || '正文截图').trim().slice(0, 64)
+    const alt = (input.alt || cleanName.replace(/\.[^.]+$/, '') || '实拍截图').trim().slice(0, 80)
+    const asset = this.deps.assets.save({
+      kind: 'image',
+      name: cleanName,
+      mimeType,
+      data: input.bytes,
+      tags: ['gzh', 'inline'],
+    })
+    return { assetId: asset.id, alt, markdown: `![${alt}](asset:${asset.id})` }
+  }
+
+  /** 用本地实拍截图替换当前正文中的指定配图（新建版本并重新质检）。 */
+  async replaceInlineImage(projectId: string, input: { oldAssetId: string; bytes: Buffer; name?: string }): Promise<GzhProjectRecord> {
+    const project = this.requireProject(projectId)
+    const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
+    if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
+    const hasTarget = revision.blocks.some((b) => b.kind === 'img' && b.assetId === input.oldAssetId)
+    if (!hasTarget) throw new GzhError('未在当前正文中找到指定的配图', 'PLAN_INVALID', 404)
+
+    const uploaded = this.uploadInlineImage(projectId, { bytes: input.bytes, name: input.name })
+    const nextBlocks = revision.blocks.map((b) => (
+      b.kind === 'img' && b.assetId === input.oldAssetId ? { ...b, assetId: uploaded.assetId, src: undefined } : b
+    ))
+    const nextMarkdown = revision.markdown.includes(`asset:${input.oldAssetId}`)
+      ? revision.markdown.split(`asset:${input.oldAssetId}`).join(`asset:${uploaded.assetId}`)
+      : blocksToMarkdown(nextBlocks)
+    const newRevision = this.deps.repo.bumpRevision(projectId)
+    this.deps.repo.upsertRevision(projectId, newRevision, {
+      ...revision,
+      blocks: nextBlocks,
+      markdown: nextMarkdown,
+    })
+    this.deps.repo.stalePendingSteps(projectId, newRevision)
+    this.deps.repo.updateProject(projectId, { currentDetail: `已替换正文配图（r${newRevision}）` })
+    await this.validateNow(projectId)
+    return this.requireProject(projectId)
+  }
+
+  /** AI 重画正文中的单张配图（新建版本并重新质检）。 */
+  async regenerateInlineImage(
+    projectId: string,
+    input: { assetId: string; prompt?: string; alt?: string; imageBackendId?: string; signal?: AbortSignal },
+  ): Promise<GzhProjectRecord> {
+    const project = this.requireProject(projectId)
+    const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
+    if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
+    const targetBlock = revision.blocks.find((b) => b.kind === 'img' && b.assetId === input.assetId)
+    if (!targetBlock) throw new GzhError('未在当前正文中找到指定的配图', 'PLAN_INVALID', 404)
+
+    const alt = (input.alt || targetBlock.alt || revision.title || '正文配图').trim().slice(0, 80)
+    const prompt = (input.prompt?.trim() || `公众号文章配图：${alt}。结合主题「${revision.title}」，干净构图、清晰质感、无文字水印。`).slice(0, 600)
+    const asset = await this.visuals.generateFigure({
+      prompt,
+      negativePrompt: '文字乱码, 水印, logo, 低分辨率, 变形',
+      width: 1024,
+      height: 576,
+      backendId: input.imageBackendId ?? project.config.imageBackendId,
+      model: project.config.imageModel,
+      name: `配图-${alt}`,
+      signal: input.signal,
+    })
+    const nextBlocks = revision.blocks.map((b) => (
+      b.kind === 'img' && b.assetId === input.assetId ? { ...b, assetId: asset.id, alt, src: undefined } : b
+    ))
+    const nextMarkdown = revision.markdown.includes(`asset:${input.assetId}`)
+      ? revision.markdown.split(`asset:${input.assetId}`).join(`asset:${asset.id}`)
+      : blocksToMarkdown(nextBlocks)
+    const newRevision = this.deps.repo.bumpRevision(projectId)
+    this.deps.repo.upsertRevision(projectId, newRevision, {
+      ...revision,
+      blocks: nextBlocks,
+      markdown: nextMarkdown,
+    })
+    this.deps.repo.stalePendingSteps(projectId, newRevision)
+    this.deps.repo.updateProject(projectId, { currentDetail: `已重画配图并生成 r${newRevision}` })
+    await this.validateNow(projectId)
+    return this.requireProject(projectId)
+  }
+
+  /** 按当前质检问题一键 AI 定向润色修复（新建版本，绝不覆盖旧稿）。 */
+  async fixArticleByQuality(
+    projectId: string,
+    input: { expectedRevision: number; signal?: AbortSignal },
+  ): Promise<{ fixed: boolean; project: GzhProjectRecord; report: GzhQualityReport; note?: string }> {
+    const project = this.requireProject(projectId)
+    if (input.expectedRevision !== project.currentRevision) {
+      throw new VersionConflictError('内容已被其他操作更新，请刷新后重试', input.expectedRevision, project.currentRevision)
+    }
+    const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
+    if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
+
+    let report = this.deps.repo.getQualityReport(projectId, project.currentRevision)
+    if (!report) report = await this.validateNow(projectId)
+    const actionable = report.issues.filter((i) => i.severity === 'error' || i.severity === 'warning')
+    if (actionable.length === 0) {
+      return { fixed: false, project, report, note: '当前文章没有需要修复的质检问题' }
+    }
+
+    const textBackend = resolveGzhTextBackend(this.deps, project.config.textBackendId, project.config.textModel)
+    if (!textBackend) throw new GzhError('未配置可用的文字模型后端，无法执行一键修复', 'MODEL_NOT_CONFIGURED', 400)
+
+    const facts = this.deps.repo.listFacts(projectId)
+    let systemPrompt = SAFETY_SYSTEM
+    let userPrompt: string
+    if (isDualStyleId(project.config.styleId)) {
+      systemPrompt = DUAL_STYLE_SYSTEM_PROMPT
+      const options = revision.resolvedOptions ?? resolveDualStyleOptions(project.config)
+      userPrompt = buildDualRevisePrompt({
+        title: revision.title,
+        markdown: revision.markdown,
+        facts,
+        options,
+        issues: actionable,
+      })
+    } else {
+      const style = this.resolveStyleOf(project.config.styleId)
+      const issuesBlock = actionable.slice(0, 10).map((i, idx) => `${idx + 1}. ${i.message}`).join('\n')
+      userPrompt = `${buildHumanizePrompt({ title: revision.title, markdown: revision.markdown, style, facts })}\n\n【本次质检优先修复项】\n${issuesBlock}`
+    }
+
+    const raw = await runGzhTextPrompt(this.deps, textBackend, { system: systemPrompt, user: userPrompt }, input.signal)
+    const fixedMd = cleanMarkdown(raw)
+    const fixedBlocks = markdownToBlocks(fixedMd)
+    const fixedCjk = countCjk(blocksToPlainText(fixedBlocks))
+    if (fixedBlocks.length < 3 || fixedCjk < 80) {
+      throw new GzhError('一键修复结果过短，已保留原版本', 'QUALITY_BLOCKED', 502)
+    }
+
+    const newRevision = this.deps.repo.bumpRevision(projectId)
+    this.deps.repo.upsertRevision(projectId, newRevision, {
+      ...revision,
+      markdown: fixedMd,
+      blocks: fixedBlocks,
+      humanized: true,
+      wordCount: fixedCjk,
+    })
+    this.deps.repo.stalePendingSteps(projectId, newRevision)
+    this.deps.repo.updateProject(projectId, {
+      wordCount: fixedCjk,
+      currentDetail: `已按质检建议一键修复并生成 r${newRevision}`,
+    })
+    const nextReport = await this.validateNow(projectId)
+    return { fixed: true, project: this.requireProject(projectId), report: nextReport }
+  }
+
+  /** 生成可直接复制粘贴到微信公众号编辑器的带内联图片 HTML。 */
+  renderCopyableHtml(projectId: string): { html: string; plainText: string } {
+    const project = this.requireProject(projectId)
+    const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
+    if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
+    const html = renderArticleHtml({
+      theme: this.resolveThemeOf(revision.themeId),
+      themeId: revision.themeId,
+      blocks: revision.blocks,
+      assetUrl: (assetId) => this.assetToDataUrl(assetId) ?? '',
+      title: revision.title,
+      author: revision.author,
+    })
+    return { html, plainText: `${revision.title}\n\n${blocksToPlainText(revision.blocks)}` }
+  }
+
+  /** 同步重跑排版 + 质检（支持可选 deepReview 模型深度风格审校）。 */
+  async validateNow(projectId: string, options?: { deepReview?: boolean; signal?: AbortSignal }): Promise<GzhQualityReport> {
     const project = this.requireProject(projectId)
     const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
     if (!revision) throw new GzhError('正文尚未生成', 'PROJECT_NOT_FOUND', 404)
     const html = renderArticleHtml({ theme: this.resolveThemeOf(revision.themeId), themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
     let report: GzhQualityReport
     if (isDualStyleId(project.config.styleId)) {
-      const options = revision.resolvedOptions ?? resolveDualStyleOptions(project.config)
+      const styleOptions = revision.resolvedOptions ?? resolveDualStyleOptions(project.config)
       const sources = this.deps.repo.listSources(projectId).filter((s) => s.status === 'retrieved')
+      let modelReview: ((prompt: string) => Promise<string>) | undefined
+      let reviewPrompt: string | undefined
+      if (options?.deepReview) {
+        const textBackend = resolveGzhTextBackend(this.deps, project.config.textBackendId, project.config.textModel)
+        if (!textBackend) throw new GzhError('未配置可用的文字模型后端，无法执行深度风格审校', 'MODEL_NOT_CONFIGURED', 400)
+        reviewPrompt = buildDualReviewPrompt({ title: revision.title, markdown: revision.markdown, options: styleOptions })
+        modelReview = (prompt: string) => runGzhTextPrompt(this.deps, textBackend, { system: DUAL_STYLE_SYSTEM_PROMPT, user: prompt }, options.signal)
+      }
       report = await runDualStyleValidation({
         title: revision.title,
         markdown: revision.markdown,
         blocks: revision.blocks,
-        options,
+        options: styleOptions,
         sources,
         topicText: project.config.topic,
         themeHtml: html,
         imageCount: countImageBlocks(revision.blocks),
-      })
+      }, { modelReview, reviewPrompt })
     } else {
       const style = this.resolveStyleOf(project.config.styleId)
       report = runQualityValidation({
@@ -660,7 +916,9 @@ export class GzhPipelineService {
     this.deps.repo.saveQualityReport(projectId, project.currentRevision, report)
     this.deps.repo.updateProject(projectId, {
       status: report.passed ? 'ready' : 'needs_attention',
-      currentDetail: report.passed ? '重新质检通过' : '重新质检未通过，请处理问题',
+      currentDetail: report.passed
+        ? (options?.deepReview ? '深度风格审校通过' : '重新质检通过')
+        : '重新质检未通过，请处理问题',
       errorCode: report.passed ? null : 'QUALITY_BLOCKED',
       errorMessage: report.passed ? null : `${report.hardFails} 项质检未通过`,
     })
@@ -748,14 +1006,28 @@ export class GzhPipelineService {
     return { id: result.id, fileName: result.fileName, relativePath: result.relativePath, sizeBytes: result.sizeBytes }
   }
 
-  /** 同步到微信公众号草稿箱（独立显式动作，绝不自动群发）。 */
-  async syncWechatDraft(projectId: string): Promise<{ mediaId: string; imageCount: number }> {
+  /** 同步到微信公众号草稿箱（支持多账号选择与更新已有 media_id，绝不自动群发）。 */
+  async syncWechatDraft(
+    projectId: string,
+    options?: { accountId?: string; updateMediaId?: string },
+  ): Promise<{ mediaId: string; imageCount: number; updated: boolean; accountName?: string }> {
     const project = this.requireProject(projectId)
     if (project.status === 'cancelled' || project.status === 'failed') {
       throw new GzhError('项目已取消或失败，不能同步草稿', 'PUBLISH_UNCERTAIN', 409)
     }
     const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
     if (!revision) throw new GzhError('正文尚未生成，无法同步草稿', 'PROJECT_NOT_FOUND', 404)
+
+    let configOverride: { appId: string; appSecret: string; defaultAuthor?: string } | undefined
+    let accountName: string | undefined
+    if (options?.accountId?.trim()) {
+      const account = this.deps.settings.getWechatAccount(options.accountId.trim())
+      if (!account || !account.appId || !account.appSecret) {
+        throw new GzhError('所选公众号账号不存在或缺少 AppSecret，请先在「设置中心 → 微信公众号」检查配置', 'PUBLISH_UNCERTAIN', 400)
+      }
+      configOverride = { appId: account.appId, appSecret: account.appSecret, defaultAuthor: account.defaultAuthor }
+      accountName = account.name
+    }
 
     let coverAsset = project.coverAssetId ? this.deps.assets.getById(project.coverAssetId) : null
     if (!coverAsset || coverAsset.kind !== 'image' || coverAsset.deletedAt) {
@@ -779,17 +1051,23 @@ export class GzhPipelineService {
       return { dataUrl }
     })
     const contentHtml = renderArticleHtml({ theme: this.resolveThemeOf(revision.themeId), themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
-    const result = await this.deps.wechat.createArticleDraft({
+    const updateMediaId = options?.updateMediaId?.trim() || ''
+    const draftPayload = {
       title: revision.title,
-      author: revision.author,
+      author: revision.author || configOverride?.defaultAuthor,
       digest: revision.digest,
       contentHtml,
       inlineImages,
       coverDataUrl,
-    })
+    }
+    const result = updateMediaId
+      ? await this.deps.wechat.updateArticleDraft({ ...draftPayload, mediaId: updateMediaId }, configOverride)
+      : await this.deps.wechat.createArticleDraft(draftPayload, configOverride)
     this.deps.repo.recordWechatSync(projectId, revision.revision, result.mediaId, revision.title)
-    this.deps.repo.updateProject(projectId, { currentDetail: '已同步到公众号草稿箱' })
-    return { mediaId: result.mediaId, imageCount: result.imageCount }
+    this.deps.repo.updateProject(projectId, {
+      currentDetail: updateMediaId ? '已更新公众号草稿箱中的现有草稿' : '已同步到公众号草稿箱',
+    })
+    return { mediaId: result.mediaId, imageCount: result.imageCount, updated: Boolean(updateMediaId), accountName }
   }
 
   // ---------- 公众号封面管理（上传 / AI 生成 / 指定正文首图） ----------
@@ -2066,7 +2344,7 @@ export class GzhPipelineService {
           const outline = outlineFromOutput(this.latestSucceededStep(project.id, 'outline', inputRevision))
           blocks = attachFiguresToBlocks(blocks, figures, outline)
           if (blocks !== revision.blocks) {
-            repo.upsertRevision(project.id, inputRevision, { ...revision, blocks })
+            repo.upsertRevision(project.id, inputRevision, { ...revision, blocks, markdown: blocksToMarkdown(blocks) })
           }
         }
         const html = renderArticleHtml({
