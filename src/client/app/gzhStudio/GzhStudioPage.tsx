@@ -5,20 +5,24 @@ import {
   Newspaper,
   Plus,
   Trash,
+  TrendUp,
   WarningCircle,
   X,
 } from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhProjectRecord, type GzhStep } from '../../../shared/gzh/types'
+import { GZH_STEP_LABELS, type GzhCapabilities, type GzhCreateInput, type GzhHotTopicResult, type GzhProjectRecord, type GzhStep } from '../../../shared/gzh/types'
 import {
   archiveGzhProject,
   createGzhProject,
   deleteGzhProject,
   getGzhCapabilities,
+  getGzhHotTopics,
   listBackends,
   listGzhProjects,
   type Backend,
 } from '../hostClient'
+import { fetchTophubNodes } from '../hostClient/library'
+import type { TophubNode } from '../hostClient/types'
 import { formatLocalTime, type ToastState } from '../primitives'
 import { GzhWorkspace } from './GzhWorkspace'
 import gzhStudioStyles from './gzhStudio.css?raw'
@@ -80,6 +84,48 @@ export function GzhStudioPage({
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const submitLockRef = useRef(false)
+
+  // 热点选题面板状态
+  const [hotOpen, setHotOpen] = useState(false)
+  const [hotWindow, setHotWindow] = useState<'2h' | '24h' | '7d'>('24h')
+  const [hotCategory, setHotCategory] = useState('')
+  const [hotNodes, setHotNodes] = useState<TophubNode[]>([])
+  const [hotNodesLoaded, setHotNodesLoaded] = useState(false)
+  const [hotResult, setHotResult] = useState<GzhHotTopicResult | null>(null)
+  const [hotLoading, setHotLoading] = useState(false)
+  const [hotError, setHotError] = useState('')
+
+  const ensureHotNodes = async () => {
+    if (hotNodesLoaded) return
+    setHotNodesLoaded(true)
+    try {
+      setHotNodes(await fetchTophubNodes())
+    } catch {
+      // 榜单节点列表加载失败不阻塞 aihot 通道
+    }
+  }
+
+  const queryHotTopics = async () => {
+    setHotLoading(true)
+    setHotError('')
+    try {
+      setHotResult(await getGzhHotTopics({ window: hotWindow, category: hotCategory || undefined, limit: 8 }))
+    } catch (cause) {
+      setHotError(cause instanceof Error ? cause.message : '拉取热点失败')
+      setHotResult(null)
+    } finally {
+      setHotLoading(false)
+    }
+  }
+
+  const pickHotTopic = (item: GzhHotTopicResult['items'][number]) => {
+    setForm((f) => ({
+      ...f,
+      topic: item.title,
+      sourceUrls: item.source === 'aihot' && item.url ? item.url : f.sourceUrls,
+    }))
+    onToast('已填入热点选题，可在主题框内继续修改', 'success')
+  }
 
   const loadAll = useCallback(async () => {
     try {
@@ -350,6 +396,73 @@ export function GzhStudioPage({
                   placeholder={'https://example.com/article\nhttps://mp.weixin.qq.com/s/xxx'}
                 />
               </label>
+
+              <div className="pa-gzh__hot">
+                <button
+                  type="button"
+                  className="pa-gzh__btn pa-gzh__btn--sm"
+                  aria-expanded={hotOpen}
+                  onClick={() => { setHotOpen((v) => !v); void ensureHotNodes() }}
+                >
+                  <TrendUp aria-hidden="true" size={14} />热点选题{hotOpen ? '收起' : '展开'}
+                </button>
+                {hotOpen && (
+                  <div className="pa-gzh__hot-panel">
+                    <div className="pa-gzh__hot-controls">
+                      <div className="pa-gzh__segmented" aria-label="热点时间范围">
+                        {([['2h', '2小时'], ['24h', '24小时'], ['7d', '7天']] as const).map(([value, label]) => (
+                          <button key={value} type="button" data-active={hotWindow === value} onClick={() => setHotWindow(value)}>{label}</button>
+                        ))}
+                      </div>
+                      <select
+                        className="pa-gzh__select"
+                        aria-label="热点范围"
+                        value={hotCategory}
+                        onChange={(event) => setHotCategory(event.target.value)}
+                      >
+                        <option value="">AI 资讯（aihot）</option>
+                        {hotNodes.map((node) => (
+                          <option key={node.id} value={node.name}>{`${node.name}${node.board ? ` · ${node.board}` : ''}（tophub）`}</option>
+                        ))}
+                      </select>
+                      <button type="button" className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary" onClick={() => void queryHotTopics()} disabled={hotLoading}>
+                        {hotLoading ? '查询中…' : '查热点'}
+                      </button>
+                    </div>
+                    {hotError && <p className="pa-gzh__hot-error" role="alert">{hotError}</p>}
+                    {hotResult && !hotError && (
+                      <>
+                        <p className="pa-gzh__hot-note">
+                          来源：{hotResult.sourcesUsed.join('、') || '无'}；候选热度仅供选题参考，不预测流量结果。
+                          {hotResult.degraded && hotResult.sourceErrors.length > 0 && (
+                            <em>（部分来源不可用：{hotResult.sourceErrors.map((e) => e.source).join('、')}，已自动降级为单源）</em>
+                          )}
+                        </p>
+                        {hotResult.items.length === 0 ? (
+                          <p className="pa-gzh__hot-note">当前条件下没有可用热点，换个时间范围试试。</p>
+                        ) : (
+                          <ul className="pa-gzh__hot-list">
+                            {hotResult.items.map((item) => (
+                              <li key={item.id}>
+                                <button type="button" className="pa-gzh__hot-item" onClick={() => pickHotTopic(item)}>
+                                  <span className="pa-gzh__hot-item-title">
+                                    {item.title}
+                                    {item.recentlyWritten && <span className="pa-gzh__badge" data-status="draft">近期写过类似主题</span>}
+                                  </span>
+                                  <span className="pa-gzh__hot-item-meta">
+                                    {item.platform} · {item.window}{item.rank ? ` · 第${item.rank}名` : ''}{item.heat ? ` · 热度${item.heat}` : ''}
+                                  </span>
+                                  {item.explanation && <span className="pa-gzh__hot-item-reason">{item.explanation}</span>}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
 
               <div className="pa-gzh__grid">
                 <div className="pa-gzh__field">

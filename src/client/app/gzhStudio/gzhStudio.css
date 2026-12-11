@@ -327,9 +327,8 @@
 .pa-root .pa-gzh__row-error {
   font-size: 12px;
   color: var(--pa-danger, #c0392b);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .pa-root .pa-gzh__row-caret {
@@ -1133,6 +1132,107 @@
   .pa-root .pa-gzh__title-card {
     transition: none;
   }
+}
+
+/* ---------- 热点选题面板 ---------- */
+
+.pa-root .pa-gzh__hot-panel {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: var(--pa-radius-sm);
+  background: var(--pa-bg-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pa-root .pa-gzh__hot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.pa-root .pa-gzh__hot-controls .pa-gzh__select {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+.pa-root .pa-gzh__hot-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pa-muted);
+  line-height: 1.6;
+}
+
+.pa-root .pa-gzh__hot-note em {
+  font-style: normal;
+  color: var(--pa-warning, #b8860b);
+}
+
+.pa-root .pa-gzh__hot-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pa-danger, #c0392b);
+  line-height: 1.6;
+}
+
+.pa-root .pa-gzh__hot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.pa-root .pa-gzh__hot-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--pa-border-soft);
+  border-radius: var(--pa-radius-sm);
+  background: var(--pa-panel-raised, #fffaf3);
+  color: var(--pa-text);
+  cursor: pointer;
+  transition: border-color var(--pa-motion-fast) ease, box-shadow var(--pa-motion-fast) ease;
+}
+
+.pa-root .pa-gzh__hot-item:hover {
+  border-color: var(--pa-accent);
+  box-shadow: 0 2px 8px rgba(120, 70, 20, 0.12);
+}
+
+.pa-root .pa-gzh__hot-item:focus-visible {
+  outline: 2px solid var(--pa-accent);
+  outline-offset: 2px;
+}
+
+.pa-root .pa-gzh__hot-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.pa-root .pa-gzh__hot-item-meta {
+  font-size: 11px;
+  color: var(--pa-muted);
+}
+
+.pa-root .pa-gzh__hot-item-reason {
+  font-size: 11px;
+  color: var(--pa-text-soft, #7a6a55);
+  line-height: 1.5;
 }
 
 /* ---------- 窄屏适配 ---------- */

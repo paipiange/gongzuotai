@@ -252,3 +252,30 @@ export function defaultThemeForStyle(styleId: GzhStyleId): GzhThemeId {
   if (styleId === 'paipiange') return 'paipiange'
   return 'brief'
 }
+
+/** P1 热点选题：统一来源的热点候选（aihot / tophub 适配后归一）。 */
+export interface GzhHotTopicItem {
+  id: string
+  title: string
+  url: string
+  /** aihot 或 tophub:<节点名>。 */
+  source: string
+  platform: string
+  /** 归一化热度 0–100，仅来源内部相对参考。 */
+  score: number
+  window: '2h' | '24h' | '7d'
+  publishedAt?: string
+  eventAt?: string
+  rank?: number
+  heat?: string
+  explanation?: string
+  /** 近期已创作过同类主题（仅提示）。 */
+  recentlyWritten?: boolean
+}
+
+export interface GzhHotTopicResult {
+  items: GzhHotTopicItem[]
+  sourcesUsed: string[]
+  sourceErrors: Array<{ source: string; message: string }>
+  degraded: boolean
+}

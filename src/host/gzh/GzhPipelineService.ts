@@ -29,6 +29,7 @@ import { GzhError, isGzhTaskPayload, type GzhTaskPayload } from './types'
 import { GzhVisualService } from './VisualService'
 import { runGzhTextPrompt, resolveGzhTextBackend } from './textBackend'
 import { fetchSourcePage } from './ResearchService'
+import { fetchHotTopics, type HotTopicResult, type HotTopicWindow } from './HotTopicProvider'
 import {
   RULE_VERSION,
   SAFETY_SYSTEM,
@@ -426,6 +427,23 @@ export class GzhPipelineService {
   }
 
   /** 客户端能力探测（文字/生图后端就绪状态、风格/主题清单、最近一次偏好）。 */
+  /** P1：热点选题候选（aihot + tophub 统一来源，降级与近期同类提示）。 */
+  async hotTopics(input: { category?: string; window?: string; limit?: number }): Promise<HotTopicResult> {
+    const recent = this.deps.repo
+      .listProjects('', undefined, 50, 0)
+      .filter((project) => {
+        const at = Date.parse(project.updatedAt ?? '')
+        return Number.isFinite(at) && at >= Date.now() - 30 * 24 * 3600 * 1000
+      })
+      .map((project) => `${project.title} ${project.config.topic}`.trim())
+    return fetchHotTopics({
+      category: input.category || undefined,
+      window: (['2h', '24h', '7d'] as const).includes(input.window as never) ? (input.window as HotTopicWindow) : undefined,
+      limit: input.limit,
+      recentTitles: recent,
+    })
+  }
+
   capabilities(): GzhCapabilities {
     let resolution: ReturnType<typeof resolveGzhTextBackend> | null = null
     try {

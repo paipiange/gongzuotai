@@ -7,6 +7,7 @@ import type {
   GzhArticleVersion,
   GzhCapabilities,
   GzhCreateInput,
+  GzhHotTopicResult,
   GzhProjectDetail,
   GzhProjectRecord,
   GzhQualityReport,
@@ -15,7 +16,7 @@ import type {
 } from '../../../shared/gzh/types'
 import { apiFetch, BASE, HostError } from './client'
 
-export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion }
+export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult }
 
 export interface GzhRevisionConflict {
   errorCode: 'REVISION_CONFLICT'
@@ -62,6 +63,16 @@ async function apiFetchDetailed<T>(path: string, init?: RequestInit): Promise<T>
 export async function getGzhCapabilities(): Promise<GzhCapabilities> {
   const data = await apiFetch<{ capabilities: GzhCapabilities }>(`.gzh.capabilities`)
   return data.capabilities
+}
+
+/** 拉取热点选题候选（aihot + tophub 统一来源）。 */
+export async function getGzhHotTopics(params?: { window?: '2h' | '24h' | '7d'; category?: string; limit?: number }): Promise<GzhHotTopicResult> {
+  const qs = new URLSearchParams()
+  if (params?.window) qs.set('window', params.window)
+  if (params?.category) qs.set('category', params.category)
+  if (params?.limit) qs.set('limit', String(params.limit))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return apiFetch<GzhHotTopicResult>(`.gzh.hottopics${suffix}`)
 }
 
 export async function createGzhProject(input: GzhCreateInput): Promise<GzhProjectRecord> {

@@ -31,6 +31,19 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
 
   register('/api/paipiange.gzh.capabilities', ['GET'], async () => wrap(() => json({ capabilities: gzh.capabilities() })))
 
+  register('/api/paipiange.gzh.hottopics', ['GET'], async (request) => wrap(async () => {
+    const url = new URL(request.url)
+    const window = url.searchParams.get('window') ?? ''
+    const category = url.searchParams.get('category') ?? ''
+    const limitRaw = Number(url.searchParams.get('limit'))
+    const result = await gzh.hotTopics({
+      window: ['2h', '24h', '7d'].includes(window) ? window : undefined,
+      category: category || undefined,
+      limit: Number.isFinite(limitRaw) ? limitRaw : undefined,
+    })
+    return json(result)
+  }))
+
   register('/api/paipiange.gzh.projects', ['GET', 'POST'], async (request) => wrap(async () => {
     if (request.method === 'POST') {
       const body = await bodyOf(request)
