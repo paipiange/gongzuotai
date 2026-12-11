@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type {
   GzhArchetype,
   GzhEvidenceMode,
@@ -131,10 +132,12 @@ export function recommendedImageCountForStyle(styleId: GzhStyleId, lengthMode?: 
 
 /** 读取本地固化的上游元数据（纯本地文件，运行时绝不发起网络请求）。 */
 export function readUpstreamStyleMeta(): UpstreamStyleMeta | null {
+  const here = dirname(fileURLToPath(import.meta.url))
   const candidates = [
+    resolve(here, '../engines/writing-styles/khazix/upstream.json'),
+    resolve(here, '../../../../engines/writing-styles/khazix/upstream.json'),
+    resolve(here, '../../../engines/writing-styles/khazix/upstream.json'),
     resolve(process.cwd(), 'engines/writing-styles/khazix/upstream.json'),
-    resolve(__dirname, '../../../../engines/writing-styles/khazix/upstream.json'),
-    resolve(__dirname, '../../../engines/writing-styles/khazix/upstream.json'),
   ]
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue
