@@ -35,7 +35,7 @@ const RULE_DIGEST = createHash('sha256').update(JSON.stringify(CANONICAL_SPEC)).
 
 export const KHAZIX_PAIPIANGE_STYLE_PRESET: WritingStylePreset = {
   id: 'khazix-paipiange',
-  displayName: '卡神和拍片哥综合',
+  displayName: '拍片哥和卡神',
   tagline: '卡神的故事感与洞察 + 拍片哥的短平快、真截图与实用落地',
   description: '单主线融合写法（绝非拼接）：开头抓好奇与痛点，中段给真实亮点与实操用法，尾段交代门槛避坑，短句少废话。',
   styleVersion: KP_VERSION,

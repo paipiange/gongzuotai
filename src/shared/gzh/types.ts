@@ -247,7 +247,10 @@ export interface GzhCreateInput {
   styleId: GzhStyleId
   generateImages: boolean
   imageCount: number
+  /** 封面生成策略。 */
   coverMode: GzhCoverMode
+  /** 生成定稿后自动推送到微信公众号草稿箱（默认 true；未配置公众号时自动跳过，不阻塞成稿）。 */
+  autoSyncWechatDraft?: boolean
   extraRequirement: string
   reviewMode: GzhReviewMode
   textBackendId?: string
@@ -388,6 +391,8 @@ export interface GzhCapabilities {
   stylePresets?: GzhStylePublicInfo[]
   themes: GzhThemeInfo[]
   prefs: GzhProjectConfig | null
+  /** 当前是否已配置可用微信公众号 AppID/AppSecret。 */
+  wechatConfigured?: boolean
 }
 
 export const GZH_STEPS: GzhStep[] = ['research', 'topic', 'outline', 'write', 'humanize', 'visuals', 'render', 'validate', 'finalize']

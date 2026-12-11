@@ -100,7 +100,7 @@ ${sourcesBlock}
   }
 
   // khazix-paipiange（单一独立融合策略，绝非拼接）
-  return `请以「卡神和拍片哥综合」风格（styleId=khazix-paipiange, v${input.options.styleVersion}）完成公众号选题策划与 6 个候选标题。
+  return `请以「拍片哥和卡神」风格（styleId=khazix-paipiange, v${input.options.styleVersion}）完成公众号选题策划与 6 个候选标题。
 
 【风格定位（单主线融合，禁止前后割裂拼接）】
 同时具备卡神的好奇心切入、自然过渡与证据洞察，以及拍片哥的短平快、少废话、明确实用价值与真实落地。
@@ -189,7 +189,7 @@ ${sourcesBlock}
   }
 
   // khazix-paipiange
-  return `请以「卡神和拍片哥综合」风格（styleId=khazix-paipiange）制定单主线融合大纲。
+  return `请以「拍片哥和卡神」风格（styleId=khazix-paipiange）制定单主线融合大纲。
 
 标题：${input.chosenTitle}
 选题：${input.topic}
@@ -286,7 +286,7 @@ ${sourcesBlock}
   }
 
   // khazix-paipiange
-  return `请以「卡神和拍片哥综合」风格（styleId=khazix-paipiange）撰写这篇微信公众号正文。
+  return `请以「拍片哥和卡神」风格（styleId=khazix-paipiange）撰写这篇微信公众号正文。
 
 标题：${input.title}（正文不要重复输出 # 大标题）
 文章原型：${archetypeMeta.label}（${archetypeMeta.hint}）
@@ -344,7 +344,7 @@ export function buildDualRevisePrompt(input: {
         '- 篇幅保持在 ' + input.options.minCjk + '–' + input.options.maxCjk + ' 字区间。',
       ].join('\n')
     : [
-        '- 保持「卡神和拍片哥综合」单主线轻快节奏：有好奇心与洞察，但句短段短（每段 1–3 句手机好读）、少废话。',
+        '- 保持「拍片哥和卡神」单主线轻快节奏：有好奇心与洞察，但句短段短（每段 1–3 句手机好读）、少废话。',
         '- 小标题控制在 0~3 个以内，保留核心实用步骤、真实限制与避坑提醒。',
         '- 篇幅保持在 ' + input.options.minCjk + '–' + input.options.maxCjk + ' 字区间。',
       ].join('\n')

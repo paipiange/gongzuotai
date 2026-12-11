@@ -194,6 +194,7 @@ export class GzhPipelineService {
         generateImages: config.generateImages,
         imageCount,
         coverMode: config.coverMode,
+        autoSyncWechatDraft: config.autoSyncWechatDraft !== false,
         extraRequirement: config.extraRequirement,
         reviewMode: config.reviewMode,
         textBackendId: config.textBackendId,
@@ -265,6 +266,7 @@ export class GzhPipelineService {
       generateImages: project.config.generateImages,
       imageCount: project.config.imageCount,
       coverMode: project.config.coverMode,
+      autoSyncWechatDraft: project.config.autoSyncWechatDraft,
       extraRequirement: project.config.extraRequirement,
       reviewMode: project.config.reviewMode,
       themeId: project.config.themeId,
@@ -417,6 +419,7 @@ export class GzhPipelineService {
         generateImages: input.generateImages ?? false,
         imageCount: sourceProject.config.imageCount,
         coverMode: input.generateImages ? sourceProject.config.coverMode : 'none',
+        autoSyncWechatDraft: false,
         extraRequirement: [sourceProject.config.extraRequirement, `同素材多风格对比（来源项目：${sourceProject.title}，风格：${styleLabel}）`]
           .filter(Boolean)
           .join('\n'),
@@ -2017,6 +2020,7 @@ export class GzhPipelineService {
       stylePresets: presets,
       themes: this.listThemes().map((theme) => ({ id: theme.id, name: theme.isCustom ? `${theme.name}（自定义）` : theme.name, isCustom: theme.isCustom, tokens: theme.tokens })),
       prefs: this.deps.repo.listProjects('', undefined, 1, 0)[0]?.config ?? null,
+      wechatConfigured: Boolean(this.deps.settings.getWechatChannelConfig()),
     }
   }
 
@@ -2451,7 +2455,32 @@ export class GzhPipelineService {
           errorCode: report.passed ? null : 'QUALITY_BLOCKED',
           errorMessage: report.passed ? null : `${report.hardFails} 项质检未通过`,
         })
-        return { ready: report.passed, passed: report.passed, coverAssetId: fresh?.coverAssetId ?? null }
+
+        // 勾选「生成完成后自动推送到公众号草稿」时：已配置公众号直接推草稿，未配置则静默跳过不报错
+        if (report.passed && config.autoSyncWechatDraft !== false) {
+          const wxConfig = this.deps.settings.getWechatChannelConfig()
+          if (!wxConfig) {
+            repo.updateProject(project.id, {
+              currentDetail: '已完成定稿（未配置公众号，已跳过自动推送草稿）',
+            })
+            return { ready: true, passed: true, coverAssetId: fresh?.coverAssetId ?? null, autoWechatDraft: 'skipped_unconfigured' }
+          }
+          try {
+            const synced = await this.syncWechatDraft(project.id)
+            repo.updateProject(project.id, {
+              currentDetail: `已完成定稿并自动推送到公众号草稿箱（media_id: ${synced.mediaId.slice(0, 14)}…）`,
+            })
+            return { ready: true, passed: true, coverAssetId: fresh?.coverAssetId ?? null, autoWechatDraft: 'synced', mediaId: synced.mediaId }
+          } catch (cause) {
+            const reason = cause instanceof Error ? cause.message : '自动推送草稿失败'
+            repo.updateProject(project.id, {
+              currentDetail: `已完成定稿（自动推送草稿未成功：${reason}，可在交付页重试）`,
+            })
+            return { ready: true, passed: true, coverAssetId: fresh?.coverAssetId ?? null, autoWechatDraft: 'failed', autoWechatError: reason }
+          }
+        }
+
+        return { ready: report.passed, passed: report.passed, coverAssetId: fresh?.coverAssetId ?? null, autoWechatDraft: 'disabled' }
       }
       default:
         throw new QueueTaskError(`未知流水线节点: ${step}`, 'PAYLOAD_INVALID', false)

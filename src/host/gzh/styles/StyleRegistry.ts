@@ -55,11 +55,14 @@ export function listPublicStylePresets(): GzhStylePublicInfo[] {
     isDualStyle: false,
   }))
 
-  // 把两套新风格放到前部推荐位，同时保留原有全部风格不覆盖
+  // 把精选三风格（拍片哥、卡神、拍片哥和卡神）固定置顶，保留其余全部风格不覆盖
+  const paipiangePreset = legacy.find((s) => s.id === 'paipiange')
+  const restLegacy = legacy.filter((s) => s.id !== 'paipiange')
   return [
+    ...(paipiangePreset ? [paipiangePreset] : []),
     KHAZIX_STYLE_PRESET.toPublicInfo(),
     KHAZIX_PAIPIANGE_STYLE_PRESET.toPublicInfo(),
-    ...legacy,
+    ...restLegacy,
   ]
 }
 

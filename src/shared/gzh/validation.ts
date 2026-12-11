@@ -233,6 +233,7 @@ export function validateGzhCreateInput(raw: unknown): GzhValidationResult {
     ? str(body.coverMode) as GzhCoverMode
     : 'generate'
   const generateImages = body.generateImages !== false
+  const autoSyncWechatDraft = body.autoSyncWechatDraft !== false
   const rawCount = Math.round(Number(body.imageCount))
   const imageCount = Number.isFinite(rawCount)
     ? Math.min(GZH_IMAGE_COUNT_MAX, Math.max(GZH_IMAGE_COUNT_MIN, rawCount))
@@ -322,6 +323,7 @@ export function validateGzhCreateInput(raw: unknown): GzhValidationResult {
       generateImages,
       imageCount,
       coverMode,
+      autoSyncWechatDraft,
       extraRequirement,
       reviewMode,
       textBackendId: str(body.textBackendId) || undefined,

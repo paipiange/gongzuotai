@@ -82,6 +82,26 @@ const STATUS_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'ready', label: '可交付' },
 ]
 
+const AUTO_SYNC_WECHAT_KEY = 'paipiange.gzh.defaultAutoSyncWechatDraft'
+
+function readDefaultAutoSyncWechat(): boolean {
+  try {
+    const raw = window.localStorage.getItem(AUTO_SYNC_WECHAT_KEY)
+    if (raw === '0' || raw === 'false') return false
+    return true
+  } catch {
+    return true
+  }
+}
+
+function writeDefaultAutoSyncWechat(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_SYNC_WECHAT_KEY, enabled ? '1' : '0')
+  } catch {
+    // 忽略受限存储环境
+  }
+}
+
 export function GzhStudioPage({
   targetProjectId,
   onOpenSettings,
@@ -102,9 +122,10 @@ export function GzhStudioPage({
   const [showCreate, setShowCreate] = useState(false)
   const [subView, setSubView] = useState<'list' | 'insights' | 'schedules'>('list')
   const [openProjectId, setOpenProjectId] = useState<string | null>(targetProjectId ?? null)
+  const [defaultAutoSyncWechat, setDefaultAutoSyncWechat] = useState<boolean>(() => readDefaultAutoSyncWechat())
 
   // 创建表单状态
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     topic: '',
     sourceUrls: '',
     mode: 'simple' as GzhCreateInput['mode'],
@@ -120,11 +141,24 @@ export function GzhStudioPage({
     generateImages: true,
     imageCount: 4,
     coverMode: 'generate' as GzhCreateInput['coverMode'],
+    autoSyncWechatDraft: readDefaultAutoSyncWechat(),
     reviewMode: 'auto' as GzhCreateInput['reviewMode'],
     textBackendId: '',
     imageBackendId: '',
     extraRequirement: '',
-  })
+  }))
+
+  const toggleDefaultAutoSyncWechat = (enabled: boolean) => {
+    setDefaultAutoSyncWechat(enabled)
+    writeDefaultAutoSyncWechat(enabled)
+    setForm((f) => ({ ...f, autoSyncWechatDraft: enabled }))
+    onToast(
+      enabled
+        ? '已开启默认设置：文章定稿后自动推送到公众号草稿（未配置公众号时自动跳过）'
+        : '已关闭默认设置：文章定稿后仅保存在本地，可在交付页手动同步',
+      'success',
+    )
+  }
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const submitLockRef = useRef(false)
@@ -501,6 +535,7 @@ export function GzhStudioPage({
         generateImages: form.generateImages,
         imageCount: form.imageCount,
         coverMode: form.coverMode,
+        autoSyncWechatDraft: form.autoSyncWechatDraft,
         reviewMode: form.reviewMode,
         textBackendId: form.textBackendId || undefined,
         imageBackendId: form.imageBackendId || undefined,
@@ -638,6 +673,17 @@ export function GzhStudioPage({
         <div className="pa-gzh__search">
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索项目标题或主题…" aria-label="搜索项目" />
         </div>
+        <label className="pa-gzh__auto-sync-toggle" title="勾选后，文章生成定稿自动推送到已配置的微信公众号草稿箱；若尚未配置公众号凭证则自动跳过，不影响本地成稿">
+          <input
+            type="checkbox"
+            checked={defaultAutoSyncWechat}
+            onChange={(event) => toggleDefaultAutoSyncWechat(event.target.checked)}
+          />
+          <span>默认生成后直推公众号草稿</span>
+          <em data-configured={capabilities?.wechatConfigured ? 'true' : 'false'}>
+            {capabilities?.wechatConfigured ? '已配公众号' : '未配将跳过'}
+          </em>
+        </label>
         <div className="pa-gzh__segmented" aria-label="状态筛选">
           {STATUS_FILTERS.map((item) => (
             <button key={item.id} type="button" data-active={statusFilter === item.id} onClick={() => setStatusFilter(item.id)}>{item.label}</button>
@@ -706,7 +752,7 @@ export function GzhStudioPage({
             基础排版与质检参考{' '}
             <code>{GZH_UPSTREAM_NOTICE.author}/{GZH_UPSTREAM_NOTICE.name}</code>
             （{GZH_UPSTREAM_NOTICE.license} · {GZH_UPSTREAM_NOTICE.copyright}）；
-            「卡神」与「卡神和拍片哥综合」写作方法参考{' '}
+            「卡神」与「拍片哥和卡神」写作方法参考{' '}
             <code>{GZH_KHAZIX_UPSTREAM_NOTICE.authorHandle}/{GZH_KHAZIX_UPSTREAM_NOTICE.name}</code>
             （{GZH_KHAZIX_UPSTREAM_NOTICE.license} · {GZH_KHAZIX_UPSTREAM_NOTICE.copyright}）。
           </span>
@@ -1147,6 +1193,34 @@ export function GzhStudioPage({
                     ))}
                   </select>
                 </label>
+                <div className="pa-gzh__field">
+                  <span className="pa-gzh__field-label">自动推送到公众号草稿</span>
+                  <label className="pa-gzh__check">
+                    <input
+                      type="checkbox"
+                      checked={form.autoSyncWechatDraft}
+                      onChange={(event) => {
+                        const next = event.target.checked
+                        setDefaultAutoSyncWechat(next)
+                        writeDefaultAutoSyncWechat(next)
+                        setForm((f) => ({ ...f, autoSyncWechatDraft: next }))
+                      }}
+                    />
+                    生成完成后直接推送到公众号草稿（默认开启）
+                  </label>
+                  <span className="pa-gzh__field-hint">
+                    {capabilities?.wechatConfigured
+                      ? '已配置公众号凭证，定稿后自动推送到草稿箱（不会自动群发）。'
+                      : (
+                        <>
+                          当前尚未配置公众号凭证，勾选后也不会阻塞生成（将自动跳过推送）。
+                          <button type="button" className="pa-gzh__inline-link" onClick={() => { setShowCreate(false); onOpenSettings() }}>
+                            去配置公众号
+                          </button>
+                        </>
+                      )}
+                  </span>
+                </div>
               </div>
 
               <label className="pa-gzh__field">

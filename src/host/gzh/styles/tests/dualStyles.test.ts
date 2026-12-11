@@ -210,7 +210,12 @@ describe('dual writing styles (khazix & khazix-paipiange)', () => {
     const khazix = styles.find((s) => s.id === 'khazix')!
     const kp = styles.find((s) => s.id === 'khazix-paipiange')!
     expect(khazix.name).toBe('卡神')
-    expect(kp.name).toBe('卡神和拍片哥综合')
+    expect(kp.name).toBe('拍片哥和卡神')
+    expect(styles.slice(0, 3).map((s) => ({ id: s.id, name: s.name }))).toEqual([
+      { id: 'paipiange', name: '拍片哥' },
+      { id: 'khazix', name: '卡神' },
+      { id: 'khazix-paipiange', name: '拍片哥和卡神' },
+    ])
     expect(khazix.attribution).toContain('khazix-writer')
     expect(kp.attribution).toContain('拍片哥')
     // 不泄露内部 system prompt 或密钥
@@ -291,7 +296,7 @@ describe('dual writing styles (khazix & khazix-paipiange)', () => {
 
     // 验证两套风格实际传入模型的 prompt 实质不同（topic / outline / write / humanize 全部区分）
     const khazixPrompts = h.capturedPrompts.filter((p) => p.user.includes('「卡神」风格'))
-    const hybridPrompts = h.capturedPrompts.filter((p) => p.user.includes('「卡神和拍片哥综合」风格'))
+    const hybridPrompts = h.capturedPrompts.filter((p) => p.user.includes('「拍片哥和卡神」风格'))
     expect(khazixPrompts.length).toBeGreaterThanOrEqual(4)
     expect(hybridPrompts.length).toBeGreaterThanOrEqual(4)
     expect(khazixPrompts.some((p) => p.user.includes('HKR'))).toBe(true)
@@ -530,5 +535,81 @@ describe('dual writing styles (khazix & khazix-paipiange)', () => {
     expect(secondSync.updated).toBe(true)
     expect(secondSync.mediaId).toBe(firstSync.mediaId)
     expect(h.wechatCalls[1]).toMatchObject({ kind: 'update', mediaId: firstSync.mediaId, appId: 'wx_main_001' })
+  })
+
+  it('auto-pushes to WeChat draft on finalize when checked & configured, skips cleanly when unconfigured or unchecked', async () => {
+    const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lN8AAAAASUVORK5CYII=', 'base64')
+    const h = await createHarness()
+    h.queue.start()
+
+    // 1. 默认勾选（autoSyncWechatDraft 缺省即 true），但尚未配置公众号 → 定稿成功且不调用推送
+    expect(h.service.capabilities().wechatConfigured).toBe(false)
+    const pUnconfigured = h.service.createProject({
+      topic: 'LocalTidy 未配置公众号自动跳过测试',
+      sourceUrls: [],
+      mode: 'simple',
+      styleId: 'khazix-paipiange',
+      generateImages: false,
+      imageCount: 2,
+      coverMode: 'none',
+      extraRequirement: '',
+      reviewMode: 'auto',
+      textBackendId: h.textBackendId,
+    })
+    expect(pUnconfigured.config.autoSyncWechatDraft).toBe(true)
+    h.service.startGeneration(pUnconfigured.id)
+    await eventually(() => h.service.getDetail(pUnconfigured.id)?.status === 'ready')
+    const d1 = h.service.getDetail(pUnconfigured.id)!
+    expect(d1.status).toBe('ready')
+    expect(d1.wechatSyncs).toHaveLength(0)
+    expect(d1.currentDetail).toContain('未配置公众号')
+    expect(h.wechatCalls).toHaveLength(0)
+
+    // 2. 配置公众号后，勾选 autoSyncWechatDraft（默认 true）且带封面 → 定稿完成后直接自动推送草稿箱
+    h.settings.saveWechatAccount({ name: '自动推送号', appId: 'wx_auto_001', appSecret: 'sec_auto_001', defaultAuthor: '拍片哥' })
+    expect(h.service.capabilities().wechatConfigured).toBe(true)
+
+    const pAutoPush = h.service.createProject({
+      topic: 'LocalTidy 已配置公众号自动推送测试',
+      sourceUrls: [],
+      mode: 'simple',
+      styleId: 'khazix-paipiange',
+      generateImages: false,
+      imageCount: 2,
+      coverMode: 'none',
+      extraRequirement: '',
+      reviewMode: 'auto',
+      textBackendId: h.textBackendId,
+    })
+    h.service.uploadProjectCover(pAutoPush.id, { bytes: TINY_PNG, name: 'cover.png' })
+    h.service.startGeneration(pAutoPush.id)
+    await eventually(() => h.service.getDetail(pAutoPush.id)?.status === 'ready' && h.wechatCalls.length === 1)
+    const d2 = h.service.getDetail(pAutoPush.id)!
+    expect(d2.status).toBe('ready')
+    expect(h.wechatCalls).toHaveLength(1)
+    expect(d2.wechatSyncs).toHaveLength(1)
+    expect(d2.currentDetail).toContain('自动推送到公众号草稿箱')
+
+    // 3. 显式取消勾选（autoSyncWechatDraft: false）即使已配置公众号也不自动推送
+    const pDisabled = h.service.createProject({
+      topic: 'LocalTidy 关闭自动推送测试',
+      sourceUrls: [],
+      mode: 'simple',
+      styleId: 'khazix-paipiange',
+      generateImages: false,
+      imageCount: 2,
+      coverMode: 'none',
+      autoSyncWechatDraft: false,
+      extraRequirement: '',
+      reviewMode: 'auto',
+      textBackendId: h.textBackendId,
+    })
+    h.service.uploadProjectCover(pDisabled.id, { bytes: TINY_PNG, name: 'cover.png' })
+    h.service.startGeneration(pDisabled.id)
+    await eventually(() => h.service.getDetail(pDisabled.id)?.status === 'ready')
+    const d3 = h.service.getDetail(pDisabled.id)!
+    expect(d3.status).toBe('ready')
+    expect(h.wechatCalls).toHaveLength(1)
+    expect(d3.wechatSyncs).toHaveLength(0)
   })
 })

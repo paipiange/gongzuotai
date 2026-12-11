@@ -27,7 +27,7 @@ export interface GzhStyleDefinition {
 export const STYLE_DEFINITIONS: GzhStyleDefinition[] = [
   {
     id: 'paipiange',
-    name: '拍片哥风格',
+    name: '拍片哥',
     description: '强钩子、短句口语、少废话；封面默认不出现具体仓库名',
     minCjk: 300,
     maxCjk: 500,

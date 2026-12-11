@@ -208,7 +208,7 @@ export function AboutPage({ onToast }: {
             。
           </li>
           <li>
-            公众号双写作风格（「卡神」「卡神和拍片哥综合」）：写作方法论与四层质检清单参考开源项目{' '}
+            公众号三写作风格中的「卡神」「拍片哥和卡神」：写作方法论与四层质检清单参考开源项目{' '}
             <button type="button" className="pa-about-inline-link" onClick={() => openExternal(GZH_KHAZIX_UPSTREAM_NOTICE.repository)}>
               {GZH_KHAZIX_UPSTREAM_NOTICE.authorHandle}/{GZH_KHAZIX_UPSTREAM_NOTICE.name}
             </button>

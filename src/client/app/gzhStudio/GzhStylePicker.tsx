@@ -27,6 +27,8 @@ const ARCHETYPE_OPTIONS: Array<{ id: GzhArchetype; label: string; hint: string }
   { id: 'methodology', label: '方法论分享型', hint: '结构化经验拆解，每条有案例托底' },
 ]
 
+export const FEATURED_STYLE_IDS: GzhStyleId[] = ['paipiange', 'khazix', 'khazix-paipiange']
+
 export function isDualStyle(styleId: GzhStyleId): boolean {
   return styleId === 'khazix' || styleId === 'khazix-paipiange'
 }
@@ -46,8 +48,10 @@ export function GzhStylePicker({
 }) {
   const [weightsOpen, setWeightsOpen] = useState(false)
 
-  const dualPresets = presets.filter((p) => p.isDualStyle)
-  const otherStyles = allStyles.filter((s) => s.id !== 'khazix' && s.id !== 'khazix-paipiange')
+  const featuredPresets = FEATURED_STYLE_IDS
+    .map((id) => presets.find((p) => p.id === id))
+    .filter((p): p is GzhStylePublicInfo => Boolean(p))
+  const otherStyles = allStyles.filter((s) => !FEATURED_STYLE_IDS.includes(s.id))
   const activePreset = presets.find((p) => p.id === value.styleId) ?? null
   const isDual = isDualStyle(value.styleId)
 
@@ -95,12 +99,17 @@ export function GzhStylePicker({
     <div className="pa-gzh__style-picker" data-testid="gzh-style-picker">
       <div className="pa-gzh__field">
         <span className="pa-gzh__field-label">
-          <Sparkle aria-hidden="true" size={14} weight="duotone" /> 精选双写作风格 <em>（独立策略、结构与四层质检）</em>
+          <Sparkle aria-hidden="true" size={14} weight="duotone" /> 精选三写作风格 <em>（拍片哥 · 卡神 · 拍片哥和卡神）</em>
         </span>
-        <div className="pa-gzh__style-cards" role="radiogroup" aria-label="双写作风格选择">
-          {dualPresets.map((preset) => {
+        <div className="pa-gzh__style-cards" role="radiogroup" aria-label="三写作风格选择">
+          {featuredPresets.map((preset) => {
             const selected = value.styleId === preset.id
             const std = preset.lengthProfiles.find((lp) => lp.mode === 'standard')
+            const metaText = preset.id === 'paipiange'
+              ? '短平快 · 强钩子 · 少废话'
+              : preset.headingPolicy === 'minimal'
+                ? '默认无多级标题/列表'
+                : '短小标题 ≤3 · 手机短段'
             return (
               <button
                 key={preset.id}
@@ -120,7 +129,7 @@ export function GzhStylePicker({
                 </span>
                 <span className="pa-gzh__style-card-tagline">{preset.tagline}</span>
                 <span className="pa-gzh__style-card-meta">
-                  <span>{preset.headingPolicy === 'minimal' ? '默认无多级标题/列表' : '短小标题 ≤3 · 手机短段'}</span>
+                  <span>{metaText}</span>
                   <span>·</span>
                   <span>v{preset.styleVersion}</span>
                 </span>
@@ -132,16 +141,16 @@ export function GzhStylePicker({
       </div>
 
       <div className="pa-gzh__field">
-        <span className="pa-gzh__field-label">全部文章风格 <em>（含拍片哥经典风格与自定义风格）</em></span>
+        <span className="pa-gzh__field-label">全部文章风格 <em>（含三精选、其他内置与自定义风格）</em></span>
         <select
           className="pa-gzh__select"
           aria-label="选择文章风格"
           value={value.styleId}
           onChange={(event) => selectStyle(event.target.value as GzhStyleId)}
         >
-          {dualPresets.map((preset) => (
+          {featuredPresets.map((preset) => (
             <option key={preset.id} value={preset.id}>
-              {preset.name}（默认 {preset.minCjk}~{preset.maxCjk} 字 · 四层质检）
+              {preset.name}（默认 {preset.minCjk}~{preset.maxCjk} 字{preset.isDualStyle ? ' · 四层质检' : ''}）
             </option>
           ))}
           {otherStyles.map((style) => (
