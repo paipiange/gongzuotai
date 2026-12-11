@@ -18,11 +18,18 @@ import type {
   GzhQualityReport,
   GzhRewritePlatform,
   GzhRewriteRecord,
+  GzhScheduleFrequency,
+  GzhScheduleMissedPolicy,
+  GzhScheduleRecord,
+  GzhScheduleRunRecord,
+  GzhScheduleRunStatus,
+  GzhScheduleStatus,
   GzhSource,
   GzhStep,
   GzhStepStatus,
   GzhStickerCard,
   GzhStickerPack,
+  GzhStyleId,
   GzhThemeId,
   GzhTitleCandidate,
   GzhWechatSyncRecord,
@@ -263,9 +270,14 @@ export class GzhRepository {
     `)
     this.db.transaction(() => {
       del.run(projectId)
-      for (const fact of facts.slice(0, 80)) {
+      const seen = new Set<string>()
+      for (const [idx, fact] of facts.slice(0, 80).entries()) {
+        const localId = (fact.id || `f${idx + 1}`).trim().slice(0, 32)
+        const baseKey = `${projectId}:${localId}`
+        const uniqueKey = seen.has(baseKey) ? `${baseKey}:${idx}` : baseKey
+        seen.add(uniqueKey)
         ins.run({
-          id: fact.id || randomUUID(),
+          id: uniqueKey,
           projectId,
           claim: fact.claim.slice(0, 500),
           sourceIdsJson: JSON.stringify((fact.sourceIds ?? []).slice(0, 12)),
@@ -698,6 +710,199 @@ export class GzhRepository {
   updateInsightLessonStatus(id: string, status: 'active' | 'dismissed'): boolean {
     return this.db.prepare('UPDATE gzh_insight_lessons SET status = ?, updated_at = ? WHERE id = ?')
       .run(status, new Date().toISOString(), id).changes === 1
+  }
+
+  // ---------- P3 本地定时创作计划与执行记录（gzh_schedules / gzh_schedule_runs） ----------
+
+  listSchedules(): GzhScheduleRecord[] {
+    const rows = this.db.prepare('SELECT * FROM gzh_schedules ORDER BY updated_at DESC, rowid DESC').all() as ScheduleRow[]
+    return rows.map(mapSchedule)
+  }
+
+  getSchedule(id: string): GzhScheduleRecord | null {
+    const row = this.db.prepare('SELECT * FROM gzh_schedules WHERE id = ?').get(id) as ScheduleRow | undefined
+    return row ? mapSchedule(row) : null
+  }
+
+  upsertSchedule(schedule: GzhScheduleRecord): GzhScheduleRecord {
+    this.db.prepare(`
+      INSERT INTO gzh_schedules (
+        id, name, account_id, timezone, frequency, run_time, weekday, topic_scope,
+        style_id, theme_id, generate_images, image_count, daily_limit, budget_note,
+        missed_policy, allow_wechat_draft_sync, text_backend_id, image_backend_id,
+        status, next_run_at, last_run_at, created_at, updated_at
+      ) VALUES (
+        @id, @name, @accountId, @timezone, @frequency, @runTime, @weekday, @topicScope,
+        @styleId, @themeId, @generateImages, @imageCount, @dailyLimit, @budgetNote,
+        @missedPolicy, @allowWechatDraftSync, @textBackendId, @imageBackendId,
+        @status, @nextRunAt, @lastRunAt, @createdAt, @updatedAt
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        name = @name,
+        account_id = @accountId,
+        timezone = @timezone,
+        frequency = @frequency,
+        run_time = @runTime,
+        weekday = @weekday,
+        topic_scope = @topicScope,
+        style_id = @styleId,
+        theme_id = @themeId,
+        generate_images = @generateImages,
+        image_count = @imageCount,
+        daily_limit = @dailyLimit,
+        budget_note = @budgetNote,
+        missed_policy = @missedPolicy,
+        allow_wechat_draft_sync = @allowWechatDraftSync,
+        text_backend_id = @textBackendId,
+        image_backend_id = @imageBackendId,
+        status = @status,
+        next_run_at = @nextRunAt,
+        last_run_at = @lastRunAt,
+        updated_at = @updatedAt
+    `).run({
+      ...schedule,
+      themeId: schedule.themeId ?? null,
+      generateImages: schedule.generateImages ? 1 : 0,
+      allowWechatDraftSync: schedule.allowWechatDraftSync ? 1 : 0,
+      textBackendId: schedule.textBackendId ?? null,
+      imageBackendId: schedule.imageBackendId ?? null,
+    })
+    return this.getSchedule(schedule.id)!
+  }
+
+  deleteSchedule(id: string): boolean {
+    return this.db.prepare('DELETE FROM gzh_schedules WHERE id = ?').run(id).changes === 1
+  }
+
+  listScheduleRuns(scheduleId?: string, limit = 50): GzhScheduleRunRecord[] {
+    const capped = Math.min(Math.max(limit, 1), 200)
+    const rows = (scheduleId
+      ? this.db.prepare('SELECT * FROM gzh_schedule_runs WHERE schedule_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(scheduleId, capped)
+      : this.db.prepare('SELECT * FROM gzh_schedule_runs ORDER BY created_at DESC, rowid DESC LIMIT ?').all(capped)) as ScheduleRunRow[]
+    return rows.map(mapScheduleRun)
+  }
+
+  getScheduleRun(id: string): GzhScheduleRunRecord | null {
+    const row = this.db.prepare('SELECT * FROM gzh_schedule_runs WHERE id = ?').get(id) as ScheduleRunRow | undefined
+    return row ? mapScheduleRun(row) : null
+  }
+
+  /** 按 scheduleId + runAt 唯一去重写入执行槽位；已存在则返回 null。 */
+  insertScheduleRunIfAbsent(run: GzhScheduleRunRecord): GzhScheduleRunRecord | null {
+    const res = this.db.prepare(`
+      INSERT OR IGNORE INTO gzh_schedule_runs (
+        id, schedule_id, run_at, run_date, status, project_id, error_message, created_at, updated_at
+      ) VALUES (
+        @id, @scheduleId, @runAt, @runDate, @status, @projectId, @errorMessage, @createdAt, @updatedAt
+      )
+    `).run(run)
+    if (res.changes === 0) return null
+    return this.getScheduleRun(run.id)
+  }
+
+  updateScheduleRun(id: string, patch: { status?: GzhScheduleRunStatus; projectId?: string | null; errorMessage?: string | null }): GzhScheduleRunRecord | null {
+    const current = this.getScheduleRun(id)
+    if (!current) return null
+    this.db.prepare(`
+      UPDATE gzh_schedule_runs SET status = @status, project_id = @projectId, error_message = @errorMessage, updated_at = @now
+      WHERE id = @id
+    `).run({
+      id,
+      status: patch.status ?? current.status,
+      projectId: patch.projectId !== undefined ? patch.projectId : current.projectId,
+      errorMessage: patch.errorMessage !== undefined ? patch.errorMessage : current.errorMessage,
+      now: new Date().toISOString(),
+    })
+    return this.getScheduleRun(id)
+  }
+
+  /** 统计某计划在计划时区某日（YYYY-MM-DD）已消耗的真实运行次数（跳过/取消不计入上限）。 */
+  countScheduleRunsForDate(scheduleId: string, runDate: string): number {
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS c FROM gzh_schedule_runs
+      WHERE schedule_id = ? AND run_date = ? AND status NOT IN ('skipped', 'cancelled')
+    `).get(scheduleId, runDate) as { c: number }
+    return row.c
+  }
+}
+
+interface ScheduleRow {
+  id: string
+  name: string
+  account_id: string
+  timezone: string
+  frequency: string
+  run_time: string
+  weekday: number
+  topic_scope: string
+  style_id: string
+  theme_id: string | null
+  generate_images: number
+  image_count: number
+  daily_limit: number
+  budget_note: string
+  missed_policy: string
+  allow_wechat_draft_sync: number
+  text_backend_id: string | null
+  image_backend_id: string | null
+  status: string
+  next_run_at: string | null
+  last_run_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+function mapSchedule(row: ScheduleRow): GzhScheduleRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    accountId: row.account_id,
+    timezone: row.timezone,
+    frequency: row.frequency as GzhScheduleFrequency,
+    runTime: row.run_time,
+    weekday: row.weekday,
+    topicScope: row.topic_scope,
+    styleId: row.style_id as GzhStyleId,
+    themeId: row.theme_id ? row.theme_id as GzhThemeId : undefined,
+    generateImages: row.generate_images === 1,
+    imageCount: row.image_count,
+    dailyLimit: row.daily_limit,
+    budgetNote: row.budget_note,
+    missedPolicy: row.missed_policy as GzhScheduleMissedPolicy,
+    allowWechatDraftSync: row.allow_wechat_draft_sync === 1,
+    textBackendId: row.text_backend_id ?? undefined,
+    imageBackendId: row.image_backend_id ?? undefined,
+    status: row.status as GzhScheduleStatus,
+    nextRunAt: row.next_run_at,
+    lastRunAt: row.last_run_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+interface ScheduleRunRow {
+  id: string
+  schedule_id: string
+  run_at: string
+  run_date: string
+  status: string
+  project_id: string | null
+  error_message: string | null
+  created_at: string
+  updated_at: string
+}
+
+function mapScheduleRun(row: ScheduleRunRow): GzhScheduleRunRecord {
+  return {
+    id: row.id,
+    scheduleId: row.schedule_id,
+    runAt: row.run_at,
+    runDate: row.run_date,
+    status: row.status as GzhScheduleRunStatus,
+    projectId: row.project_id,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   }
 }
 

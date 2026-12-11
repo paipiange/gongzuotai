@@ -836,6 +836,52 @@ const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_gzh_lessons_status ON gzh_insight_lessons(status, updated_at DESC);
     `,
   },
+  {
+    version: 17,
+    name: 'gzh-local-schedules-p3',
+    sql: `
+      CREATE TABLE IF NOT EXISTS gzh_schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        account_id TEXT NOT NULL DEFAULT '',
+        timezone TEXT NOT NULL,
+        frequency TEXT NOT NULL CHECK(frequency IN ('daily','weekdays','weekly')),
+        run_time TEXT NOT NULL,
+        weekday INTEGER NOT NULL DEFAULT 1,
+        topic_scope TEXT NOT NULL,
+        style_id TEXT NOT NULL,
+        theme_id TEXT,
+        generate_images INTEGER NOT NULL DEFAULT 0,
+        image_count INTEGER NOT NULL DEFAULT 2,
+        daily_limit INTEGER NOT NULL DEFAULT 1,
+        budget_note TEXT NOT NULL DEFAULT '',
+        missed_policy TEXT NOT NULL DEFAULT 'skip' CHECK(missed_policy IN ('skip','catch_up')),
+        allow_wechat_draft_sync INTEGER NOT NULL DEFAULT 0,
+        text_backend_id TEXT,
+        image_backend_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','cancelled')),
+        next_run_at TEXT,
+        last_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_schedules_status ON gzh_schedules(status, next_run_at);
+
+      CREATE TABLE IF NOT EXISTS gzh_schedule_runs (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL REFERENCES gzh_schedules(id) ON DELETE CASCADE,
+        run_at TEXT NOT NULL,
+        run_date TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('queued','running','draft_ready','failed','skipped','cancelled')),
+        project_id TEXT REFERENCES gzh_projects(id) ON DELETE SET NULL,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(schedule_id, run_at)
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_schedule_runs_daily ON gzh_schedule_runs(schedule_id, run_date);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

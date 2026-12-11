@@ -19,6 +19,10 @@ import type {
   GzhQualityReport,
   GzhRewritePlatform,
   GzhRewriteRecord,
+  GzhScheduleCreateInput,
+  GzhScheduleRecord,
+  GzhScheduleRunRecord,
+  GzhSchedulerRuntimeInfo,
   GzhStep,
   GzhStickerCard,
   GzhStickerPack,
@@ -49,6 +53,10 @@ export type {
   GzhAccountInsightRecord,
   GzhInsightLesson,
   GzhBrowserReadonlyAuth,
+  GzhScheduleCreateInput,
+  GzhScheduleRecord,
+  GzhScheduleRunRecord,
+  GzhSchedulerRuntimeInfo,
 }
 
 export interface GzhRevisionConflict {
@@ -458,4 +466,39 @@ export async function updateGzhBrowserAuth(patch: { enabled?: boolean }): Promis
 export async function revokeGzhBrowserAuth(): Promise<GzhBrowserReadonlyAuth> {
   const data = await apiFetch<{ auth: GzhBrowserReadonlyAuth }>(`.gzh.browser.auth`, { method: 'DELETE' })
   return data.auth
+}
+
+// ---------- P3 本地定时创作 ----------
+
+export async function listGzhSchedules(): Promise<{
+  runtime: GzhSchedulerRuntimeInfo
+  schedules: GzhScheduleRecord[]
+  runs: GzhScheduleRunRecord[]
+}> {
+  return apiFetch<{ runtime: GzhSchedulerRuntimeInfo; schedules: GzhScheduleRecord[]; runs: GzhScheduleRunRecord[] }>(`.gzh.schedules`)
+}
+
+export async function createGzhSchedule(input: GzhScheduleCreateInput): Promise<GzhScheduleRecord> {
+  const data = await apiFetch<{ schedule: GzhScheduleRecord }>(`.gzh.schedules`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  return data.schedule
+}
+
+export async function actOnGzhSchedule(
+  id: string,
+  action: 'pause' | 'resume' | 'cancel' | 'trigger' | 'delete',
+): Promise<{ schedule?: GzhScheduleRecord; run?: GzhScheduleRunRecord; ok?: boolean }> {
+  return apiFetch(`.gzh.schedule.action?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  })
+}
+
+export async function retryGzhScheduleRun(runId: string): Promise<GzhScheduleRunRecord> {
+  const data = await apiFetch<{ run: GzhScheduleRunRecord }>(`.gzh.schedule.run.retry?id=${encodeURIComponent(runId)}`, {
+    method: 'POST',
+  })
+  return data.run
 }

@@ -955,8 +955,10 @@ export async function apply(ctx: Context, config: Config = {}) {
   storybooks.reconcile()
   comics.reconcile()
   gzh.reconcile()
+  gzh.startLocalScheduler()
 
   ctx.effect(() => () => {
+    gzh.stopLocalScheduler()
     generationQueue.stop()
     for (const dispose of disposers.reverse()) {
       try {

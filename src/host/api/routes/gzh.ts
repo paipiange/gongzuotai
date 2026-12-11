@@ -399,4 +399,43 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
       }),
     })
   }))
+
+  // ---------- P3 本地定时创作 ----------
+
+  register('/api/paipiange.gzh.schedules', ['GET', 'POST'], async (request) => wrap(async () => {
+    if (request.method === 'GET') {
+      return json({
+        runtime: gzh.getSchedulerRuntimeInfo(),
+        schedules: gzh.listSchedules(),
+        runs: gzh.listScheduleRuns(undefined, 50),
+      })
+    }
+    const body = await bodyOf(request)
+    const schedule = gzh.createSchedule(body)
+    return json({ schedule })
+  }))
+
+  register('/api/paipiange.gzh.schedule.action', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少定时计划 id')
+    const body = await bodyOf(request)
+    const action = body.action
+    if (action === 'pause' || action === 'resume' || action === 'cancel') {
+      return json({ schedule: gzh.updateScheduleStatus(id, action) })
+    }
+    if (action === 'trigger') {
+      return json({ run: gzh.triggerScheduleNow(id) })
+    }
+    if (action === 'delete') {
+      if (!gzh.deleteSchedule(id)) return error('定时计划不存在', 404)
+      return json({ ok: true })
+    }
+    return error('不支持的计划操作，可选：pause / resume / cancel / trigger / delete')
+  }))
+
+  register('/api/paipiange.gzh.schedule.run.retry', ['POST'], async (request) => wrap(async () => {
+    const runId = queryId(request)
+    if (!runId) return error('缺少执行记录 id')
+    return json({ run: gzh.retryScheduleRun(runId) })
+  }))
 }

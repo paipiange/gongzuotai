@@ -461,3 +461,82 @@ export interface GzhBrowserReadonlyAuth {
   revokedAt: string | null
   disclaimer: string
 }
+
+// ---------- P3 本地自动创作（定时计划，仅 DSH 运行期间生效，生成待审核草稿） ----------
+
+export type GzhScheduleFrequency = 'daily' | 'weekdays' | 'weekly'
+export type GzhScheduleMissedPolicy = 'skip' | 'catch_up'
+export type GzhScheduleStatus = 'active' | 'paused' | 'cancelled'
+export type GzhScheduleRunStatus = 'queued' | 'running' | 'draft_ready' | 'failed' | 'skipped' | 'cancelled'
+
+export interface GzhScheduleRecord {
+  id: string
+  name: string
+  accountId: string
+  /** IANA 时区，默认读用户本地时区或回落 Asia/Shanghai，不硬编码。 */
+  timezone: string
+  frequency: GzhScheduleFrequency
+  /** HH:mm（24 小时制，按计划时区解释）。 */
+  runTime: string
+  /** 0=周日 .. 6=周六（仅 frequency='weekly' 生效）。 */
+  weekday: number
+  topicScope: string
+  styleId: GzhStyleId
+  themeId?: GzhThemeId
+  generateImages: boolean
+  imageCount: number
+  /** 每日用量上限（1~10）。 */
+  dailyLimit: number
+  budgetNote: string
+  /** DSH 关闭错过触发时间，重启后的处理策略：skip 跳过 / catch_up 补跑一次。 */
+  missedPolicy: GzhScheduleMissedPolicy
+  /** 默认 false：仅生成本地待审核草稿；即使开启也仅允许草稿箱同步，群发始终人工。 */
+  allowWechatDraftSync: boolean
+  textBackendId?: string
+  imageBackendId?: string
+  status: GzhScheduleStatus
+  nextRunAt: string | null
+  lastRunAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GzhScheduleCreateInput {
+  name: string
+  accountId?: string
+  timezone?: string
+  frequency: GzhScheduleFrequency
+  runTime: string
+  weekday?: number
+  topicScope: string
+  styleId: GzhStyleId
+  themeId?: GzhThemeId
+  generateImages: boolean
+  imageCount: number
+  dailyLimit: number
+  budgetNote?: string
+  missedPolicy: GzhScheduleMissedPolicy
+  allowWechatDraftSync?: boolean
+  textBackendId?: string
+  imageBackendId?: string
+}
+
+export interface GzhScheduleRunRecord {
+  id: string
+  scheduleId: string
+  /** 计划槽位时间 ISO（与 scheduleId 联合唯一去重）。 */
+  runAt: string
+  /** 计划时区本地日期 YYYY-MM-DD（用于每日上限计数）。 */
+  runDate: string
+  status: GzhScheduleRunStatus
+  projectId: string | null
+  errorMessage: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GzhSchedulerRuntimeInfo {
+  running: boolean
+  defaultTimezone: string
+  notice: string
+}

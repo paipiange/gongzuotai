@@ -701,3 +701,99 @@ describe('多平台改写与数据复盘（P2）', () => {
     expect(x.repo.listCustomStyles()).toEqual(stylesBefore)
   })
 })
+
+describe('本地自动创作（P3）', () => {
+  it('定时计划创建、暂停/恢复/取消、scheduleId+runAt 去重、每日上限、重启跳过/补跑与失败恢复', async () => {
+    const x = await setup({ startQueue: true })
+    const runtime = x.service.getSchedulerRuntimeInfo()
+    expect(runtime.notice).toContain('关闭 DSH 后不会在后台继续运行')
+    expect(runtime.notice).toContain('群发始终由人工完成')
+
+    // 1. 创建两个计划：一个 missedPolicy=skip，一个 missedPolicy=catch_up（每日上限=1）
+    const baseTime = new Date('2026-12-11T00:00:00.000Z') // 08:00 Asia/Shanghai
+    const skipSch = x.service.createSchedule({
+      name: '跳过漏跑测试',
+      timezone: 'Asia/Shanghai',
+      frequency: 'daily',
+      runTime: '09:00',
+      topicScope: 'AI 视频工具',
+      styleId: 'paipiange',
+      generateImages: false,
+      imageCount: 0,
+      dailyLimit: 1,
+      missedPolicy: 'skip',
+      textBackendId: x.textBackendId,
+    }, baseTime)
+
+    const catchUpSch = x.service.createSchedule({
+      name: '补跑测试',
+      timezone: 'Asia/Shanghai',
+      frequency: 'daily',
+      runTime: '09:00',
+      topicScope: '新手做短视频容易踩的三个选题坑',
+      styleId: 'paipiange',
+      generateImages: false,
+      imageCount: 0,
+      dailyLimit: 1,
+      missedPolicy: 'catch_up',
+      textBackendId: x.textBackendId,
+    }, baseTime)
+
+    // 2. 模拟 DSH 关闭错过 09:00，在 10:30（UTC 02:30）重启恢复
+    const rebootTime = new Date('2026-12-11T02:30:00.000Z')
+    const bootRuns = x.service.tickSchedules(rebootTime, true)
+    const skipRun = bootRuns.find((r) => r.scheduleId === skipSch.id)
+    const catchUpRun = bootRuns.find((r) => r.scheduleId === catchUpSch.id)
+    expect(skipRun?.status).toBe('skipped')
+    expect(catchUpRun?.projectId).toBeTruthy()
+
+    // 补跑创建的项目应停留在待审核草稿（awaiting_review），不自动群发
+    await eventually(() => x.repo.getProject(catchUpRun!.projectId!)?.status === 'awaiting_review', 1500)
+    const syncedRun = x.service.listScheduleRuns(catchUpSch.id).find((r) => r.id === catchUpRun!.id)
+    expect(syncedRun?.status).toBe('draft_ready')
+
+    // 3. 同一天再次手动触发 catchUpSch 应被每日上限（1）拦截为 skipped
+    const overLimit = x.service.triggerScheduleNow(catchUpSch.id, new Date('2026-12-11T03:00:00.000Z'))
+    expect(overLimit.status).toBe('skipped')
+    expect(overLimit.errorMessage).toContain('今日上限')
+
+    // 4. scheduleId + runAt 唯一去重校验
+    const dup = x.repo.insertScheduleRunIfAbsent({
+      id: 'dup-id',
+      scheduleId: catchUpSch.id,
+      runAt: catchUpRun!.runAt,
+      runDate: catchUpRun!.runDate,
+      status: 'queued',
+      projectId: null,
+      errorMessage: null,
+      createdAt: rebootTime.toISOString(),
+      updatedAt: rebootTime.toISOString(),
+    })
+    expect(dup).toBeNull()
+
+    // 5. 失败恢复：模拟选题失败的定时任务 → 恢复后重跑至待审核草稿
+    x.setFailTopic(true)
+    const failRun = x.service.triggerScheduleNow(skipSch.id, new Date('2026-12-11T03:10:00.000Z'))
+    expect(failRun.projectId).toBeTruthy()
+    await eventually(() => x.repo.getProject(failRun.projectId!)?.status === 'needs_attention', 1500)
+    const markedFailed = x.service.listScheduleRuns(skipSch.id).find((r) => r.id === failRun.id)
+    expect(markedFailed?.status).toBe('failed')
+
+    x.setFailTopic(false)
+    const retried = x.service.retryScheduleRun(failRun.id)
+    expect(retried.status).toBe('running')
+    await eventually(() => x.repo.getProject(failRun.projectId!)?.status === 'awaiting_review', 15000)
+    const recovered = x.service.listScheduleRuns(skipSch.id).find((r) => r.id === failRun.id)
+    expect(recovered?.status).toBe('draft_ready')
+
+    // 6. 暂停、恢复、取消、删除
+    const paused = x.service.updateScheduleStatus(skipSch.id, 'pause')
+    expect(paused.status).toBe('paused')
+    const resumed = x.service.updateScheduleStatus(skipSch.id, 'resume')
+    expect(resumed.status).toBe('active')
+    const cancelled = x.service.updateScheduleStatus(skipSch.id, 'cancel')
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.nextRunAt).toBeNull()
+    expect(x.service.deleteSchedule(skipSch.id)).toBe(true)
+  })
+})

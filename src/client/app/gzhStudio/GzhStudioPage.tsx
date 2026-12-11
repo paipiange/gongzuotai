@@ -3,6 +3,7 @@ import {
   ArrowClockwise,
   CaretRight,
   ChartBar,
+  Clock,
   Newspaper,
   Plus,
   Trash,
@@ -36,6 +37,7 @@ import type { TophubNode } from '../hostClient/types'
 import { formatLocalTime, type ToastState } from '../primitives'
 import { GzhWorkspace } from './GzhWorkspace'
 import { GzhInsightsPanel } from './GzhInsightsPanel'
+import { GzhSchedulesPanel } from './GzhSchedulesPanel'
 import gzhStudioStyles from './gzhStudio.css?raw'
 
 export const GZH_STATUS_LABELS: Record<GzhProjectRecord['status'], string> = {
@@ -76,7 +78,7 @@ export function GzhStudioPage({
   const [hostConnected, setHostConnected] = useState(true)
   const [hostError, setHostError] = useState('')
   const [showCreate, setShowCreate] = useState(false)
-  const [subView, setSubView] = useState<'list' | 'insights'>('list')
+  const [subView, setSubView] = useState<'list' | 'insights' | 'schedules'>('list')
   const [openProjectId, setOpenProjectId] = useState<string | null>(targetProjectId ?? null)
 
   // 创建表单状态
@@ -524,6 +526,21 @@ export function GzhStudioPage({
     )
   }
 
+  if (subView === 'schedules') {
+    return (
+      <div className="pa-root">
+        <style>{gzhStudioStyles}</style>
+        <GzhSchedulesPanel
+          capabilities={capabilities}
+          textBackends={textBackends}
+          onBack={() => { setSubView('list'); void loadAll() }}
+          onOpenProject={(pid) => { setSubView('list'); setOpenProjectId(pid) }}
+          onToast={onToast}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="pa-gzh">
       <style>{gzhStudioStyles}</style>
@@ -534,6 +551,9 @@ export function GzhStudioPage({
           <p>选题研究 → 大纲 → 正文 → 配图 → 排版 → 质检，一条流水线直达可发布的长文草稿</p>
         </div>
         <div className="pa-gzh__header-actions">
+          <button type="button" className="pa-gzh__btn" onClick={() => setSubView('schedules')} disabled={!hostConnected}>
+            <Clock aria-hidden="true" size={15} />定时创作
+          </button>
           <button type="button" className="pa-gzh__btn" onClick={() => setSubView('insights')} disabled={!hostConnected}>
             <ChartBar aria-hidden="true" size={15} />数据复盘
           </button>

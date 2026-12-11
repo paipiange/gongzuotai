@@ -17,6 +17,10 @@ import type {
   GzhQualityReport,
   GzhRewritePlatform,
   GzhRewriteRecord,
+  GzhScheduleCreateInput,
+  GzhScheduleRecord,
+  GzhScheduleRunRecord,
+  GzhSchedulerRuntimeInfo,
   GzhStep,
   GzhStickerCard,
   GzhStickerPack,
@@ -67,6 +71,7 @@ import { GZH_STICKER_HEIGHT, GZH_STICKER_WIDTH, renderStickerCardSvg } from '../
 import { buildStickerCaptionText, buildStickerCardPrompt, buildStickerCardsFromArticle, buildStickerPreviewHtml, validateStickerCards } from './StickerPackService'
 import { GZH_REWRITE_PLATFORMS, buildRewritePrompt, computeMechanicalSimilarity, isRewritePlatform, parseRewriteOutput } from './RewriteService'
 import { computeBreakoutMetrics, defaultBrowserReadonlyAuth, deriveInsightNotes, normalizeBrowserReadonlyAuth, type RawArticleMetricInput } from './InsightsService'
+import { GZH_SCHEDULER_NOTICE, computeNextRunAt, detectDefaultTimezone, getZonedClock, validateScheduleCreateInput } from './ScheduleEngine'
 
 /** 阻塞节点失败 → 项目进入 needs_attention；非阻塞节点失败 → 继续下一节点。 */
 const BLOCKING_STEPS = new Set<GzhStep>(['research', 'topic', 'outline', 'write', 'render'])
@@ -117,6 +122,7 @@ interface VisualsStepOutput {
  */
 export class GzhPipelineService {
   private readonly visuals: GzhVisualService
+  private scheduleTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly deps: GzhPipelineDeps) {
     this.visuals = new GzhVisualService({
@@ -1020,6 +1026,246 @@ export class GzhPipelineService {
     return revoked
   }
 
+  // ---------- P3 本地自动创作（定时计划，仅在 DSH 运行期间触发，生成本地待审核草稿） ----------
+
+  getSchedulerRuntimeInfo(): GzhSchedulerRuntimeInfo {
+    return {
+      running: this.scheduleTimer !== null,
+      defaultTimezone: detectDefaultTimezone(),
+      notice: GZH_SCHEDULER_NOTICE,
+    }
+  }
+
+  startLocalScheduler(intervalMs = 60_000): void {
+    if (this.scheduleTimer) return
+    // 启动时执行一次漏跑检查（按各计划 missedPolicy 跳过或补跑一次，scheduleId+runAt 严格去重）
+    try {
+      this.tickSchedules(new Date(), true)
+    } catch {
+      // 单个定时计划异常不阻断宿主启动
+    }
+    this.scheduleTimer = setInterval(() => {
+      try {
+        this.tickSchedules(new Date(), false)
+      } catch {
+        // 保持调度器稳定运行
+      }
+    }, intervalMs)
+    if (typeof this.scheduleTimer.unref === 'function') this.scheduleTimer.unref()
+  }
+
+  stopLocalScheduler(): void {
+    if (!this.scheduleTimer) return
+    clearInterval(this.scheduleTimer)
+    this.scheduleTimer = null
+  }
+
+  listSchedules(): GzhScheduleRecord[] {
+    return this.deps.repo.listSchedules()
+  }
+
+  listScheduleRuns(scheduleId?: string, limit = 50): GzhScheduleRunRecord[] {
+    return this.deps.repo.listScheduleRuns(scheduleId, limit)
+  }
+
+  createSchedule(raw: unknown, nowDate: Date = new Date()): GzhScheduleRecord {
+    const safe = validateScheduleCreateInput(raw)
+    const now = nowDate.toISOString()
+    const nextRunAt = computeNextRunAt(
+      { timezone: safe.timezone, frequency: safe.frequency, runTime: safe.runTime, weekday: safe.weekday ?? 1 },
+      nowDate,
+    )
+    const record: GzhScheduleRecord = {
+      id: randomUUID(),
+      name: safe.name,
+      accountId: safe.accountId ?? '',
+      timezone: safe.timezone,
+      frequency: safe.frequency,
+      runTime: safe.runTime,
+      weekday: safe.weekday ?? 1,
+      topicScope: safe.topicScope,
+      styleId: safe.styleId,
+      themeId: safe.themeId,
+      generateImages: safe.generateImages,
+      imageCount: safe.imageCount,
+      dailyLimit: safe.dailyLimit,
+      budgetNote: safe.budgetNote ?? '',
+      missedPolicy: safe.missedPolicy,
+      allowWechatDraftSync: safe.allowWechatDraftSync === true,
+      textBackendId: safe.textBackendId,
+      imageBackendId: safe.imageBackendId,
+      status: 'active',
+      nextRunAt,
+      lastRunAt: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+    return this.deps.repo.upsertSchedule(record)
+  }
+
+  updateScheduleStatus(id: string, action: 'pause' | 'resume' | 'cancel', nowDate: Date = new Date()): GzhScheduleRecord {
+    const current = this.deps.repo.getSchedule(id)
+    if (!current) throw new GzhError('定时计划不存在或已删除', 'PROJECT_NOT_FOUND', 404)
+    if (action === 'pause') {
+      if (current.status === 'cancelled') throw new GzhError('已取消的计划不能暂停', 'PLAN_INVALID', 409)
+      return this.deps.repo.upsertSchedule({ ...current, status: 'paused', updatedAt: nowDate.toISOString() })
+    }
+    if (action === 'resume') {
+      if (current.status === 'cancelled') throw new GzhError('已取消的计划不能恢复，请新建计划', 'PLAN_INVALID', 409)
+      const nextRunAt = computeNextRunAt(current, nowDate)
+      return this.deps.repo.upsertSchedule({ ...current, status: 'active', nextRunAt, updatedAt: nowDate.toISOString() })
+    }
+    return this.deps.repo.upsertSchedule({ ...current, status: 'cancelled', nextRunAt: null, updatedAt: nowDate.toISOString() })
+  }
+
+  deleteSchedule(id: string): boolean {
+    return this.deps.repo.deleteSchedule(id)
+  }
+
+  /**
+   * 检查到期计划并触发（可由本地定时器或单测显式驱动）。
+   * - scheduleId + runAt 唯一去重，绝不重复触发同一槽位
+   * - isBootRecovery=true 时，若 missedPolicy='skip' 则记录 skipped 并推进 nextRunAt；'catch_up' 则补跑一次
+   * - 始终校验 dailyLimit；始终仅生成本地待审核草稿，绝不自动群发
+   */
+  tickSchedules(nowDate: Date = new Date(), isBootRecovery = false): GzhScheduleRunRecord[] {
+    const triggered: GzhScheduleRunRecord[] = []
+    const nowMs = nowDate.getTime()
+    for (const schedule of this.deps.repo.listSchedules()) {
+      if (schedule.status !== 'active' || !schedule.nextRunAt) continue
+      const dueMs = Date.parse(schedule.nextRunAt)
+      if (!Number.isFinite(dueMs) || dueMs > nowMs) continue
+
+      const slotRunAt = schedule.nextRunAt
+      const nextRunAt = computeNextRunAt(schedule, nowDate)
+      const missedByOver5Min = isBootRecovery && (nowMs - dueMs > 5 * 60_000)
+
+      if (missedByOver5Min && schedule.missedPolicy === 'skip') {
+        const runDate = getZonedClock(new Date(dueMs), schedule.timezone).dateStr
+        const nowIso = nowDate.toISOString()
+        const skipped = this.deps.repo.insertScheduleRunIfAbsent({
+          id: randomUUID(),
+          scheduleId: schedule.id,
+          runAt: slotRunAt,
+          runDate,
+          status: 'skipped',
+          projectId: null,
+          errorMessage: 'DSH 离线期间错过触发时间，按计划策略跳过',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        this.deps.repo.upsertSchedule({ ...schedule, nextRunAt, updatedAt: nowIso })
+        if (skipped) triggered.push(skipped)
+        continue
+      }
+
+      const run = this.executeScheduleSlot(schedule, slotRunAt, nowDate)
+      this.deps.repo.upsertSchedule({
+        ...schedule,
+        nextRunAt,
+        lastRunAt: run && run.status !== 'skipped' ? nowDate.toISOString() : schedule.lastRunAt,
+        updatedAt: nowDate.toISOString(),
+      })
+      if (run) triggered.push(run)
+    }
+    return triggered
+  }
+
+  /** 手动立即试跑一次定时计划（生成本地待审核草稿，同样受每日上限约束）。 */
+  triggerScheduleNow(id: string, nowDate: Date = new Date()): GzhScheduleRunRecord {
+    const schedule = this.deps.repo.getSchedule(id)
+    if (!schedule) throw new GzhError('定时计划不存在或已删除', 'PROJECT_NOT_FOUND', 404)
+    if (schedule.status === 'cancelled') throw new GzhError('已取消的计划不能触发', 'PLAN_INVALID', 409)
+    const slot = nowDate.toISOString()
+    const run = this.executeScheduleSlot(schedule, slot, nowDate)
+    if (!run) throw new GzhError('该触发槽位已执行，已按 scheduleId+runAt 去重', 'PLAN_INVALID', 409)
+    this.deps.repo.upsertSchedule({ ...schedule, lastRunAt: slot, updatedAt: slot })
+    return run
+  }
+
+  /** 对失败的定时执行记录做失败恢复：重新拉起本地待审核草稿生成。 */
+  retryScheduleRun(runId: string): GzhScheduleRunRecord {
+    const run = this.deps.repo.getScheduleRun(runId)
+    if (!run) throw new GzhError('执行记录不存在', 'PROJECT_NOT_FOUND', 404)
+    if (run.status !== 'failed') throw new GzhError('仅失败的执行记录支持重试恢复', 'PLAN_INVALID', 409)
+    const schedule = this.deps.repo.getSchedule(run.scheduleId)
+    if (!schedule || schedule.status === 'cancelled') throw new GzhError('所属定时计划不存在或已取消', 'PLAN_INVALID', 409)
+
+    try {
+      let projectId = run.projectId
+      if (projectId && this.deps.repo.getProject(projectId)) {
+        this.retryStep(projectId)
+      } else {
+        const project = this.createDraftProjectForSchedule(schedule, run.runDate)
+        projectId = project.id
+        this.startGeneration(project.id)
+      }
+      return this.deps.repo.updateScheduleRun(run.id, { status: 'running', projectId, errorMessage: null })!
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : '失败恢复启动失败'
+      return this.deps.repo.updateScheduleRun(run.id, { status: 'failed', errorMessage: msg })!
+    }
+  }
+
+  private executeScheduleSlot(schedule: GzhScheduleRecord, runAt: string, nowDate: Date): GzhScheduleRunRecord | null {
+    const runDate = getZonedClock(nowDate, schedule.timezone).dateStr
+    const nowIso = nowDate.toISOString()
+    const usedToday = this.deps.repo.countScheduleRunsForDate(schedule.id, runDate)
+    if (usedToday >= schedule.dailyLimit) {
+      return this.deps.repo.insertScheduleRunIfAbsent({
+        id: randomUUID(),
+        scheduleId: schedule.id,
+        runAt,
+        runDate,
+        status: 'skipped',
+        projectId: null,
+        errorMessage: `已达今日上限（${usedToday}/${schedule.dailyLimit}），跳过本次自动创作`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+    }
+
+    const reserved = this.deps.repo.insertScheduleRunIfAbsent({
+      id: randomUUID(),
+      scheduleId: schedule.id,
+      runAt,
+      runDate,
+      status: 'queued',
+      projectId: null,
+      errorMessage: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+    if (!reserved) return null // scheduleId + runAt 严格去重
+
+    try {
+      const project = this.createDraftProjectForSchedule(schedule, runDate)
+      this.startGeneration(project.id)
+      return this.deps.repo.updateScheduleRun(reserved.id, { status: 'running', projectId: project.id, errorMessage: null })!
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : '定时任务启动失败'
+      return this.deps.repo.updateScheduleRun(reserved.id, { status: 'failed', errorMessage: msg })!
+    }
+  }
+
+  private createDraftProjectForSchedule(schedule: GzhScheduleRecord, runDate: string): GzhProjectRecord {
+    // 每次定时任务只生成本地待审核草稿（manual 审核节点，绝不自动群发）
+    return this.createProject({
+      topic: `[定时计划:${schedule.name} ${runDate}] ${schedule.topicScope}`,
+      sourceUrls: [],
+      mode: 'simple',
+      styleId: schedule.styleId,
+      themeId: schedule.themeId,
+      generateImages: schedule.generateImages,
+      imageCount: schedule.imageCount,
+      coverMode: schedule.generateImages ? 'first-image' : 'none',
+      reviewMode: 'manual',
+      extraRequirement: `本地定时自动创作待审核草稿${schedule.budgetNote ? `（预算约束：${schedule.budgetNote}）` : ''}。`,
+      textBackendId: schedule.textBackendId,
+      imageBackendId: schedule.imageBackendId,
+    })
+  }
+
   /** 解析风格定义：内置按表查；自定义从仓库读，被删除时给可操作错误。 */
   private resolveStyleOf(styleId: GzhStyleId): GzhStyleDefinition {
     if (!isCustomStyleId(styleId)) return styleDefinitionOf(styleId)
@@ -1370,6 +1616,22 @@ export class GzhPipelineService {
       const steps = this.deps.repo.listSteps(project.id).filter((row) => row.inputRevision === project.currentRevision)
       if (steps.some((row) => row.status === 'queued' || row.status === 'running')) continue
       this.scheduleNext(project)
+    }
+    this.syncRunningScheduleRuns()
+  }
+
+  private syncRunningScheduleRuns(): void {
+    for (const run of this.deps.repo.listScheduleRuns(undefined, 50)) {
+      if (run.status !== 'running' || !run.projectId) continue
+      const project = this.deps.repo.getProject(run.projectId)
+      if (!project) continue
+      if (project.status === 'awaiting_review' || project.status === 'ready') {
+        this.deps.repo.updateScheduleRun(run.id, { status: 'draft_ready', errorMessage: null })
+      } else if (project.status === 'needs_attention' || project.status === 'failed') {
+        this.deps.repo.updateScheduleRun(run.id, { status: 'failed', errorMessage: project.errorMessage ?? '生成失败，可点击重试恢复' })
+      } else if (project.status === 'cancelled') {
+        this.deps.repo.updateScheduleRun(run.id, { status: 'cancelled', errorMessage: '关联项目已取消' })
+      }
     }
   }
 
