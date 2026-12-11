@@ -562,7 +562,7 @@
 
 .pa-root .pa-home__hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr);
+  grid-template-columns: 1fr;
   gap: 10px;
 }
 
@@ -679,12 +679,12 @@
   position: relative;
   z-index: 1;
   display: flex;
-  max-width: 62%;
+  max-width: 66%;
   min-height: 172px;
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  padding: 14px 20px;
+  padding: 16px 24px 16px 68px;
 }
 
 .pa-root .pa-overline {
@@ -3106,12 +3106,6 @@
 
   .pa-root .pa-global-search {
     width: min(290px, 28vw);
-  }
-}
-
-@container (max-width: 880px) {
-  .pa-root .pa-home__hero-grid {
-    grid-template-columns: 1fr;
   }
 }
 
