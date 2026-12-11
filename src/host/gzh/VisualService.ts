@@ -146,7 +146,7 @@ export class GzhVisualService {
       })
       return `data:image/jpeg;base64,${compressed.toString('base64')}`
     } catch (cause) {
-      throw new GzhError('PUBLISH_UNCERTAIN', cause instanceof Error ? cause.message : '封面自动压缩失败', 400)
+      throw new GzhError(cause instanceof Error ? cause.message : '封面自动压缩失败', 'PUBLISH_UNCERTAIN', 400)
     }
   }
 
@@ -169,7 +169,7 @@ export class GzhVisualService {
       })
       return `data:image/jpeg;base64,${compressed.toString('base64')}`
     } catch (cause) {
-      throw new GzhError('PUBLISH_UNCERTAIN', cause instanceof Error ? cause.message : '配图自动压缩失败', 400)
+      throw new GzhError(cause instanceof Error ? cause.message : '配图自动压缩失败', 'PUBLISH_UNCERTAIN', 400)
     }
   }
 

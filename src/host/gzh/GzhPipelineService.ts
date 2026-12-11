@@ -2151,7 +2151,15 @@ export class GzhPipelineService {
             })
           }
         }
-        if (ok === 0) throw new GzhError('所有参考链接都抓取失败，请更换链接或直接在主题框粘贴素材', 'SOURCE_UNAVAILABLE', 502)
+        if (ok === 0) {
+          const reasons = repo.listSources(project.id)
+            .map((s) => s.error)
+            .filter((e): e is string => Boolean(e))
+            .slice(0, 2)
+            .join('；')
+          const detail = reasons ? `（原因：${reasons}）` : ''
+          throw new GzhError(`所有参考链接都抓取失败${detail}，请更换链接或直接在主题框粘贴素材`, 'SOURCE_UNAVAILABLE', 502)
+        }
         return { sourceCount: sources.length, retrievedCount: ok, sources: repo.listSources(project.id) }
       }
       case 'topic': {

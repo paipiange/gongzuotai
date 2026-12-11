@@ -67,14 +67,21 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   return parsed
 }
 
-/** GitHub 仓库主页（/owner/repo[/]）识别。 */
+/** GitHub 仓库主页（/owner/repo[/] 或 .git）识别。 */
 export function githubRepoOf(url: URL): { owner: string; repo: string } | null {
   if (url.hostname !== 'github.com' && url.hostname !== 'www.github.com') return null
   const match = /^\/([^/?#]+)\/([^/?#]+)\/?$/.exec(url.pathname)
   if (!match) return null
-  const [, owner, repo] = match
-  if (owner === 'orgs' || owner === 'topics' || owner === 'features') return null
+  const [, owner, rawRepo] = match
+  const repo = rawRepo.replace(/\.git$/i, '')
+  if (!repo || owner === 'orgs' || owner === 'topics' || owner === 'features') return null
   return { owner, repo }
+}
+
+const DEFAULT_BROWSER_HEADERS: Record<string, string> = {
+  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
 }
 
 async function fetchLimited(url: string, options: FetchOptions, init: RequestInit = {}): Promise<{ text: string; finalUrl: string }> {
@@ -86,6 +93,7 @@ async function fetchLimited(url: string, options: FetchOptions, init: RequestIni
   try {
     const response = await fetch(url, {
       ...init,
+      headers: { ...DEFAULT_BROWSER_HEADERS, ...(init.headers as Record<string, string> | undefined) },
       redirect: 'follow',
       signal: controller.signal,
     })
@@ -114,22 +122,96 @@ async function fetchLimited(url: string, options: FetchOptions, init: RequestIni
   }
 }
 
-/** 抓取 GitHub 仓库元数据（公开 API，无鉴权；拉取默认分支最新提交日期，绝不以 updated_at 冒充）。 */
+/** 尝试拉取 GitHub 仓库 README 原文（不消耗 api.github.com 匿名配额）。 */
+async function fetchGithubReadme(owner: string, repo: string, options: FetchOptions): Promise<string> {
+  const branches = ['HEAD', 'main', 'master']
+  const filenames = ['README.md', 'readme.md', 'README.MD']
+  for (const branch of branches) {
+    for (const file of filenames) {
+      if (options.signal?.aborted) return ''
+      try {
+        const res = await fetchLimited(
+          `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${branch}/${file}`,
+          { ...options, maxBytes: 512 * 1024, timeoutMs: 6_000 },
+          { headers: { accept: 'text/plain,*/*' } },
+        )
+        const trimmed = res.text.trim()
+        if (trimmed.length >= 20) return trimmed.slice(0, 6500)
+      } catch {
+        // 尝试下一候选分支/文件名
+      }
+    }
+  }
+  return ''
+}
+
+/** GitHub API 限流（403/429）或不可达时，自动降级为抓取仓库主页 HTML + raw README。 */
+async function fetchGithubRepoFallback(
+  owner: string,
+  repo: string,
+  options: FetchOptions,
+  apiError: string,
+): Promise<FetchedPage> {
+  const repoUrl = `https://github.com/${owner}/${repo}`
+  let htmlPage: FetchedPage | null = null
+  let htmlErr = ''
+  try {
+    const { text, finalUrl } = await fetchLimited(repoUrl, options)
+    htmlPage = parseHtmlPage(text, finalUrl)
+  } catch (cause) {
+    if (options.signal?.aborted) throw cause
+    htmlErr = cause instanceof Error ? cause.message : String(cause)
+  }
+
+  const readme = await fetchGithubReadme(owner, repo, options)
+  if (!htmlPage && !readme) {
+    throw new Error(`GitHub 抓取失败：API 返回 ${apiError}，主页回退失败（${htmlErr || '不可达'}）且 README 未命中`)
+  }
+
+  const fullName = `${owner}/${repo}`
+  const title = htmlPage?.title?.trim() || fullName
+  const desc = htmlPage?.excerpt?.trim() || readme.split(/\r?\n/).find((l) => l.trim().length >= 10)?.trim().slice(0, 260) || fullName
+  const parts = [
+    desc,
+    `GitHub 仓库：${fullName}（${repoUrl}）`,
+    htmlPage?.license ? `许可证：${htmlPage.license}` : '开源协议：未核实（API 限流降级抓取）',
+    readme ? `README 摘录：\n${readme}` : (htmlPage?.text ? htmlPage.text.slice(0, 6000) : ''),
+  ].filter(Boolean)
+
+  return {
+    title: fullName,
+    siteName: 'GitHub',
+    excerpt: `${title}：${desc}`.slice(0, 420),
+    publishedAt: htmlPage?.publishedAt ?? null,
+    license: htmlPage?.license ?? null,
+    text: parts.join('\n\n'),
+  }
+}
+
+/** 抓取 GitHub 仓库元数据（优先公开 API，遇到 403/429 等限流自动降级到网页 HTML + raw README）。 */
 async function fetchGithubRepoMeta(owner: string, repo: string, options: FetchOptions): Promise<FetchedPage> {
   const headers = { accept: 'application/vnd.github+json', 'user-agent': 'paipiange-gzh-studio' }
-  const { text } = await fetchLimited(
-    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
-    { ...options, maxBytes: 256 * 1024 },
-    { headers },
-  )
+  let text: string
+  try {
+    const res = await fetchLimited(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      { ...options, maxBytes: 256 * 1024 },
+      { headers },
+    )
+    text = res.text
+  } catch (cause) {
+    if (options.signal?.aborted) throw cause
+    const apiErr = cause instanceof Error ? cause.message : String(cause)
+    return fetchGithubRepoFallback(owner, repo, options, apiErr)
+  }
   let data: Record<string, unknown>
   try {
     data = JSON.parse(text) as Record<string, unknown>
   } catch {
-    throw new Error('GitHub 元数据解析失败')
+    return fetchGithubRepoFallback(owner, repo, options, 'GitHub 元数据解析失败')
   }
   if (typeof data.message === 'string' && (data.documentation_url || data.message.includes('rate limit'))) {
-    throw new Error(`GitHub API：${data.message}`)
+    return fetchGithubRepoFallback(owner, repo, options, `GitHub API：${data.message}`)
   }
   const name = String(data.full_name ?? `${owner}/${repo}`)
   const description = String(data.description ?? '').trim()
@@ -160,6 +242,8 @@ async function fetchGithubRepoMeta(owner: string, repo: string, options: FetchOp
     latestCommitDate = null
   }
 
+  const readme = await fetchGithubReadme(owner, repo, options)
+
   const commercialNote = license
     ? (/^(MIT|Apache-2\.0|BSD-2-Clause|BSD-3-Clause|ISC|Unlicense)$/i.test(license)
       ? `${license}（通常允许商用，需遵守原许可证署名与免责条款）`
@@ -175,13 +259,14 @@ async function fetchGithubRepoMeta(owner: string, repo: string, options: FetchOp
     `最近提交日期：${latestCommitDate ?? '未核实'}`,
     `许可证与商用评估：${commercialNote}`,
   ].filter(Boolean)
+  const textParts = [...parts, ...(readme ? [`README 摘录：\n${readme}`] : [])]
   return {
     title: name,
     siteName: 'GitHub',
     excerpt: parts.join('。') || name,
     publishedAt: latestCommitDate,
     license,
-    text: parts.join('\n'),
+    text: textParts.join('\n\n'),
   }
 }
 
@@ -208,13 +293,7 @@ function decodeEntities(value: string): string {
     })
 }
 
-/** 抓取普通网页：标题、站点、摘要、发布时间、许可协议与主体文本。 */
-export async function fetchSourcePage(rawUrl: string, options: FetchOptions = {}): Promise<FetchedPage> {
-  const url = await assertSafePublicUrl(rawUrl)
-  const github = githubRepoOf(url)
-  if (github) return fetchGithubRepoMeta(github.owner, github.repo, options)
-
-  const { text, finalUrl } = await fetchLimited(url.toString(), options)
+function parseHtmlPage(text: string, finalUrl: string): FetchedPage {
   const meta: Record<string, string> = {}
 
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)
@@ -260,6 +339,16 @@ export async function fetchSourcePage(rawUrl: string, options: FetchOptions = {}
   }
 }
 
+/** 抓取普通网页：标题、站点、摘要、发布时间、许可协议与主体文本。 */
+export async function fetchSourcePage(rawUrl: string, options: FetchOptions = {}): Promise<FetchedPage> {
+  const url = await assertSafePublicUrl(rawUrl)
+  const github = githubRepoOf(url)
+  if (github) return fetchGithubRepoMeta(github.owner, github.repo, options)
+
+  const { text, finalUrl } = await fetchLimited(url.toString(), options)
+  return parseHtmlPage(text, finalUrl)
+}
+
 function safeHostname(rawUrl: string): string {
   try {
     return new URL(rawUrl).hostname
@@ -289,7 +378,7 @@ function extractBodyText(html: string): string {
   const parts: string[] = []
   for (const match of cleaned.matchAll(/<(p|h1|h2|h3|li|blockquote|pre|td|th)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
     const text = stripTags(match[2])
-    if (text.length >= 8 && /[\u4e00-\u9fff]/.test(text)) parts.push(text)
+    if (text.length >= 12 || (text.length >= 8 && /[\u4e00-\u9fff]/.test(text))) parts.push(text)
   }
   const body = parts.join('\n').slice(0, 12000)
   return body || stripTags(cleaned).slice(0, 4000)
