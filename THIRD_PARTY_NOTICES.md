@@ -62,7 +62,7 @@
 
 本仓库的 `engines/writing-styles/khazix/` 参考自开源项目 [khazix-skills](https://github.com/KKKKhazix/khazix-skills)（`khazix-writer/`，MIT License，`Copyright (c) 2026 数字生命卡兹克`），固定于 commit `d7d6b2b20e6372e9be012d57897b7113d49b4f96`。
 
-- 公众号创作工坊内置的「卡神」（`khazix`）与「卡神和拍片哥综合」（`khazix-paipiange`）写作风格借鉴了上游的抽象写作方法论、HKR 选题清单与四层质检框架，并与拍片哥原创短平快实操规则结合。
+- 公众号创作工坊内置的「卡神」（`khazix`）与「拍片哥和卡神」（`khazix-paipiange`）写作风格借鉴了上游的抽象写作方法论、HKR 选题清单与四层质检框架，并与拍片哥原创短平快实操规则结合。
 - 上游 MIT LICENSE 原文随包保留在 `engines/writing-styles/khazix/LICENSE`，详细署名与边界说明见 `engines/writing-styles/khazix/NOTICE`。
 - 本仓库**不复制**上游样文原文（`style_examples.md`）、作者个人经历、头像或账号签名；所有输出均以当前用户为叙述者，不代表原作者立场或官方合作。
 - 上游核验受 `engines/writing-styles/khazix/upstream.json` 白名单与 SHA-256 约束（`pnpm sync:writing-style`，默认 `--dry-run`，支持 `--offline` 与 `--check-update`，运行时绝不自动下载远程规则）。
