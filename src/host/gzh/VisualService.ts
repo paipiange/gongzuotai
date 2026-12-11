@@ -1,15 +1,15 @@
-import { spawn } from 'node:child_process'
-import { readFileSync, unlinkSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import type { ImageGenService } from '../imagegen/ImageGenService'
 import type { GeneratedImage, ImageGenRequest } from '../imagegen/types'
 import type { Backend } from '../imagegen/types'
 import { SerialGate } from '../queue/SerialGate'
 import type { AssetRecord, AssetRepository } from '../storage/assetRepository'
 import type { SettingsRepository } from '../storage/SettingsRepository'
-import { findFfmpeg } from '../videogen/encoder'
 import { resolvePrivatePath, type StoragePaths } from '../storage/paths'
+import { compressImageFileForWechatJpeg, WECHAT_SAFE_IMAGE_BYTES } from '../publish/wechatImageCompress'
 import { GzhError } from './types'
+
+export { WECHAT_SAFE_IMAGE_BYTES }
 
 /**
  * 公众号配图生成：复用工作台生图引擎（多后端列表 / 模型组），
@@ -128,50 +128,48 @@ export class GzhVisualService {
   }
 
   /**
-   * 把素材图转换为 JPEG dataURL（公众号 thumb 封面强制 JPEG）。
-   * 复用本机 ffmpeg（工作台视频路线已有依赖），失败时给出可读错误。
+   * 把素材图转换为 <= 1.85MB 的 JPEG dataURL（公众号 thumb 封面强制 JPEG 且 <= 2MB）。
    */
   async convertAssetToJpegDataUrl(asset: AssetRecord, signal?: AbortSignal): Promise<string> {
-    if (asset.mimeType === 'image/jpeg') {
-      const bytes = readFileSync(this.deps.assets.resolveAbsolutePath(asset))
-      return `data:image/jpeg;base64,${bytes.toString('base64')}`
+    const absPath = this.deps.assets.resolveAbsolutePath(asset)
+    const raw = readFileSync(absPath)
+    if (asset.mimeType === 'image/jpeg' && raw.byteLength <= WECHAT_SAFE_IMAGE_BYTES) {
+      return `data:image/jpeg;base64,${raw.toString('base64')}`
     }
-    let ffmpegPath: string
     try {
-      ffmpegPath = findFfmpeg().ffmpeg
-    } catch {
-      throw new GzhError('封面不是 JPEG，且本机未找到 ffmpeg 用于转换。请改用 JPEG 封面或安装 ffmpeg（工作台视频功能同依赖）', 'PUBLISH_UNCERTAIN', 400)
-    }
-    const outPath = resolvePrivatePath(this.deps.paths.root, `media/uploads/.gzh-cover-${randomUUID()}.jpg`)
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const proc = spawn(ffmpegPath, [
-          '-y', '-i', this.deps.assets.resolveAbsolutePath(asset),
-          '-vf', `scale=${GZH_COVER_WIDTH}:${GZH_COVER_HEIGHT}:force_original_aspect_ratio=increase,crop=${GZH_COVER_WIDTH}:${GZH_COVER_HEIGHT}`,
-          '-q:v', '2',
-          outPath,
-        ], { stdio: ['ignore', 'ignore', 'pipe'] })
-        let stderr = ''
-        proc.stderr.on('data', (chunk: Buffer) => {
-          stderr = (stderr + String(chunk)).slice(-4000)
-        })
-        const onAbort = () => proc.kill()
-        signal?.addEventListener('abort', onAbort, { once: true })
-        proc.on('error', (cause) => {
-          signal?.removeEventListener('abort', onAbort)
-          reject(cause)
-        })
-        proc.on('close', (code) => {
-          signal?.removeEventListener('abort', onAbort)
-          if (signal?.aborted) reject(new Error('已取消'))
-          else if (code === 0) resolve()
-          else reject(new Error(`ffmpeg 封面转换失败：${stderr.slice(-300)}`))
-        })
+      const compressed = await compressImageFileForWechatJpeg(absPath, {
+        cropCover: true,
+        coverWidth: GZH_COVER_WIDTH,
+        coverHeight: GZH_COVER_HEIGHT,
+        tempDir: resolvePrivatePath(this.deps.paths.root, 'media/uploads'),
+        signal,
       })
-      const bytes = readFileSync(outPath)
-      return `data:image/jpeg;base64,${bytes.toString('base64')}`
-    } finally {
-      try { unlinkSync(outPath) } catch { /* 临时文件已不存在 */ }
+      return `data:image/jpeg;base64,${compressed.toString('base64')}`
+    } catch (cause) {
+      throw new GzhError('PUBLISH_UNCERTAIN', cause instanceof Error ? cause.message : '封面自动压缩失败', 400)
+    }
+  }
+
+  /**
+   * 准备正文配图 / 小绿书卡片的微信上传 dataURL：
+   * - <= 1.85MB 且为 JPEG/PNG 时原样返回，零额外损耗；
+   * - 超过 1.85MB（或 WebP 等非常规格式）时自动渐进压缩缩放为 <= 1.85MB JPEG，避免触发微信 2MB 限制。
+   */
+  async prepareImageForWechatDataUrl(asset: AssetRecord, signal?: AbortSignal): Promise<string> {
+    const absPath = this.deps.assets.resolveAbsolutePath(asset)
+    const raw = readFileSync(absPath)
+    if (raw.byteLength <= WECHAT_SAFE_IMAGE_BYTES && /^image\/(?:jpeg|png)$/i.test(asset.mimeType)) {
+      return `data:${asset.mimeType};base64,${raw.toString('base64')}`
+    }
+    try {
+      const compressed = await compressImageFileForWechatJpeg(absPath, {
+        cropCover: false,
+        tempDir: resolvePrivatePath(this.deps.paths.root, 'media/uploads'),
+        signal,
+      })
+      return `data:image/jpeg;base64,${compressed.toString('base64')}`
+    } catch (cause) {
+      throw new GzhError('PUBLISH_UNCERTAIN', cause instanceof Error ? cause.message : '配图自动压缩失败', 400)
     }
   }
 

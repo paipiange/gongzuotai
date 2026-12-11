@@ -1045,11 +1045,15 @@ export class GzhPipelineService {
     const coverDataUrl = await this.visuals.convertAssetToJpegDataUrl(coverAsset)
 
     const assetIds = inlineImageAssetIds({ themeId: revision.themeId, blocks: revision.blocks })
-    const inlineImages = assetIds.map((assetId) => {
-      const dataUrl = this.assetToDataUrl(assetId)
-      if (!dataUrl) throw new GzhError('正文存在缺失的配图素材，请重新生成配图后再同步', 'PUBLISH_UNCERTAIN', 409)
-      return { dataUrl }
-    })
+    const inlineImages: Array<{ dataUrl: string }> = []
+    for (const assetId of assetIds) {
+      const asset = this.deps.assets.getById(assetId)
+      if (!asset || asset.kind !== 'image' || asset.deletedAt) {
+        throw new GzhError('正文存在缺失的配图素材，请重新生成配图后再同步', 'PUBLISH_UNCERTAIN', 409)
+      }
+      const dataUrl = await this.visuals.prepareImageForWechatDataUrl(asset)
+      inlineImages.push({ dataUrl })
+    }
     const contentHtml = renderArticleHtml({ theme: this.resolveThemeOf(revision.themeId), themeId: revision.themeId, blocks: revision.blocks, inlineImageTokens: true, title: revision.title, author: revision.author })
     const updateMediaId = options?.updateMediaId?.trim() || ''
     const draftPayload = {
@@ -1460,8 +1464,9 @@ export class GzhPipelineService {
     const images: Array<{ dataUrl: string; caption: string }> = []
     for (const card of pack.cards) {
       if (!card.assetId) continue
-      const dataUrl = this.assetToDataUrl(card.assetId)
-      if (!dataUrl) continue
+      const asset = this.deps.assets.getById(card.assetId)
+      if (!asset || asset.kind !== 'image' || asset.deletedAt) continue
+      const dataUrl = await this.visuals.prepareImageForWechatDataUrl(asset)
       images.push({ dataUrl, caption: `${card.title}${card.subtitle ? `：${card.subtitle}` : ''}`.slice(0, 200) })
     }
     if (images.length === 0) {

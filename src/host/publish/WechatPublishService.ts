@@ -1,3 +1,10 @@
+import {
+  compressImageBufferForWechatJpeg,
+  WECHAT_HARD_IMAGE_BYTES,
+  WECHAT_PRECOMPRESS_MAX_BYTES,
+  WECHAT_SAFE_IMAGE_BYTES,
+} from './wechatImageCompress'
+
 export interface WechatChannelConfig {
   appId: string
   appSecret: string
@@ -419,11 +426,24 @@ export class WechatPublishService {
     return config
   }
 
+  private async prepareUploadImage(dataUrl: string, requireJpeg: boolean): Promise<DecodedImageDataUrl> {
+    const decoded = decodeImageDataUrl(dataUrl, WECHAT_PRECOMPRESS_MAX_BYTES)
+    const formatOk = requireJpeg ? decoded.mimeType === 'image/jpeg' : decoded.mimeType !== 'image/webp'
+    if (decoded.data.byteLength <= WECHAT_SAFE_IMAGE_BYTES && formatOk) {
+      return decoded
+    }
+    const compressed = await compressImageBufferForWechatJpeg(decoded.data, decoded.extension, { cropCover: false })
+    if (compressed.byteLength > WECHAT_HARD_IMAGE_BYTES) {
+      throw new Error('单张图片压缩后仍超过 2MB，请换用更小的图片后重试')
+    }
+    return { mimeType: 'image/jpeg', data: new Uint8Array(compressed), extension: '.jpg' }
+  }
+
   private async uploadInlineImage(token: string, dataUrl: string, index: number): Promise<string> {
     const cacheKey = this.cacheKey(dataUrl)
     const cached = this.uploadCache.get(cacheKey)
     if (cached) return cached
-    const image = decodeImageDataUrl(dataUrl, 2 * 1024 * 1024)
+    const image = await this.prepareUploadImage(dataUrl, false)
     const form = new FormData()
     form.append('media', new Blob([toArrayBuffer(image.data)], { type: image.mimeType }), `comic-${index + 1}${image.extension}`)
     const response = await this.fetchImpl(`https://api.weixin.qq.com/cgi-bin/media/uploadimg?access_token=${encodeURIComponent(token)}`, {
@@ -443,7 +463,7 @@ export class WechatPublishService {
     const cacheKey = `perm:${this.cacheKey(dataUrl)}`
     const cached = this.uploadCache.get(cacheKey)
     if (cached) return cached
-    const image = decodeImageDataUrl(dataUrl, 2 * 1024 * 1024)
+    const image = await this.prepareUploadImage(dataUrl, false)
     const form = new FormData()
     form.append('media', new Blob([toArrayBuffer(image.data)], { type: image.mimeType }), `sticker-${index + 1}${image.extension}`)
     const response = await this.fetchImpl(`https://api.weixin.qq.com/cgi-bin/material/add_material?access_token=${encodeURIComponent(token)}&type=image`, {
@@ -462,8 +482,7 @@ export class WechatPublishService {
     const cacheKey = `thumb:${this.cacheKey(dataUrl)}`
     const cached = this.uploadCache.get(cacheKey)
     if (cached) return cached
-    const image = decodeImageDataUrl(dataUrl, 2 * 1024 * 1024)
-    if (image.mimeType !== 'image/jpeg') throw new Error('公众号封面必须转换为 JPEG')
+    const image = await this.prepareUploadImage(dataUrl, true)
     const form = new FormData()
     form.append('media', new Blob([toArrayBuffer(image.data)], { type: image.mimeType }), 'cover.jpg')
     const response = await this.fetchImpl(`https://api.weixin.qq.com/cgi-bin/material/add_material?access_token=${encodeURIComponent(token)}&type=thumb`, {
@@ -530,13 +549,26 @@ async function parseWechatJson(response: Response): Promise<Record<string, unkno
   }
 }
 
+const WECHAT_ERRCODE_HINTS: Record<number, string> = {
+  48001: '当前公众号类型（如个人订阅号或未完成微信认证的账号）未开放该官方接口权限。若在「数据复盘」拉取图文统计，可直接使用下方的「导入后台真实统计记录」替代。',
+  40164: '当前出口 IP 未加入公众号后台「开发 → 基本配置 → IP 白名单」，请把报错中的 IP 加入白名单后重试。',
+  40001: '公众号 AppSecret 无效或 access_token 已过期，请到「设置中心 → 微信公众号」核对凭证并测试连接。',
+  40125: '公众号 AppSecret 不正确，请到「设置中心 → 微信公众号」重新填写并保存。',
+  45009: '今日微信官方接口调用次数已达配额上限，请次日再试。',
+  45001: '上传的图片或媒体体积超出微信限制，请缩小图片后重试。',
+}
+
 function assertWechatOk(payload: WechatErrorPayload, httpStatus: number): void {
   if (!Number.isFinite(payload.errcode) || payload.errcode === 0) {
     if (httpStatus >= 200 && httpStatus < 300) return
   }
   const code = payload.errcode
   const detail = payload.errmsg?.trim() || `HTTP ${httpStatus}`
-  throw new WechatApiError(`微信 API 错误${code === undefined ? '' : ` ${code}`}：${detail}`, code)
+  const hint = code !== undefined ? WECHAT_ERRCODE_HINTS[code] : undefined
+  const message = hint
+    ? `微信 API 错误 ${code}：${hint}（原始信息：${detail}）`
+    : `微信 API 错误${code === undefined ? '' : ` ${code}`}：${detail}`
+  throw new WechatApiError(message, code)
 }
 
 /** Truncate a string to a UTF-8 byte budget without splitting a character. */

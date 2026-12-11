@@ -107,17 +107,45 @@ export function GzhInsightsPanel({
   const handleImport = async () => {
     if (busy) return
     setImportErr('')
+    const raw = importJson.trim()
     let articles: Array<{ title: string; publishedAt?: string | null; reads?: number | null; shares?: number | null; favorites?: number | null; completionRate?: number | null; ecpm?: number | null }>
-    try {
-      const parsed = JSON.parse(importJson.trim()) as unknown
-      if (!Array.isArray(parsed)) {
-        setImportErr('导入内容必须是 JSON 数组，例如 [{"title":"文章标题","reads":1200,"shares":35}]')
+    if (raw.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (!Array.isArray(parsed)) {
+          setImportErr('导入内容必须是 JSON 数组，或直接粘贴从公众号后台复制的表格行（标题、阅读、分享、收藏）')
+          return
+        }
+        articles = parsed
+      } catch (cause) {
+        setImportErr(`JSON 解析失败：${cause instanceof Error ? cause.message : String(cause)}`)
         return
       }
-      articles = parsed
-    } catch (cause) {
-      setImportErr(`JSON 解析失败：${cause instanceof Error ? cause.message : String(cause)}`)
-      return
+    } else {
+      // 兼容直接从公众号后台/Excel 复制的 TSV/CSV 文本行（如：标题<Tab>阅读数<Tab>分享数<Tab>收藏数）
+      const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      const parsedRows: typeof articles = []
+      const toNum = (v?: string): number | null => {
+        if (!v) return null
+        const n = Number(v.replace(/[,，%\s]/g, ''))
+        return Number.isFinite(n) ? n : null
+      }
+      for (const line of lines) {
+        const cols = line.includes('\t') ? line.split('\t') : line.split(/[,，]/)
+        const title = (cols[0] ?? '').trim()
+        if (!title || /^(?:标题|文章标题|title)$/i.test(title)) continue
+        parsedRows.push({
+          title,
+          reads: toNum(cols[1]),
+          shares: toNum(cols[2]),
+          favorites: toNum(cols[3]),
+        })
+      }
+      if (parsedRows.length === 0) {
+        setImportErr('未能识别有效数据行。请粘贴 JSON 数组，或每行按「标题, 阅读数, 分享数, 收藏数」（Tab 或逗号分隔）粘贴。')
+        return
+      }
+      articles = parsedRows
     }
     setBusy(true)
     try {
@@ -210,7 +238,7 @@ export function GzhInsightsPanel({
       <section className="pa-gzh__panel">
         <h3 className="pa-gzh__panel-title"><CloudArrowDown aria-hidden="true" size={16} /> 1. 优先：微信官方授权数据接口</h3>
         <p className="pa-gzh__summary">
-          调用当前激活公众号的官方图文每日统计接口（datacube/getarticlesummary）。完读率、eCPM 等字段受账号类型与接口权限限制，未获取到的字段会明确标注为缺失，绝不以 0 冒充。
+          调用当前激活公众号的官方图文每日统计接口（datacube/getarticlesummary）。注：该接口仅对已微信认证公众号开放，个人或未认证订阅号会返回 48001，可直接使用下方第 2 步粘贴后台表格数据导入；未获取到的字段会明确标注为缺失，绝不以 0 冒充。
         </p>
         <div className="pa-gzh__insight-row">
           <label className="pa-gzh__field">
@@ -221,13 +249,29 @@ export function GzhInsightsPanel({
             拉取官方数据
           </button>
         </div>
-        {officialErr && <p className="pa-gzh__custom-msg pa-gzh__custom-msg--err" role="alert">{officialErr}</p>}
+        {officialErr && (
+          <div className="pa-gzh__banner" data-tone="warning" role="alert" style={{ marginTop: 10 }}>
+            <div>
+              <strong>{officialErr.includes('48001') ? '当前公众号暂未开通官方统计 API（48001）' : '官方接口拉取未成功'}</strong>
+              <p>{officialErr}</p>
+            </div>
+            {officialErr.includes('48001') && (
+              <button
+                type="button"
+                className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary"
+                onClick={() => document.getElementById('pa-gzh-manual-import')?.scrollIntoView({ behavior: 'smooth' })}
+              >
+                用下方手动导入
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
-      <section className="pa-gzh__panel">
-        <h3 className="pa-gzh__panel-title"><UploadSimple aria-hidden="true" size={16} /> 2. 导入后台真实统计记录</h3>
+      <section className="pa-gzh__panel" id="pa-gzh-manual-import">
+        <h3 className="pa-gzh__panel-title"><UploadSimple aria-hidden="true" size={16} /> 2. 导入后台真实统计记录（推荐个人订阅号使用）</h3>
         <p className="pa-gzh__summary">
-          粘贴从公众号后台导出的真实文章数据 JSON 数组（支持字段：title、publishedAt、reads、shares、favorites、completionRate、ecpm；留空字段自动标记缺失）。
+          支持直接粘贴从公众号后台 / Excel 复制的表格行（每行：<code>标题, 阅读数, 分享数, 收藏数</code>，Tab 或逗号分隔），也支持 JSON 数组（字段：title、publishedAt、reads、shares、favorites、completionRate、ecpm）。
         </p>
         <div className="pa-gzh__grid">
           <label className="pa-gzh__field">
