@@ -1,0 +1,33 @@
+{
+  "name": "gzh-article-pipeline",
+  "repository": "https://github.com/lukaizj/gzh-article-pipeline",
+  "author": "lukaizj",
+  "license": "MIT",
+  "commit": "bb598b8153fa0b531cf64d4de6f31c4bda7435b0",
+  "pinnedAt": "2026-12-11",
+  "syncedAt": "2026-12-11",
+  "allowedFiles": [
+    "LICENSE",
+    "gzh-article-pipeline/SKILL.md",
+    "gzh-article-pipeline/references/topic_selection.md",
+    "gzh-article-pipeline/references/writing_playbook.md",
+    "gzh-article-pipeline/references/visual_system.md",
+    "gzh-article-pipeline/references/viral_playbook.md",
+    "gzh-article-pipeline/references/traffic_monetization.md",
+    "gzh-article-pipeline/references/workflow-guide.md",
+    "gzh-article-pipeline/references/multiplatform_rewrite.md",
+    "gzh-article-pipeline/references/olive_journal_template.py",
+    "gzh-article-pipeline/scripts/validate_article.py"
+  ],
+  "aihot": {
+    "name": "aihot",
+    "repository": "https://github.com/lukaizj/gzh-article-pipeline/tree/main/aihot",
+    "author": "Virxact",
+    "license": "MIT",
+    "allowedFiles": [
+      "aihot/LICENSE",
+      "aihot/SKILL.md"
+    ],
+    "note": "P1 热点选题独立适配器；实际数据来自 aihot.news 匿名只读 API，运行时按需调用，不随包缓存数据。"
+  }
+}

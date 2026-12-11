@@ -1,0 +1,66 @@
+{
+  "upstream": {
+    "name": "gzh-article-pipeline",
+    "repository": "https://github.com/lukaizj/gzh-article-pipeline",
+    "author": "lukaizj",
+    "license": "MIT",
+    "commit": "bb598b8153fa0b531cf64d4de6f31c4bda7435b0"
+  },
+  "files": [
+    {
+      "path": "LICENSE",
+      "size": 1085,
+      "sha256": "5dc0f52c17588793c268e52ea30c8b80b7bd0f0f765d15a2220216b571e8dc90"
+    },
+    {
+      "path": "SKILL.md",
+      "size": 32752,
+      "sha256": "59b57d27bf76cc8da84d1146675631e1f4d40353d89463599fc118904981134a"
+    },
+    {
+      "path": "references/topic_selection.md",
+      "size": 32696,
+      "sha256": "a69aa068b010ecafd8b5471082022177c8b7c29b58a13d0034b0169ea8d6cb8d"
+    },
+    {
+      "path": "references/writing_playbook.md",
+      "size": 30130,
+      "sha256": "c5815895d6d3193d0650a29dc607228247cc67f4ee6d8b6ecc5374196eb6c72d"
+    },
+    {
+      "path": "references/visual_system.md",
+      "size": 32001,
+      "sha256": "ccdc2400068bd86da11a2a999ed19c3ef5421422eba23de9c5a3e9b036458d8b"
+    },
+    {
+      "path": "references/viral_playbook.md",
+      "size": 30538,
+      "sha256": "844f9e151762e7189d57b6accfab43e5d6dd775ea56adbebe6810f172506c0f7"
+    },
+    {
+      "path": "references/traffic_monetization.md",
+      "size": 2054,
+      "sha256": "56c0c6805114d359fe513441c48eec5af231b22abe1e969ddc71680553ea8269"
+    },
+    {
+      "path": "references/workflow-guide.md",
+      "size": 1968,
+      "sha256": "7329c0d30da958e874649162ab3f9f5d3f1b64416b826c0521009bf03b0f4fbc"
+    },
+    {
+      "path": "references/multiplatform_rewrite.md",
+      "size": 2700,
+      "sha256": "b644ff5dca7a03d679eb5c17bbcecac7b74ac11a4e0be66359a0d2dbfc110f1e"
+    },
+    {
+      "path": "references/olive_journal_template.py",
+      "size": 36695,
+      "sha256": "0f173d513beef64e2a8e461769e5b433bb41d814aa965b6413a9c918f9fd874e"
+    },
+    {
+      "path": "scripts/validate_article.py",
+      "size": 27961,
+      "sha256": "96f4fe35b6dddfd6c973ed1ae6739119412227b61599eeedfebb42aac8270713"
+    }
+  ]
+}
