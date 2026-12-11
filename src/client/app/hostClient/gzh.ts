@@ -304,6 +304,42 @@ export async function syncGzhWechatDraft(id: string): Promise<{ mediaId: string;
   return data.draft
 }
 
+/** 上传本地图片或文字封面 JPEG 作为项目公众号封面。 */
+export async function uploadGzhCover(id: string, file: Blob, fileName = 'cover.jpg'): Promise<GzhProjectRecord> {
+  const response = await fetch(`${BASE}.gzh.cover?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'image/jpeg',
+      'X-File-Name': encodeURIComponent(fileName),
+    },
+    body: file,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new HostError(body?.error ?? `上传封面失败 (HTTP ${response.status})`, response.status)
+  }
+  const data = await response.json() as { project: GzhProjectRecord }
+  return data.project
+}
+
+/** 使用生图后端 AI 生成 900×383 公众号封面。 */
+export async function generateGzhCover(id: string, options?: { prompt?: string; imageBackendId?: string }): Promise<GzhProjectRecord> {
+  const data = await apiFetch<{ project: GzhProjectRecord }>(`.gzh.cover?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'generate', ...options }),
+  })
+  return data.project
+}
+
+/** 指定已有素材或正文首图作为公众号封面。 */
+export async function setGzhCoverAsset(id: string, assetId?: string): Promise<GzhProjectRecord> {
+  const data = await apiFetch<{ project: GzhProjectRecord }>(`.gzh.cover?id=${encodeURIComponent(id)}`, {
+    method: 'POST',
+    body: JSON.stringify(assetId ? { mode: 'asset', assetId } : { mode: 'first-image' }),
+  })
+  return data.project
+}
+
 export function gzhWechatSyncsOf(detail: GzhProjectDetail): GzhWechatSyncRecord[] {
   return Array.isArray(detail.wechatSyncs) ? detail.wechatSyncs : []
 }

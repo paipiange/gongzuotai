@@ -1685,6 +1685,59 @@
   gap: 8px;
 }
 
+/* ---------- 交付页公众号封面管理区 ---------- */
+
+.pa-root .pa-gzh__cover-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.pa-root .pa-gzh__cover-preview {
+  width: 280px;
+  max-width: 100%;
+  aspect-ratio: 900 / 383;
+  border-radius: var(--pa-radius-sm, 10px);
+  border: 1px dashed var(--pa-border, #d9c3a3);
+  background: var(--pa-bg-soft, #faf6ec);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pa-root .pa-gzh__cover-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pa-root .pa-gzh__cover-empty {
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--pa-muted);
+  line-height: 1.5;
+}
+
+.pa-root .pa-gzh__cover-actions {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.pa-root .pa-gzh__cover-actions .pa-gzh__field-hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+}
+
 /* ---------- 窄屏适配 ---------- */
 
 @media (max-width: 900px) {

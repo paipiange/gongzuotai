@@ -232,6 +232,33 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
     return json({ draft: await gzh.syncWechatDraft(id) })
   }))
 
+  register('/api/paipiange.gzh.cover', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少项目 id')
+    const contentType = (request.headers.get('content-type') || '').toLowerCase()
+    if (contentType.startsWith('image/') || contentType.includes('application/octet-stream')) {
+      const rawName = request.headers.get('x-file-name') || 'cover.jpg'
+      let name = rawName
+      try { name = decodeURIComponent(rawName) } catch { /* keep raw */ }
+      const bytes = Buffer.from(await request.arrayBuffer())
+      return json({ project: gzh.uploadProjectCover(id, { bytes, name }) })
+    }
+    const body = await bodyOf(request)
+    if (body.mode === 'generate') {
+      const project = await gzh.generateProjectCover(id, {
+        prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+        imageBackendId: typeof body.imageBackendId === 'string' && body.imageBackendId.trim() ? body.imageBackendId.trim() : undefined,
+        signal: request.signal,
+      })
+      return json({ project })
+    }
+    if (body.mode === 'asset' || body.mode === 'first-image') {
+      const assetId = body.mode === 'asset' && typeof body.assetId === 'string' ? body.assetId : undefined
+      return json({ project: gzh.setProjectCoverAsset(id, assetId) })
+    }
+    return error('请上传封面图片，或指定 mode（generate / asset / first-image）')
+  }))
+
   // ---------- P1.4 小绿书 ----------
 
   register('/api/paipiange.gzh.stickers', ['GET', 'POST'], async (request) => wrap(async () => {

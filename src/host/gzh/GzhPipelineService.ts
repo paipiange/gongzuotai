@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 import type {
   ArticleBlock,
   GzhAccountInsightRecord,
@@ -36,6 +37,8 @@ import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from
 import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
 import type { CreationRepository } from '../storage/creationRepository'
 import type { AssetRepository } from '../storage/assetRepository'
+import { isPrivateAsset } from '../storage/assetRepository'
+import { detectImageMimeFromMagic } from '../comicgen/StyleValidator'
 import type { SettingsRepository } from '../storage/SettingsRepository'
 import type { ExportService } from '../storage/exportService'
 import type { StoragePaths } from '../storage/paths'
@@ -411,9 +414,18 @@ export class GzhPipelineService {
     const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
     if (!revision) throw new GzhError('正文尚未生成，无法同步草稿', 'PROJECT_NOT_FOUND', 404)
 
-    const coverAsset = project.coverAssetId ? this.deps.assets.getById(project.coverAssetId) : null
-    if (!coverAsset || coverAsset.kind !== 'image') {
-      throw new GzhError('缺少公众号封面，请先在项目设置里生成或指定封面', 'PUBLISH_UNCERTAIN', 400)
+    let coverAsset = project.coverAssetId ? this.deps.assets.getById(project.coverAssetId) : null
+    if (!coverAsset || coverAsset.kind !== 'image' || coverAsset.deletedAt) {
+      // 自动兜底：若正文里已有本地配图，默认取首张作为封面并回写
+      const firstInlineId = inlineImageAssetIds({ themeId: revision.themeId, blocks: revision.blocks })[0]
+      const fallbackAsset = firstInlineId ? this.deps.assets.getById(firstInlineId) : null
+      if (fallbackAsset && fallbackAsset.kind === 'image' && !fallbackAsset.deletedAt && !isPrivateAsset(fallbackAsset)) {
+        coverAsset = fallbackAsset
+        this.deps.repo.updateProject(projectId, { coverAssetId: fallbackAsset.id })
+      }
+    }
+    if (!coverAsset || coverAsset.kind !== 'image' || coverAsset.deletedAt) {
+      throw new GzhError('缺少公众号封面，请在当前「交付」页上方上传本地图片、一键生成文字封面或 AI 生成封面后再同步', 'PUBLISH_UNCERTAIN', 400)
     }
     const coverDataUrl = await this.visuals.convertAssetToJpegDataUrl(coverAsset)
 
@@ -435,6 +447,64 @@ export class GzhPipelineService {
     this.deps.repo.recordWechatSync(projectId, revision.revision, result.mediaId, revision.title)
     this.deps.repo.updateProject(projectId, { currentDetail: '已同步到公众号草稿箱' })
     return { mediaId: result.mediaId, imageCount: result.imageCount }
+  }
+
+  // ---------- 公众号封面管理（上传 / AI 生成 / 指定正文首图） ----------
+
+  uploadProjectCover(projectId: string, input: { bytes: Buffer; name?: string }): GzhProjectRecord {
+    const project = this.requireProject(projectId)
+    if (!input.bytes || input.bytes.byteLength === 0) {
+      throw new GzhError('封面图片数据为空', 'PLAN_INVALID', 400)
+    }
+    if (input.bytes.byteLength > 10 * 1024 * 1024) {
+      throw new GzhError('封面图片不能超过 10MB', 'PLAN_INVALID', 413)
+    }
+    const mimeType = detectImageMimeFromMagic(input.bytes)
+    if (!mimeType) {
+      throw new GzhError('封面图片格式无效，仅支持 JPEG、PNG 或 WebP', 'PLAN_INVALID', 400)
+    }
+    const asset = this.deps.assets.save({
+      kind: 'image',
+      name: (input.name || `公众号封面-${project.title || 'cover'}`).trim().slice(0, 64),
+      mimeType,
+      data: input.bytes,
+      tags: ['gzh', 'cover'],
+    })
+    return this.deps.repo.updateProject(projectId, { coverAssetId: asset.id })!
+  }
+
+  setProjectCoverAsset(projectId: string, assetId?: string): GzhProjectRecord {
+    const project = this.requireProject(projectId)
+    let targetId = assetId?.trim() || ''
+    if (!targetId) {
+      const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
+      if (!revision) throw new GzhError('正文尚未生成，无法提取首图', 'PLAN_INVALID', 409)
+      targetId = inlineImageAssetIds({ themeId: revision.themeId, blocks: revision.blocks })[0] ?? ''
+      if (!targetId) throw new GzhError('当前正文没有可用的本地配图，请上传封面或生成文字封面', 'PLAN_INVALID', 400)
+    }
+    const asset = this.deps.assets.getById(targetId)
+    if (!asset || asset.kind !== 'image' || asset.deletedAt || isPrivateAsset(asset)) {
+      throw new GzhError('指定的封面素材不存在或不可用', 'PLAN_INVALID', 400)
+    }
+    return this.deps.repo.updateProject(projectId, { coverAssetId: asset.id })!
+  }
+
+  async generateProjectCover(
+    projectId: string,
+    options?: { prompt?: string; imageBackendId?: string; signal?: AbortSignal },
+  ): Promise<GzhProjectRecord> {
+    const project = this.requireProject(projectId)
+    const revision = this.deps.repo.getRevision(projectId, project.currentRevision)
+    const topicTitle = revision?.title || project.title || project.config.topic || '公众号文章'
+    const prompt = options?.prompt?.trim()
+      || `公众号封面插画：${topicTitle}。2.35:1 横幅居中构图、暖棕金国风刊物质感、干净背景、无文字水印。`
+    const cover = await this.visuals.generateCover({
+      prompt,
+      backendId: options?.imageBackendId ?? project.config.imageBackendId,
+      model: project.config.imageModel,
+      signal: options?.signal,
+    })
+    return this.deps.repo.updateProject(projectId, { coverAssetId: cover.id })!
   }
 
   // ---------- 读取 ----------
@@ -1500,7 +1570,23 @@ export class GzhPipelineService {
         return { humanized: false, wordCount: revision.wordCount, keptOriginal: true, note: '润色结果与原稿差异过大，保留初稿' }
       }
       case 'visuals': {
-        if (!config.generateImages) return { skipped: '未开启配图生成' }
+        if (!config.generateImages) {
+          if (config.coverMode === 'generate') {
+            try {
+              const cover = await this.visuals.generateCover({
+                prompt: `公众号封面插画：${project.title || config.topic}。居中构图、干净背景、无文字水印。`,
+                backendId: config.imageBackendId,
+                model: config.imageModel,
+                signal,
+              })
+              repo.updateProject(project.id, { coverAssetId: cover.id })
+              return { generated: 0, failed: 0, figures: [], coverAssetId: cover.id }
+            } catch {
+              return { skipped: '未开启正文配图，封面生成未成功（可在交付页手动上传或一键生成文字封面）' }
+            }
+          }
+          return { skipped: '未开启配图生成' }
+        }
         const outline = outlineFromOutput(this.latestSucceededStep(project.id, 'outline', inputRevision))
         const figures = outline?.sections.filter((section) => section.figure).slice(0, config.imageCount) ?? []
         if (figures.length === 0) return { skipped: '大纲未规划配图' }
@@ -1536,7 +1622,8 @@ export class GzhPipelineService {
             })
             repo.updateProject(project.id, { coverAssetId: cover.id })
           } catch {
-            // 封面失败不阻塞正文，finalize 阶段兜底
+            // 封面独立生成失败时，兜底取第一张已生成正文配图作为封面
+            if (generated[0]) repo.updateProject(project.id, { coverAssetId: generated[0].assetId })
           }
         } else if (config.coverMode === 'first-image') {
           repo.updateProject(project.id, { coverAssetId: generated[0].assetId })

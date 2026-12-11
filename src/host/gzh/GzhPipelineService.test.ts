@@ -193,6 +193,10 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
   }
   const stickerSyncCalls: Harness['stickerSyncCalls'] = []
   const wechatMock = {
+    createArticleDraft: async (input: { title: string; inlineImages: unknown[]; coverDataUrl: string }) => {
+      if (!input.coverDataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('封面必须是 JPEG')
+      return { mediaId: 'mock-article-draft-1', imageCount: input.inlineImages.length }
+    },
     createStickerDraft: async (input: { title: string; images: Array<{ dataUrl: string; caption?: string }> }) => {
       stickerSyncCalls.push({ title: input.title, imageCount: input.images.length })
       return { mediaId: `mock-sticker-${stickerSyncCalls.length}`, imageCount: input.images.length }
@@ -795,5 +799,35 @@ describe('本地自动创作（P3）', () => {
     expect(cancelled.status).toBe('cancelled')
     expect(cancelled.nextRunAt).toBeNull()
     expect(x.service.deleteSchedule(skipSch.id)).toBe(true)
+  })
+})
+
+describe('公众号封面上传、生成与草稿同步兜底', () => {
+  const MINIMAL_JPEG = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+  ])
+
+  it('无封面时给出交付页操作指引；上传 JPEG 封面或 AI 生成封面后可正常同步公众号草稿箱', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create({ generateImages: false, coverMode: 'none' })
+    x.service.startGeneration(id)
+    await waitReady(x, id)
+
+    // 无封面且正文无图 → 提示在交付页上传或一键生成文字封面
+    await expect(x.service.syncWechatDraft(id)).rejects.toThrow(/交付/)
+
+    // 拒绝非法文件头
+    expect(() => x.service.uploadProjectCover(id, { bytes: Buffer.from('not-an-image-at-all'), name: 'bad.jpg' })).toThrow(/格式无效/)
+
+    // 上传有效 JPEG 封面 → 绑定 coverAssetId 并成功同步草稿
+    const withUpload = x.service.uploadProjectCover(id, { bytes: MINIMAL_JPEG, name: 'title-cover.jpg' })
+    expect(withUpload.coverAssetId).toBeTruthy()
+    const draft = await x.service.syncWechatDraft(id)
+    expect(draft.mediaId).toBe('mock-article-draft-1')
+
+    // AI 生成封面可替换绑定
+    const withAiCover = await x.service.generateProjectCover(id, { imageBackendId: x.imageBackendId })
+    expect(withAiCover.coverAssetId).toBeTruthy()
+    expect(withAiCover.coverAssetId).not.toBe(withUpload.coverAssetId)
   })
 })

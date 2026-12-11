@@ -6,11 +6,14 @@ import {
   CircleNotch,
   DownloadSimple,
   FileZip,
+  ImageSquare,
   PaperPlaneTilt,
   Pause,
   Play,
   Prohibit,
   SealCheck,
+  Sparkle,
+  UploadSimple,
   Warning,
   WarningCircle,
 } from '@phosphor-icons/react'
@@ -27,17 +30,21 @@ import {
 import {
   GzhConflictError,
   approveGzhOutline,
+  assetUrl,
   cancelGzhProject,
   deleteGzhProject,
   exportGzhBundle,
+  generateGzhCover,
   getGzhProject,
   getGzhThemes,
   patchGzhArticle,
   pauseGzhProject,
   resumeGzhProject,
   retryGzhStep,
+  setGzhCoverAsset,
   startGzhProject,
   syncGzhWechatDraft,
+  uploadGzhCover,
   validateGzhProject,
 } from '../hostClient'
 import type { GzhThemeInfo } from '../hostClient/gzh'
@@ -60,6 +67,83 @@ const TABS: Array<{ id: GzhTab; label: string }> = [
 function countCjk(value: string): number {
   const matches = value.match(/[\u3400-\u9fff\uf900-\ufaff]/g)
   return matches ? matches.length : 0
+}
+
+/** 在本地 Canvas 绘制一张 900×383 (2.35:1) 公众号标题文字封面 JPEG，免生图后端立即可同步草稿。 */
+async function renderTitleCoverJpeg(input: {
+  title: string
+  subtitle?: string
+  bg?: string
+  heading?: string
+  accent?: string
+  text?: string
+}): Promise<Blob> {
+  const width = 900
+  const height = 383
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('浏览器 Canvas 不可用')
+
+  const bg = input.bg || '#faf6ee'
+  const heading = input.heading || '#8c5a2b'
+  const accent = input.accent || '#b97e47'
+  const text = input.text || '#4a3a28'
+
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, width, height)
+
+  // 暖金细框与装饰色条
+  ctx.strokeStyle = accent
+  ctx.lineWidth = 3
+  ctx.strokeRect(20, 20, width - 40, height - 40)
+  ctx.fillStyle = accent
+  ctx.fillRect(44, 52, 72, 6)
+
+  // 标题自动换行（最多 2 行）
+  const rawTitle = (input.title || '公众号文章').trim()
+  ctx.fillStyle = heading
+  ctx.font = 'bold 42px "PingFang SC", "Microsoft YaHei", sans-serif'
+  ctx.textBaseline = 'top'
+  const maxW = width - 104
+  const lines: string[] = []
+  let line = ''
+  for (const ch of rawTitle) {
+    const test = line + ch
+    if (ctx.measureText(test).width > maxW && line) {
+      lines.push(line)
+      line = ch
+      if (lines.length >= 2) break
+    } else {
+      line = test
+    }
+  }
+  if (line && lines.length < 2) lines.push(line)
+  lines.forEach((l, idx) => ctx.fillText(l, 44, 82 + idx * 58))
+
+  // 摘要/副标题（单行截断）
+  const sub = (input.subtitle || '').trim()
+  if (sub) {
+    ctx.fillStyle = text
+    ctx.font = '22px "PingFang SC", "Microsoft YaHei", sans-serif'
+    let trimmed = sub
+    while (trimmed.length > 4 && ctx.measureText(trimmed).width > maxW) {
+      trimmed = `${trimmed.slice(0, -2)}…`
+    }
+    ctx.fillText(trimmed, 44, 218)
+  }
+
+  ctx.fillStyle = accent
+  ctx.font = '18px "PingFang SC", "Microsoft YaHei", sans-serif'
+  ctx.fillText('拍片哥工作台 · 公众号创作工坊', 44, height - 66)
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob)
+      else reject(new Error('封面 JPEG 编码失败'))
+    }, 'image/jpeg', 0.92)
+  })
 }
 
 export function GzhWorkspace({
@@ -91,6 +175,7 @@ export function GzhWorkspace({
   // 选题审核
   const [selectedTitleId, setSelectedTitleId] = useState('')
   const formInitializedRef = useRef(false)
+  const coverInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async (silent = true) => {
     try {
@@ -570,6 +655,76 @@ export function GzhWorkspace({
       {/* 交付 */}
       {tab === 'deliver' && (
         <div className="pa-gzh__tabpane">
+          <section className="pa-gzh__panel">
+            <h3 className="pa-gzh__panel-title"><ImageSquare aria-hidden="true" size={16} /> 公众号封面（2.35:1 · 同步草稿必需）</h3>
+            <div className="pa-gzh__cover-row">
+              <div className="pa-gzh__cover-preview">
+                {detail.coverAssetId ? (
+                  <img src={assetUrl(detail.coverAssetId)} alt="公众号封面预览" />
+                ) : (
+                  <span className="pa-gzh__cover-empty">尚未设置封面（同步到公众号草稿箱前需先设置封面）</span>
+                )}
+              </div>
+              <div className="pa-gzh__cover-actions">
+                <input
+                  ref={coverInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  style={{ display: 'none' }}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (!file) return
+                    void withBusy(() => uploadGzhCover(projectId, file, file.name), '公众号封面已上传并绑定')
+                  }}
+                />
+                <button type="button" className="pa-gzh__btn pa-gzh__btn--sm" disabled={busy} onClick={() => coverInputRef.current?.click()}>
+                  <UploadSimple aria-hidden="true" size={14} />上传本地封面
+                </button>
+                <button
+                  type="button"
+                  className="pa-gzh__btn pa-gzh__btn--sm pa-gzh__btn--primary"
+                  disabled={busy}
+                  onClick={() => void withBusy(async () => {
+                    const currentTheme = themeOptions.find((t) => t.id === (article?.themeId ?? themeId))?.tokens
+                    const blob = await renderTitleCoverJpeg({
+                      title: article?.title || detail.title || '公众号文章',
+                      subtitle: article?.digest || '',
+                      bg: currentTheme?.cardBg,
+                      heading: currentTheme?.headingColor,
+                      accent: currentTheme?.accent,
+                      text: currentTheme?.textColor,
+                    })
+                    await uploadGzhCover(projectId, blob, 'title-cover.jpg')
+                  }, '已生成 900×383 文字封面并绑定')}
+                >
+                  <Sparkle aria-hidden="true" size={14} />一键文字封面
+                </button>
+                <button
+                  type="button"
+                  className="pa-gzh__btn pa-gzh__btn--sm"
+                  disabled={busy}
+                  onClick={() => void withBusy(() => generateGzhCover(projectId), 'AI 封面已生成并绑定')}
+                >
+                  AI 生成封面
+                </button>
+                {article?.blocks.some((b) => b.kind === 'img' && b.assetId) && (
+                  <button
+                    type="button"
+                    className="pa-gzh__btn pa-gzh__btn--sm"
+                    disabled={busy}
+                    onClick={() => void withBusy(() => setGzhCoverAsset(projectId), '已将正文第一张配图设为封面')}
+                  >
+                    用正文首图当封面
+                  </button>
+                )}
+                <p className="pa-gzh__field-hint">
+                  微信草稿箱要求必须上传封面图（建议 900×383 JPEG）。没有配置生图后端时，可直接点「一键文字封面」或「上传本地封面」。
+                </p>
+              </div>
+            </div>
+          </section>
+
           <section className="pa-gzh__panel">
             <h3 className="pa-gzh__panel-title">成稿交付</h3>
             <div className="pa-gzh__deliver-grid">
