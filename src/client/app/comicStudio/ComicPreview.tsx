@@ -5,6 +5,7 @@ import {
   Copy,
   DownloadSimple,
   Eye,
+  FilePdf,
   FileZip,
   FloppyDisk,
   ImageSquare,
@@ -168,7 +169,7 @@ export function ComicPreview({
     }
   }
 
-  const handleExport = async (format: 'zip' | 'long-image' | 'grid-4' | 'xhs-pack') => {
+  const handleExport = async (format: 'zip' | 'pdf' | 'long-image' | 'grid-4' | 'xhs-pack') => {
     setBusyAction(`export-${format}`)
     try {
       const res = await exportComicProject({ projectId: project.id, format })
@@ -426,6 +427,10 @@ export function ComicPreview({
         <button type="button" className="pa-comic__btn pa-comic__btn--primary" disabled={readyPanels.length === 0 || busyAction !== null} onClick={() => void handleExport('zip')}>
           <FileZip size={16} aria-hidden="true" />
           {busyAction === 'export-zip' ? '打包中…' : '导出完整 ZIP'}
+        </button>
+        <button type="button" className="pa-comic__btn" disabled={readyPanels.length === 0 || busyAction !== null} onClick={() => void handleExport('pdf')}>
+          <FilePdf size={16} aria-hidden="true" />
+          {busyAction === 'export-pdf' ? '生成 PDF 中…' : '导出 PDF'}
         </button>
         <button type="button" className="pa-comic__btn" disabled={readyPanels.length === 0 || busyAction !== null} onClick={handleDownloadAllSingles}>
           <DownloadSimple size={15} aria-hidden="true" />下载全部单图

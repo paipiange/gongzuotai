@@ -1,10 +1,17 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
+  ComicAspectRatio,
   ComicExportOptions,
   ComicExportResult,
   ComicProjectRecord,
 } from '../../shared/comic/types'
+import { StorybookError } from '../../shared/storybook/types'
+import {
+  HeadlessChromiumPdfEngine,
+  loadBundledOflFonts,
+  type StorybookPdfEngine,
+} from '../storybook/StorybookExportService'
 import type { AssetRepository } from '../storage/assetRepository'
 import type { StoragePaths } from '../storage/paths'
 import { renderComicSheetPng } from './ComicCompositor'
@@ -23,6 +30,7 @@ export class ComicExporter {
   constructor(
     private readonly assets: AssetRepository,
     private readonly paths: StoragePaths,
+    private readonly pdfEngine: StorybookPdfEngine = new HeadlessChromiumPdfEngine(),
   ) {}
 
   async exportProject(project: ComicProjectRecord, options: Omit<ComicExportOptions, 'projectId'>): Promise<ComicExportResult> {
@@ -57,6 +65,36 @@ export class ComicExporter {
     mkdirSync(this.paths.exports, { recursive: true })
     const safeTitle = sanitizeFileName(project.title || 'handdrawn-comic')
     const stamp = Date.now()
+
+    if (options.format === 'pdf') {
+      const hashtags = project.tags.map((t) => `#${t.replace(/^#/, '')}`).join(' ')
+      const spec = resolveComicPdfSpec(project.settings.aspectRatio)
+      const fontFiles = loadBundledOflFonts()
+      const html = buildComicPdfHtml(project, panelImages, hashtags, spec, fontFiles.size > 0)
+      let pdfBytes: Buffer
+      try {
+        pdfBytes = await this.pdfEngine.renderHtmlToPdf({
+          html,
+          widthMm: spec.widthMm,
+          heightMm: spec.heightMm,
+          fontFiles,
+        })
+      } catch (cause) {
+        if (cause instanceof StorybookError) {
+          throw new ComicError('EXPORT_FAILED', cause.message, cause.status)
+        }
+        throw new ComicError('EXPORT_FAILED', cause instanceof Error ? cause.message : '漫画 PDF 导出失败', 502)
+      }
+      const fileName = `${safeTitle}-${stamp}.pdf`
+      writeFileSync(join(this.paths.exports, fileName), pdfBytes)
+      return {
+        fileName,
+        relativePath: `exports/${fileName}`,
+        sizeBytes: pdfBytes.byteLength,
+        format: 'pdf',
+        mimeType: 'application/pdf',
+      }
+    }
 
     if (options.format === 'long-image' || options.format === 'grid-4') {
       const png = await renderComicSheetPng({
@@ -307,6 +345,225 @@ export function buildOfflineArticleHtml(
     ${cards}
     ${hashtags ? `<p style="margin:18px 0 0 0;font-size:14px;color:#8a5632;">${escapeHtml(hashtags)}</p>` : ''}
   </main>
+</body>
+</html>`
+}
+
+export interface ComicPdfSpec {
+  widthMm: number
+  heightMm: number
+  marginMm: number
+}
+
+/** 按漫画画幅自适应打印尺寸（参考童话书布局规范：16:9 横版 A4 / 1:1 方形画册 / 竖版 A4）。 */
+export function resolveComicPdfSpec(aspectRatio?: ComicAspectRatio): ComicPdfSpec {
+  if (aspectRatio === '16:9') {
+    return { widthMm: 297, heightMm: 210, marginMm: 10 }
+  }
+  if (aspectRatio === '1:1') {
+    return { widthMm: 210, heightMm: 210, marginMm: 10 }
+  }
+  return { widthMm: 210, heightMm: 297, marginMm: 10 }
+}
+
+/**
+ * 构建手绘漫画 PDF 排版 HTML（参考童话书暖色纸面风格：封面页 + 每张分镜独立一页）。
+ * 所有动态字段严格 HTML 转义、无任何脚本，图片内嵌 data URI，配合无头 Edge/Chrome 严格 CSP 输出离线 PDF。
+ */
+export function buildComicPdfHtml(
+  project: ComicProjectRecord,
+  images: Array<{ index: number; bytes: Buffer; mimeType: string; caption: string; scene: string }>,
+  hashtags: string,
+  spec: ComicPdfSpec,
+  useLoopbackFonts: boolean,
+): string {
+  const title = project.title?.trim() || '手绘漫画'
+  const styleName = project.styleSnapshot?.name?.trim() || '手绘漫画'
+  const fontFaceCss = useLoopbackFonts
+    ? `@font-face { font-family: 'ComicPdfSans'; src: url('/fonts/NotoSansSC-VF.woff2') format('woff2'); font-weight: 100 900; font-display: block; }
+       @font-face { font-family: 'ComicPdfSerif'; src: url('/fonts/SourceHanSerifSC-Heavy.woff2') format('woff2'); font-weight: 700 900; font-display: block; }`
+    : ''
+
+  const coverImage = images[0]
+  const coverUri = coverImage ? `data:${coverImage.mimeType};base64,${coverImage.bytes.toString('base64')}` : ''
+
+  const coverPage = `<section class="cm-page cm-cover" data-page-no="0" aria-label="封面">
+  <div class="cm-frame">
+    <div class="cm-cover-head">
+      <span class="cm-badge">${escapeHtml(styleName)} · 共 ${images.length} 页分镜</span>
+      <h1 class="cm-title">${escapeHtml(title)}</h1>
+      ${project.description ? `<p class="cm-desc">${escapeHtml(project.description.slice(0, 260))}</p>` : ''}
+    </div>
+    <div class="cm-art cm-art--cover">
+      ${coverUri ? `<img src="${coverUri}" alt="${escapeHtml(title)}" />` : '<div class="cm-missing">暂无封面图</div>'}
+    </div>
+    <div class="cm-cover-foot">
+      ${hashtags ? `<div class="cm-tags">${escapeHtml(hashtags)}</div>` : ''}
+      <div class="cm-folio">拍片哥工作台 · 手绘漫画画册</div>
+    </div>
+  </div>
+</section>`
+
+  const panelPages = images.map((img, i) => {
+    const dataUri = `data:${img.mimeType};base64,${img.bytes.toString('base64')}`
+    const pageNo = i + 1
+    return `<section class="cm-page" data-page-no="${pageNo}" aria-label="${escapeHtml(`第 ${pageNo} 页`)}">
+  <div class="cm-frame">
+    <div class="cm-art">
+      <img src="${dataUri}" alt="${escapeHtml(`第 ${img.index} 张 ${img.scene || '漫画分镜'}`)}" />
+    </div>
+    <div class="cm-copy">
+      ${img.caption ? `<p class="cm-caption">${escapeHtml(img.caption)}</p>` : ''}
+      <div class="cm-folio">第 ${pageNo} / ${images.length} 页 · ${escapeHtml(title)}</div>
+    </div>
+  </div>
+</section>`
+  }).join('\n')
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(title)}</title>
+<style>
+${fontFaceCss}
+@page { size: ${spec.widthMm}mm ${spec.heightMm}mm; margin: 0; }
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: #faf5ec;
+  color: #2b2118;
+  font-family: 'ComicPdfSans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.cm-book {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+}
+.cm-page {
+  width: ${spec.widthMm}mm;
+  height: ${spec.heightMm}mm;
+  background: #faf5ec;
+  padding: ${spec.marginMm}mm;
+  position: relative;
+  overflow: hidden;
+  page-break-after: always;
+  break-after: page;
+}
+.cm-page:last-child { page-break-after: auto; break-after: auto; }
+.cm-frame {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e3d5be;
+  border-radius: 4mm;
+  overflow: hidden;
+  background: #fffdf8;
+}
+.cm-cover-head {
+  padding: 6mm 8mm 4mm;
+  text-align: center;
+  flex-shrink: 0;
+}
+.cm-badge {
+  display: inline-block;
+  padding: 1.2mm 4mm;
+  border-radius: 999px;
+  background: #f3e5cf;
+  color: #7c4d1f;
+  font-size: 9.5pt;
+  font-weight: 600;
+  margin-bottom: 2.5mm;
+}
+.cm-title {
+  margin: 0 0 2mm;
+  font-family: 'ComicPdfSerif', 'Songti SC', 'STSong', 'SimSun', serif;
+  font-size: 20pt;
+  line-height: 1.3;
+  color: #6f4518;
+}
+.cm-desc {
+  margin: 0 auto;
+  max-width: 165mm;
+  font-size: 10.5pt;
+  line-height: 1.55;
+  color: #54412e;
+  white-space: pre-wrap;
+}
+.cm-art {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  padding: 4mm 5mm;
+  background: #f5ecdc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.cm-art--cover {
+  background: #f5ecdc;
+  padding: 3mm 8mm;
+}
+.cm-art img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 2mm;
+  display: block;
+}
+.cm-missing { color: #8c7357; font-size: 12pt; }
+.cm-copy {
+  flex-shrink: 0;
+  padding: 4mm 7mm 3.5mm;
+  border-top: 1px solid #ede1ce;
+  background: #fffdf8;
+  display: flex;
+  flex-direction: column;
+  gap: 2mm;
+}
+.cm-caption {
+  margin: 0;
+  font-size: 11.5pt;
+  line-height: 1.6;
+  color: #2b2118;
+  text-align: center;
+  white-space: pre-wrap;
+}
+.cm-cover-foot {
+  flex-shrink: 0;
+  padding: 3.5mm 8mm 4.5mm;
+  text-align: center;
+  border-top: 1px solid #ede1ce;
+}
+.cm-tags {
+  font-size: 9.5pt;
+  color: #8a5632;
+  margin-bottom: 1.5mm;
+}
+.cm-folio {
+  text-align: center;
+  font-size: 9pt;
+  color: #9a8064;
+}
+@media print {
+  body { background: #faf5ec; }
+  .cm-page { box-shadow: none; }
+}
+</style>
+</head>
+<body>
+<main class="cm-book">
+${coverPage}
+${panelPages}
+</main>
 </body>
 </html>`
 }

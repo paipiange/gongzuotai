@@ -22,6 +22,7 @@ import { SettingsRepository } from '../storage/SettingsRepository'
 import { TaskRepository } from '../storage/taskRepository'
 import type { LlmService } from '../textgen/types'
 import { ComicGenService } from './ComicGenService'
+import { buildComicPdfHtml, resolveComicPdfSpec } from './ComicExporter'
 import { extractZipSafely } from './StyleImporter'
 
 const VALID_PNG = Buffer.from(
@@ -394,6 +395,66 @@ describe('Comic Studio Host Integration (real temp SQLite + explicit mock provid
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       pluginCleanup()
+    }
+  }, 30_000)
+
+  it('exports real multi-page Chinese PDF (cover + panels) adapting to comic aspect ratio and escaping HTML safely', async () => {
+    expect(resolveComicPdfSpec('16:9')).toEqual({ widthMm: 297, heightMm: 210, marginMm: 10 })
+    expect(resolveComicPdfSpec('1:1')).toEqual({ widthMm: 210, heightMm: 210, marginMm: 10 })
+    expect(resolveComicPdfSpec('3:4')).toEqual({ widthMm: 210, heightMm: 297, marginMm: 10 })
+
+    const h = await createTestHarness()
+    try {
+      const enqueued = await h.comics.enqueue({
+        idempotencyKey: 'comic-pdf-001',
+        sourceBlocks: [{ id: 's1', type: 'text', order: 0, text: '手绘漫画 PDF 导出测试 <script>alert(1)</script>' }],
+        style: { mode: 'builtin' },
+        pageCount: 2,
+        aspectRatio: '3:4',
+        engine: 'online',
+        textPlacement: 'none',
+      })
+      await waitUntil(() => {
+        const p = h.comicRepo.getProject(enqueued.project.id)
+        return p?.status === 'completed' || p?.status === 'failed'
+      })
+      const done = h.comicRepo.getProject(enqueued.project.id)!
+      expect(done.status).toBe('completed')
+
+      // HTML 转义校验（无裸 <script> 注入）
+      const html = buildComicPdfHtml(
+        { ...done, title: '测试 <script>alert(1)</script> 漫画' },
+        [
+          { index: 1, bytes: VALID_PNG, mimeType: 'image/png', caption: '第一格 <b>旁白</b>', scene: '场景一' },
+          { index: 2, bytes: VALID_PNG, mimeType: 'image/png', caption: '第二格旁白', scene: '场景二' },
+        ],
+        '#手绘漫画 #PDF',
+        resolveComicPdfSpec('3:4'),
+        false,
+      )
+      expect(html).not.toContain('<script>')
+      expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+      expect(html).toContain('data-page-no="0"')
+      expect(html).toContain('data-page-no="1"')
+      expect(html).toContain('data-page-no="2"')
+
+      if (findPdfBrowser()) {
+        const exported = await h.comics.exportProject({ projectId: done.id, format: 'pdf' })
+        expect(exported.format).toBe('pdf')
+        expect(exported.mimeType).toBe('application/pdf')
+        expect(exported.fileName.endsWith('.pdf')).toBe(true)
+        expect(exported.relativePath.startsWith('exports/')).toBe(true)
+        expect(exported.sizeBytes).toBeGreaterThan(1000)
+
+        const pdfBytes = readFileSync(join(h.storage.paths.root, exported.relativePath))
+        expect(pdfBytes.subarray(0, 5).equals(Buffer.from('%PDF-'))).toBe(true)
+        // 1 张封面 + 2 张分镜 = 3 页 PDF
+        const pageMatches = pdfBytes.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) ?? []
+        expect(pageMatches.length).toBe(3)
+      }
+    } finally {
+      h.queue.stop()
+      h.storage.close()
     }
   }, 30_000)
 })

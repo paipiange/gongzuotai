@@ -519,13 +519,16 @@ export function registerComicRoutes(deps: ApiDeps, register: RegisterRoute) {
     return json({ env: comics.inspectLocalEnvironment() })
   })
 
-  // ---- 导出（ZIP / 长图 / 四格图 / 小红书图集包）与安全下载 ----
+  // ---- 导出（ZIP / PDF / 长图 / 四格图 / 小红书图集包）与安全下载 ----
   // 注：`/api/paipiange.comic.export` 已被既有 Q 版情侣漫画发布模块（publish.ts）占用，
   // 手绘漫画导出使用独立的 `.comic.project.export` 路由以避免冲突。
   register('/api/paipiange.comic.project.export', ['POST'], async (request) => {
     try {
       const body = (await request.json().catch(() => null)) as ComicExportOptions | null
       if (!body?.projectId || !body.format) return error('缺少 projectId 或 format', 400)
+      if (!['zip', 'long-image', 'grid-4', 'xhs-pack', 'pdf'].includes(body.format)) {
+        return error('不支持的导出格式（可选：zip / pdf / long-image / grid-4 / xhs-pack）', 400)
+      }
       const result = await comics.exportProject(body)
       return json({ export: result }, 201)
     } catch (cause) {
@@ -542,7 +545,11 @@ export function registerComicRoutes(deps: ApiDeps, register: RegisterRoute) {
       const abs = exports.resolveAbsolute(relativePath)
       const data = readFileSync(abs)
       const fileName = relativePath.split('/').pop() || 'comic-export.zip'
-      const mimeType = fileName.endsWith('.png') ? 'image/png' : 'application/zip'
+      const mimeType = fileName.endsWith('.pdf')
+        ? 'application/pdf'
+        : fileName.endsWith('.png')
+          ? 'image/png'
+          : 'application/zip'
       return new Response(new Uint8Array(data), {
         headers: {
           'Content-Type': mimeType,

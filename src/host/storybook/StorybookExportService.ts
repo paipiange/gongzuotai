@@ -81,7 +81,7 @@ export function findPdfBrowser(): PdfBrowserInfo | null {
   return null
 }
 
-function loadBundledOflFonts(): Map<string, Buffer> {
+export function loadBundledOflFonts(): Map<string, Buffer> {
   const fonts = new Map<string, Buffer>()
   const moduleDir = dirname(fileURLToPath(import.meta.url))
   const searchDirs = [

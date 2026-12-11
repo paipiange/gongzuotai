@@ -38,6 +38,7 @@ export type ComicErrorCode =
   | 'CANCELLED'
   | 'PLAN_INVALID'
   | 'ENGINE_UNSUPPORTED'
+  | 'EXPORT_FAILED'
 
 export type ComicStage =
   | 'idle'
@@ -376,7 +377,7 @@ export interface StoryDiffusionAnchorPlan {
 
 export interface ComicExportOptions {
   projectId: string
-  format: 'zip' | 'long-image' | 'grid-4' | 'xhs-pack'
+  format: 'zip' | 'long-image' | 'grid-4' | 'xhs-pack' | 'pdf'
   includeSourceImages?: boolean
   includeCharacterRefs?: boolean
   useRawImages?: boolean
