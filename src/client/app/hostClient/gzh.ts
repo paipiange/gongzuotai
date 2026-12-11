@@ -14,6 +14,8 @@ import type {
   GzhProjectRecord,
   GzhQualityReport,
   GzhStep,
+  GzhStickerCard,
+  GzhStickerPack,
   GzhThemeId,
   GzhThemeInfo,
   GzhThemeTokens,
@@ -21,7 +23,7 @@ import type {
 } from '../../../shared/gzh/types'
 import { apiFetch, BASE, HostError } from './client'
 
-export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult, GzhCustomStyle, GzhCustomTheme, GzhThemeId, GzhThemeInfo, GzhThemeTokens }
+export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult, GzhCustomStyle, GzhCustomTheme, GzhThemeId, GzhThemeInfo, GzhThemeTokens, GzhStickerCard, GzhStickerPack }
 
 export interface GzhRevisionConflict {
   errorCode: 'REVISION_CONFLICT'
@@ -270,4 +272,63 @@ export async function syncGzhWechatDraft(id: string): Promise<{ mediaId: string;
 
 export function gzhWechatSyncsOf(detail: GzhProjectDetail): GzhWechatSyncRecord[] {
   return Array.isArray(detail.wechatSyncs) ? detail.wechatSyncs : []
+}
+
+// ---------- P1.4 小绿书 ----------
+
+export async function listGzhStickerPacks(projectId: string): Promise<GzhStickerPack[]> {
+  const data = await apiFetch<{ packs: GzhStickerPack[] }>(`.gzh.stickers?id=${encodeURIComponent(projectId)}`)
+  return data.packs
+}
+
+export async function createGzhStickerPack(projectId: string, options?: { pointCount?: number; themeId?: GzhThemeId }): Promise<GzhStickerPack> {
+  const data = await apiFetch<{ pack: GzhStickerPack }>(`.gzh.stickers?id=${encodeURIComponent(projectId)}`, {
+    method: 'POST',
+    body: JSON.stringify(options ?? {}),
+  })
+  return data.pack
+}
+
+export async function updateGzhStickerPack(
+  packId: string,
+  patch: { title?: string; themeId?: GzhThemeId; cards?: GzhStickerCard[] },
+): Promise<GzhStickerPack> {
+  const data = await apiFetch<{ pack: GzhStickerPack }>(`.gzh.sticker?id=${encodeURIComponent(packId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+  return data.pack
+}
+
+export async function deleteGzhStickerPack(packId: string): Promise<boolean> {
+  try {
+    const data = await apiFetch<{ ok: boolean }>(`.gzh.sticker.delete?id=${encodeURIComponent(packId)}`, { method: 'POST' })
+    return data.ok === true
+  } catch (cause) {
+    if (cause instanceof HostError && cause.status === 404) return false
+    throw cause
+  }
+}
+
+export async function generateGzhStickerCard(packId: string, cardId: string, imageBackendId?: string): Promise<GzhStickerPack> {
+  const data = await apiFetch<{ pack: GzhStickerPack }>(`.gzh.sticker.generate?id=${encodeURIComponent(packId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ cardId, imageBackendId: imageBackendId || undefined }),
+  })
+  return data.pack
+}
+
+export async function exportGzhStickerZip(packId: string): Promise<Blob> {
+  const response = await fetch(`${BASE}.gzh.sticker.export?id=${encodeURIComponent(packId)}`, { method: 'POST' })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null
+    throw new HostError(body?.error ?? `导出失败 (HTTP ${response.status})`, response.status)
+  }
+  return response.blob()
+}
+
+export async function syncGzhStickerWechat(packId: string): Promise<{ mediaId: string; imageCount: number; pack: GzhStickerPack }> {
+  return apiFetch<{ mediaId: string; imageCount: number; pack: GzhStickerPack }>(`.gzh.sticker.wechat?id=${encodeURIComponent(packId)}`, {
+    method: 'POST',
+  })
 }

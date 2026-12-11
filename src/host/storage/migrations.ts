@@ -764,6 +764,26 @@ const migrations: Migration[] = [
       );
     `,
   },
+  {
+    version: 15,
+    name: 'gzh-sticker-packs-p1-4',
+    sql: `
+      CREATE TABLE IF NOT EXISTS gzh_sticker_packs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        source_revision INTEGER NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL DEFAULT '',
+        aspect_ratio TEXT NOT NULL DEFAULT '3:4',
+        theme_id TEXT NOT NULL DEFAULT 'paipiange',
+        cards_json TEXT NOT NULL DEFAULT '[]',
+        wechat_media_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_sticker_packs_project ON gzh_sticker_packs(project_id, updated_at DESC);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

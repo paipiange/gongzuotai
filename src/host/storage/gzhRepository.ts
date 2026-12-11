@@ -15,6 +15,9 @@ import type {
   GzhSource,
   GzhStep,
   GzhStepStatus,
+  GzhStickerCard,
+  GzhStickerPack,
+  GzhThemeId,
   GzhTitleCandidate,
   GzhWechatSyncRecord,
 } from '../../shared/gzh/types'
@@ -543,6 +546,93 @@ export class GzhRepository {
       title: row.title,
       createdAt: row.created_at,
     }))
+  }
+
+  // ---------- P1.4 小绿书独立版本（gzh_sticker_packs） ----------
+
+  listStickerPacks(projectId: string): GzhStickerPack[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM gzh_sticker_packs
+      WHERE project_id = ?
+      ORDER BY updated_at DESC, rowid DESC
+    `).all(projectId) as StickerPackRow[]
+    return rows.map(mapStickerPack)
+  }
+
+  getStickerPack(id: string): GzhStickerPack | null {
+    const row = this.db.prepare('SELECT * FROM gzh_sticker_packs WHERE id = ?').get(id) as StickerPackRow | undefined
+    return row ? mapStickerPack(row) : null
+  }
+
+  upsertStickerPack(pack: GzhStickerPack): GzhStickerPack {
+    this.db.prepare(`
+      INSERT INTO gzh_sticker_packs (
+        id, project_id, source_revision, revision, title, aspect_ratio, theme_id, cards_json, wechat_media_id, created_at, updated_at
+      ) VALUES (
+        @id, @projectId, @sourceRevision, @revision, @title, @aspectRatio, @themeId, @cardsJson, @wechatMediaId, @createdAt, @updatedAt
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        revision = @revision,
+        title = @title,
+        theme_id = @themeId,
+        cards_json = @cardsJson,
+        wechat_media_id = @wechatMediaId,
+        updated_at = @updatedAt
+    `).run({
+      id: pack.id,
+      projectId: pack.projectId,
+      sourceRevision: pack.sourceRevision,
+      revision: pack.revision,
+      title: pack.title,
+      aspectRatio: pack.aspectRatio,
+      themeId: pack.themeId,
+      cardsJson: JSON.stringify(pack.cards),
+      wechatMediaId: pack.wechatMediaId,
+      createdAt: pack.createdAt,
+      updatedAt: pack.updatedAt,
+    })
+    return this.getStickerPack(pack.id)!
+  }
+
+  deleteStickerPack(id: string): boolean {
+    return this.db.prepare('DELETE FROM gzh_sticker_packs WHERE id = ?').run(id).changes === 1
+  }
+}
+
+interface StickerPackRow {
+  id: string
+  project_id: string
+  source_revision: number
+  revision: number
+  title: string
+  aspect_ratio: string
+  theme_id: string
+  cards_json: string
+  wechat_media_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+function mapStickerPack(row: StickerPackRow): GzhStickerPack {
+  let cards: GzhStickerCard[] = []
+  try {
+    const parsed = JSON.parse(row.cards_json) as unknown
+    if (Array.isArray(parsed)) cards = parsed as GzhStickerCard[]
+  } catch {
+    cards = []
+  }
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    sourceRevision: row.source_revision,
+    revision: row.revision,
+    title: row.title,
+    aspectRatio: '3:4',
+    themeId: row.theme_id as GzhThemeId,
+    cards,
+    wechatMediaId: row.wechat_media_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   }
 }
 

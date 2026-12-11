@@ -43,13 +43,15 @@ import {
 import type { GzhThemeInfo } from '../hostClient/gzh'
 import { formatLocalTime, type ToastState } from '../primitives'
 import { GZH_STATUS_LABELS } from './GzhStudioPage'
+import { GzhStickerPanel } from './GzhStickerPanel'
 
-type GzhTab = 'plan' | 'article' | 'preview' | 'deliver'
+type GzhTab = 'plan' | 'article' | 'preview' | 'sticker' | 'deliver'
 
 const TABS: Array<{ id: GzhTab; label: string }> = [
   { id: 'plan', label: '选题与大纲' },
   { id: 'article', label: '正文编辑' },
   { id: 'preview', label: '预览与质检' },
+  { id: 'sticker', label: '小绿书' },
   { id: 'deliver', label: '交付' },
 ]
 
@@ -540,6 +542,17 @@ export function GzhWorkspace({
             )}
           </section>
         </div>
+      )}
+
+      {/* 小绿书（P1.4） */}
+      {tab === 'sticker' && (
+        <GzhStickerPanel
+          projectId={projectId}
+          hasArticle={Boolean(article)}
+          defaultThemeId={article?.themeId ?? 'paipiange'}
+          themeOptions={themeOptions}
+          onToast={onToast}
+        />
       )}
 
       {/* 交付 */}

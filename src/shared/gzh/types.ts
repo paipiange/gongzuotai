@@ -347,3 +347,40 @@ export interface GzhHotTopicResult {
   sourceErrors: Array<{ source: string; message: string }>
   degraded: boolean
 }
+
+// ---------- P1.4 小绿书（3:4 封面 + 4~8 张要点卡，与长文独立版本） ----------
+
+export type GzhStickerLayout = 'classic' | 'minimal' | 'editorial' | 'quote'
+export type GzhStickerFontSize = 'sm' | 'md' | 'lg'
+export type GzhStickerCardStatus = 'idle' | 'generating' | 'ready' | 'failed'
+
+export interface GzhStickerCard {
+  id: string
+  index: number
+  kind: 'cover' | 'point'
+  title: string
+  subtitle: string
+  badge: string
+  layout: GzhStickerLayout
+  fontSize: GzhStickerFontSize
+  imagePrompt: string
+  assetId: string | null
+  status: GzhStickerCardStatus
+  error: string | null
+}
+
+export interface GzhStickerPack {
+  id: string
+  projectId: string
+  /** 派生自哪一版长文；后续小绿书修改不覆盖长文 revision。 */
+  sourceRevision: number
+  /** 小绿书自身独立版本号。 */
+  revision: number
+  title: string
+  aspectRatio: '3:4'
+  themeId: GzhThemeId
+  cards: GzhStickerCard[]
+  wechatMediaId: string | null
+  createdAt: string
+  updatedAt: string
+}

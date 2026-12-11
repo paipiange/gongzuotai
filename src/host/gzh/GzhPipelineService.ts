@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type {
   ArticleBlock,
   GzhCapabilities,
@@ -12,6 +12,8 @@ import type {
   GzhProjectStatus,
   GzhQualityReport,
   GzhStep,
+  GzhStickerCard,
+  GzhStickerPack,
   GzhStyleId,
   GzhThemeId,
   GzhThemeInfo,
@@ -54,6 +56,8 @@ import {
 import { runQualityValidation, scoreTitle4Dim } from './QualityValidator'
 import { blocksToMarkdown, blocksToPlainText, countCjk, countImageBlocks, markdownToBlocks } from './ArticleService'
 import { GZH_THEMES, inlineImageAssetIds, mergeThemeTokens, renderArticleHtml, renderThemeSampleHtml, themeFromTokens, type GzhRenderTheme } from './ThemeRenderer'
+import { GZH_STICKER_HEIGHT, GZH_STICKER_WIDTH, renderStickerCardSvg } from '../../shared/gzh/stickerCard'
+import { buildStickerCaptionText, buildStickerCardPrompt, buildStickerCardsFromArticle, buildStickerPreviewHtml, validateStickerCards } from './StickerPackService'
 
 /** 阻塞节点失败 → 项目进入 needs_attention；非阻塞节点失败 → 继续下一节点。 */
 const BLOCKING_STEPS = new Set<GzhStep>(['research', 'topic', 'outline', 'write', 'render'])
@@ -565,6 +569,208 @@ export class GzhPipelineService {
       throw new GzhError('所选排版主题已被删除，请在正文编辑的「排版主题」中重新选择并保存', 'PLAN_INVALID', 400)
     }
     return themeFromTokens(custom.id, custom.name, custom.tokens)
+  }
+
+  // ---------- P1.4 小绿书（3:4 封面 + 4~8 张要点卡，独立版本） ----------
+
+  listStickerPacks(projectId: string): GzhStickerPack[] {
+    this.requireProject(projectId)
+    return this.deps.repo.listStickerPacks(projectId)
+  }
+
+  /** 从当前长文版本派生独立小绿书版本（不改动长文 revision）。 */
+  createStickerPack(projectId: string, options?: { pointCount?: number; themeId?: GzhThemeId }): GzhStickerPack {
+    const project = this.requireProject(projectId)
+    const article = this.deps.repo.getRevision(projectId, project.currentRevision)
+    if (!article) throw new GzhError('长文正文尚未生成，无法派生小绿书卡片', 'PLAN_INVALID', 409)
+    const themeId = options?.themeId && isThemeId(options.themeId) ? options.themeId : article.themeId
+    // 确保主题可用（如果已被删除回落到默认内置主题）
+    let resolvedThemeId: GzhThemeId = themeId
+    try {
+      this.resolveThemeOf(themeId)
+    } catch {
+      resolvedThemeId = 'paipiange'
+    }
+    const cards = buildStickerCardsFromArticle(article, options?.pointCount ?? 5)
+    const now = new Date().toISOString()
+    const pack: GzhStickerPack = {
+      id: randomUUID(),
+      projectId,
+      sourceRevision: article.revision,
+      revision: 1,
+      title: article.title.slice(0, 48) || project.title.slice(0, 48) || '未命名小绿书',
+      aspectRatio: '3:4',
+      themeId: resolvedThemeId,
+      cards,
+      wechatMediaId: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+    return this.deps.repo.upsertStickerPack(pack)
+  }
+
+  /** 编辑小绿书标题、主题或卡片文本/字号/排版（仅递增小绿书自身 revision，不改动长文）。 */
+  updateStickerPack(packId: string, patch: { title?: string; themeId?: GzhThemeId; cards?: unknown }): GzhStickerPack {
+    const current = this.deps.repo.getStickerPack(packId)
+    if (!current) throw new GzhError('小绿书版本不存在或已删除', 'PROJECT_NOT_FOUND', 404)
+    const nextTitle = patch.title !== undefined ? String(patch.title).trim().slice(0, 64) : current.title
+    if (!nextTitle) throw new GzhError('小绿书标题不能为空', 'PLAN_INVALID', 400)
+    const nextThemeId = patch.themeId !== undefined ? patch.themeId : current.themeId
+    if (!isThemeId(nextThemeId)) throw new GzhError('不支持的排版主题', 'PLAN_INVALID', 400)
+    const nextCards = patch.cards !== undefined ? validateStickerCards(patch.cards) : current.cards
+    const updated: GzhStickerPack = {
+      ...current,
+      revision: current.revision + 1,
+      title: nextTitle,
+      themeId: nextThemeId,
+      cards: nextCards,
+      updatedAt: new Date().toISOString(),
+    }
+    return this.deps.repo.upsertStickerPack(updated)
+  }
+
+  deleteStickerPack(packId: string): boolean {
+    return this.deps.repo.deleteStickerPack(packId)
+  }
+
+  /** 单张卡片 3:4 生图 / 逐图重试（失败仅标记该卡 failed，不丢其他卡片与文本编辑）。 */
+  async generateStickerCardImage(
+    packId: string,
+    cardId: string,
+    options?: { imageBackendId?: string; signal?: AbortSignal },
+  ): Promise<GzhStickerPack> {
+    const pack = this.deps.repo.getStickerPack(packId)
+    if (!pack) throw new GzhError('小绿书版本不存在或已删除', 'PROJECT_NOT_FOUND', 404)
+    const project = this.requireProject(pack.projectId)
+    const index = pack.cards.findIndex((card) => card.id === cardId)
+    if (index < 0) throw new GzhError('指定的卡片不存在', 'PLAN_INVALID', 404)
+
+    const target = pack.cards[index]
+    const markCard = (patch: Partial<GzhStickerCard>, bumpRev: boolean): GzhStickerPack => {
+      const latest = this.deps.repo.getStickerPack(packId) ?? pack
+      const cards = latest.cards.map((card) => (card.id === cardId ? { ...card, ...patch } : card))
+      return this.deps.repo.upsertStickerPack({
+        ...latest,
+        revision: bumpRev ? latest.revision + 1 : latest.revision,
+        cards,
+        updatedAt: new Date().toISOString(),
+      })
+    }
+
+    markCard({ status: 'generating', error: null }, false)
+    try {
+      const asset = await this.visuals.generateFigure({
+        prompt: buildStickerCardPrompt(target, pack.cards.length),
+        width: GZH_STICKER_WIDTH,
+        height: GZH_STICKER_HEIGHT,
+        backendId: options?.imageBackendId ?? project.config.imageBackendId,
+        model: project.config.imageModel,
+        name: `小绿书-${target.kind === 'cover' ? '封面' : `要点${target.index}`}`,
+        signal: options?.signal,
+      })
+      return markCard({ assetId: asset.id, status: 'ready', error: null }, true)
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '卡片生图失败'
+      markCard({ status: 'failed', error: message.slice(0, 300) }, false)
+      throw cause instanceof GzhError ? cause : new GzhError(message, 'IMAGE_FAILED', 502)
+    }
+  }
+
+  /** 导出小绿书 3:4 卡片 ZIP（已生图用真实图片，未生图用 3:4 排版 SVG；含 manifest sha256 与离线预览页）。 */
+  exportStickerPackZip(packId: string): { id: string; fileName: string; relativePath: string; sizeBytes: number } {
+    const pack = this.deps.repo.getStickerPack(packId)
+    if (!pack) throw new GzhError('小绿书版本不存在或已删除', 'PROJECT_NOT_FOUND', 404)
+    let themeTokens: GzhThemeTokens | null = null
+    try {
+      themeTokens = this.resolveThemeOf(pack.themeId)
+    } catch {
+      themeTokens = GZH_THEMES.paipiange
+    }
+    const encoder = new TextEncoder()
+    const entries: Array<{ name: string; data: Uint8Array }> = []
+    const renderedFiles: Array<{ card: GzhStickerCard; fileName: string; source: 'asset' | 'vector-card' }> = []
+
+    for (const card of pack.cards) {
+      const prefix = card.kind === 'cover' ? '00-cover' : `${String(card.index).padStart(2, '0')}-point`
+      let addedAsset = false
+      if (card.assetId) {
+        const asset = this.deps.assets.getById(card.assetId)
+        if (asset && !asset.deletedAt) {
+          try {
+            const bytes = readFileSync(this.deps.assets.resolveAbsolutePath(asset))
+            const ext = asset.mimeType === 'image/jpeg' ? 'jpg' : asset.mimeType === 'image/webp' ? 'webp' : 'png'
+            const fileName = `${prefix}.${ext}`
+            entries.push({ name: fileName, data: bytes })
+            renderedFiles.push({ card, fileName, source: 'asset' })
+            addedAsset = true
+          } catch {
+            // 文件缺失时回落为 SVG 文字卡
+          }
+        }
+      }
+      if (!addedAsset) {
+        const fileName = `${prefix}.svg`
+        const svg = renderStickerCardSvg(card, themeTokens)
+        entries.push({ name: fileName, data: encoder.encode(svg) })
+        renderedFiles.push({ card, fileName, source: 'vector-card' })
+      }
+    }
+
+    entries.push({ name: 'caption.txt', data: encoder.encode(`${buildStickerCaptionText(pack)}\n`) })
+    entries.push({ name: 'cards.json', data: encoder.encode(JSON.stringify(pack.cards, null, 2)) })
+    entries.push({ name: 'preview.html', data: encoder.encode(buildStickerPreviewHtml(pack, renderedFiles)) })
+
+    const manifest = {
+      kind: 'gzh-sticker-pack',
+      packId: pack.id,
+      projectId: pack.projectId,
+      sourceRevision: pack.sourceRevision,
+      revision: pack.revision,
+      aspectRatio: pack.aspectRatio,
+      exportedAt: new Date().toISOString(),
+      files: entries.map((entry) => ({
+        name: entry.name,
+        bytes: entry.data.byteLength,
+        sha256: createHash('sha256').update(entry.data).digest('hex'),
+      })),
+      cards: renderedFiles.map((item) => ({
+        index: item.card.index,
+        kind: item.card.kind,
+        fileName: item.fileName,
+        source: item.source,
+      })),
+    }
+    entries.push({ name: 'manifest.json', data: encoder.encode(JSON.stringify(manifest, null, 2)) })
+
+    const result = this.deps.exports.exportZip('xiaolvshu', entries)
+    return { id: result.id, fileName: result.fileName, relativePath: result.relativePath, sizeBytes: result.sizeBytes }
+  }
+
+  /** 复用现有公众号贴图草稿接口同步小绿书（仅同步已生成的真实图片，绝不自动群发）。 */
+  async syncStickerPackWechat(packId: string): Promise<{ mediaId: string; imageCount: number; pack: GzhStickerPack }> {
+    const pack = this.deps.repo.getStickerPack(packId)
+    if (!pack) throw new GzhError('小绿书版本不存在或已删除', 'PROJECT_NOT_FOUND', 404)
+    const images: Array<{ dataUrl: string; caption: string }> = []
+    for (const card of pack.cards) {
+      if (!card.assetId) continue
+      const dataUrl = this.assetToDataUrl(card.assetId)
+      if (!dataUrl) continue
+      images.push({ dataUrl, caption: `${card.title}${card.subtitle ? `：${card.subtitle}` : ''}`.slice(0, 200) })
+    }
+    if (images.length === 0) {
+      throw new GzhError('暂无已生成的卡片图片可同步到公众号贴图，请先对卡片点击「生成配图」', 'PLAN_INVALID', 400)
+    }
+    const draft = await this.deps.wechat.createStickerDraft({
+      title: pack.title,
+      images,
+      coverDataUrl: '',
+    })
+    const updated = this.deps.repo.upsertStickerPack({
+      ...pack,
+      wechatMediaId: draft.mediaId,
+      updatedAt: new Date().toISOString(),
+    })
+    return { mediaId: draft.mediaId, imageCount: draft.imageCount, pack: updated }
   }
 
   /** 解析风格定义：内置按表查；自定义从仓库读，被删除时给可操作错误。 */

@@ -117,6 +117,8 @@ interface Harness {
   textBackendId: string
   imageBackendId: string
   imageCalls: Array<{ backend: string; prompt: string }>
+  setFailImage: (value: boolean) => void
+  stickerSyncCalls: Array<{ title: string; imageCount: number }>
   failTopic: () => boolean
   setFailTopic: (value: boolean) => void
   detail: (id: string) => GzhProjectDetail | null
@@ -165,19 +167,31 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
   const llm = { prepareCall } as unknown as LlmService
 
   const imageCalls: Harness['imageCalls'] = []
+  let failImage = false
   const imageService = {
     generateByBackend: async (backend: string, request: { prompt: string }) => {
       imageCalls.push({ backend, prompt: request.prompt })
+      if (failImage) throw new Error('模拟生图后端临时失败')
       return [{ data: PNG, mimeType: 'image/png' }]
     },
-    generate: async () => [{ data: PNG, mimeType: 'image/png' }],
+    generate: async () => {
+      if (failImage) throw new Error('模拟生图后端临时失败')
+      return [{ data: PNG, mimeType: 'image/png' }]
+    },
   }
+  const stickerSyncCalls: Harness['stickerSyncCalls'] = []
+  const wechatMock = {
+    createStickerDraft: async (input: { title: string; images: Array<{ dataUrl: string; caption?: string }> }) => {
+      stickerSyncCalls.push({ title: input.title, imageCount: input.images.length })
+      return { mediaId: `mock-sticker-${stickerSyncCalls.length}`, imageCount: input.images.length }
+    },
+  } as unknown as WechatPublishService
 
   const queue = new GenerationQueue(tasks, { concurrency: 4, retryBaseDelayMs: 0 })
   cleanups.push(() => queue.stop())
   const service = new GzhPipelineService({
     repo, tasks, queue, settings, buildImageGen: () => imageService as never,
-    assets, wechat: {} as WechatPublishService, exports, paths: storage.paths, llm,
+    assets, wechat: wechatMock, exports, paths: storage.paths, llm,
   })
   registerGenerationHandlers(queue, { assets, settings, llm, gzh: service, buildImageGen: () => imageService as never })
   queue.onTaskChange(() => service.reconcile())
@@ -202,6 +216,8 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
     textBackendId: textBackend.id,
     imageBackendId: imageBackend.id,
     imageCalls,
+    setFailImage: (value) => { failImage = value },
+    stickerSyncCalls,
     failTopic: () => failTopic,
     setFailTopic: (value) => { failTopic = value },
     detail: (id) => service.getDetail(id),
@@ -535,5 +551,74 @@ describe('排版主题（P1.3）', () => {
     await eventually(() => x.repo.getProject(id)?.status === 'needs_attention', 20000)
     const stuck = x.detail(id)!
     expect(stuck.errorMessage).toContain('所选排版主题已被删除')
+  })
+})
+
+describe('小绿书（P1.4）', () => {
+  it('从长文派生独立 3:4 小绿书版本、编辑文本/字号/排版不影响长文、逐图失败重试与 ZIP/贴图草稿同步', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create({ generateImages: false })
+    x.service.startGeneration(id)
+    const ready = await waitReady(x, id)
+    const articleRevBefore = ready.currentRevision
+    const articleTitleBefore = ready.article!.title
+
+    // 1. 派生 1 封面 + 5 张要点卡
+    const pack = x.service.createStickerPack(id, { pointCount: 5 })
+    expect(pack.aspectRatio).toBe('3:4')
+    expect(pack.sourceRevision).toBe(articleRevBefore)
+    expect(pack.revision).toBe(1)
+    expect(pack.cards).toHaveLength(6)
+
+    // 2. 编辑卡片文本、字号和排版 → 仅递增小绿书 revision，长文版本和正文不变
+    const editedCards = pack.cards.map((c, idx) => (idx === 1 ? { ...c, title: '改写要点一', fontSize: 'lg' as const, layout: 'editorial' as const } : c))
+    const updated = x.service.updateStickerPack(pack.id, { title: '小绿书独立标题', cards: editedCards })
+    expect(updated.revision).toBe(2)
+    expect(updated.cards[1].title).toBe('改写要点一')
+    expect(updated.cards[1].fontSize).toBe('lg')
+    expect(updated.cards[1].layout).toBe('editorial')
+    const afterEditArticle = x.detail(id)!
+    expect(afterEditArticle.currentRevision).toBe(articleRevBefore)
+    expect(afterEditArticle.article?.title).toBe(articleTitleBefore)
+
+    // 3. 未生成真实图片时禁止同步公众号贴图草稿
+    await expect(x.service.syncStickerPackWechat(pack.id)).rejects.toThrow(/先对卡片点击/)
+
+    // 4. 单卡生图失败后，仅标记该卡 failed；重试成功后 assetId 落库且保留其他卡片编辑
+    const coverId = updated.cards[0].id
+    const point1Id = updated.cards[1].id
+    const genCover = await x.service.generateStickerCardImage(pack.id, coverId, { imageBackendId: x.imageBackendId })
+    expect(genCover.cards[0].assetId).toBeTruthy()
+    expect(genCover.cards[0].status).toBe('ready')
+
+    x.setFailImage(true)
+    await expect(x.service.generateStickerCardImage(pack.id, point1Id, { imageBackendId: x.imageBackendId })).rejects.toThrow(/模拟生图后端临时失败/)
+    const afterFail = x.service.listStickerPacks(id)[0]
+    expect(afterFail.cards[1].status).toBe('failed')
+    expect(afterFail.cards[1].error).toContain('模拟生图后端临时失败')
+    expect(afterFail.cards[0].assetId).toBe(genCover.cards[0].assetId) // 封面图未被破坏
+
+    x.setFailImage(false)
+    const retried = await x.service.generateStickerCardImage(pack.id, point1Id, { imageBackendId: x.imageBackendId })
+    expect(retried.cards[1].status).toBe('ready')
+    expect(retried.cards[1].assetId).toBeTruthy()
+    expect(retried.cards[1].title).toBe('改写要点一')
+
+    // 5. 导出 ZIP（已生图用 PNG，其余用 SVG 文字卡 + manifest）
+    const zip = x.service.exportStickerPackZip(pack.id)
+    expect(zip.fileName).toContain('xiaolvshu')
+    expect(zip.sizeBytes).toBeGreaterThan(200)
+
+    // 6. 同步公众号贴图草稿箱（mocked WechatPublishService）
+    const synced = await x.service.syncStickerPackWechat(pack.id)
+    expect(synced.mediaId).toBe('mock-sticker-1')
+    expect(synced.imageCount).toBe(2)
+    expect(synced.pack.wechatMediaId).toBe('mock-sticker-1')
+    expect(x.stickerSyncCalls).toHaveLength(1)
+
+    // 7. 删除小绿书不影响长文项目
+    expect(x.service.deleteStickerPack(pack.id)).toBe(true)
+    expect(x.service.listStickerPacks(id)).toHaveLength(0)
+    expect(x.detail(id)?.article?.title).toBe(articleTitleBefore)
   })
 })

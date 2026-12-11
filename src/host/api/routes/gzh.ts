@@ -231,4 +231,70 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
     if (!id) return error('缺少项目 id')
     return json({ draft: await gzh.syncWechatDraft(id) })
   }))
+
+  // ---------- P1.4 小绿书 ----------
+
+  register('/api/paipiange.gzh.stickers', ['GET', 'POST'], async (request) => wrap(async () => {
+    const projectId = queryId(request)
+    if (!projectId) return error('缺少项目 id')
+    if (request.method === 'GET') {
+      return json({ packs: gzh.listStickerPacks(projectId) })
+    }
+    const body = await bodyOf(request)
+    const pointCount = typeof body.pointCount === 'number' ? body.pointCount : undefined
+    const themeId = typeof body.themeId === 'string' ? body.themeId as never : undefined
+    const pack = gzh.createStickerPack(projectId, { pointCount, themeId })
+    return json({ pack })
+  }))
+
+  register('/api/paipiange.gzh.sticker', ['PATCH'], async (request) => wrap(async () => {
+    const packId = queryId(request)
+    if (!packId) return error('缺少小绿书 id')
+    const body = await bodyOf(request)
+    const pack = gzh.updateStickerPack(packId, {
+      title: typeof body.title === 'string' ? body.title : undefined,
+      themeId: typeof body.themeId === 'string' ? body.themeId as never : undefined,
+      cards: body.cards,
+    })
+    return json({ pack })
+  }))
+
+  register('/api/paipiange.gzh.sticker.delete', ['POST'], async (request) => wrap(async () => {
+    const packId = queryId(request)
+    if (!packId) return error('缺少小绿书 id')
+    if (!gzh.deleteStickerPack(packId)) return error('小绿书版本不存在或已删除', 404)
+    return json({ ok: true })
+  }))
+
+  register('/api/paipiange.gzh.sticker.generate', ['POST'], async (request) => wrap(async () => {
+    const packId = queryId(request)
+    if (!packId) return error('缺少小绿书 id')
+    const body = await bodyOf(request)
+    const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : ''
+    if (!cardId) return error('缺少卡片 id')
+    const imageBackendId = typeof body.imageBackendId === 'string' && body.imageBackendId.trim() ? body.imageBackendId.trim() : undefined
+    const pack = await gzh.generateStickerCardImage(packId, cardId, { imageBackendId, signal: request.signal })
+    return json({ pack })
+  }))
+
+  register('/api/paipiange.gzh.sticker.export', ['POST'], async (request) => wrap(async () => {
+    const packId = queryId(request)
+    if (!packId) return error('缺少小绿书 id')
+    const result = gzh.exportStickerPackZip(packId)
+    const buffer = readFileSync(exports.resolveAbsolute(result.relativePath))
+    return new Response(new Uint8Array(buffer), {
+      headers: {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`,
+        'Cache-Control': 'no-store',
+      },
+    })
+  }))
+
+  register('/api/paipiange.gzh.sticker.wechat', ['POST'], async (request) => wrap(async () => {
+    const packId = queryId(request)
+    if (!packId) return error('缺少小绿书 id')
+    const result = await gzh.syncStickerPackWechat(packId)
+    return json(result)
+  }))
 }
