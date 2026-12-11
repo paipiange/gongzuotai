@@ -297,4 +297,106 @@ export function registerGzhRoutes(deps: ApiDeps, register: RegisterRoute) {
     const result = await gzh.syncStickerPackWechat(packId)
     return json(result)
   }))
+
+  // ---------- P2 多平台改写 ----------
+
+  register('/api/paipiange.gzh.rewrites', ['GET', 'POST'], async (request) => wrap(async () => {
+    const projectId = queryId(request)
+    if (!projectId) return error('缺少项目 id')
+    if (request.method === 'GET') {
+      return json({ rewrites: gzh.listRewrites(projectId) })
+    }
+    const body = await bodyOf(request)
+    const rewrite = await gzh.createPlatformRewrite(
+      projectId,
+      {
+        platform: body.platform as never,
+        textBackendId: typeof body.textBackendId === 'string' && body.textBackendId.trim() ? body.textBackendId.trim() : undefined,
+      },
+      request.signal,
+    )
+    return json({ rewrite })
+  }))
+
+  register('/api/paipiange.gzh.rewrite.delete', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少改写记录 id')
+    if (!gzh.deleteRewrite(id)) return error('改写记录不存在或已删除', 404)
+    return json({ ok: true })
+  }))
+
+  // ---------- P2 数据复盘、经验库与只读浏览器授权 ----------
+
+  register('/api/paipiange.gzh.insights', ['GET', 'POST'], async (request) => wrap(async () => {
+    const url = new URL(request.url)
+    if (request.method === 'GET') {
+      const accountId = url.searchParams.get('accountId')?.trim() || undefined
+      return json({ insights: gzh.listAccountInsights(accountId) })
+    }
+    const body = await bodyOf(request)
+    if (body.mode === 'official') {
+      const insight = await gzh.fetchOfficialWechatInsights({
+        accountId: typeof body.accountId === 'string' ? body.accountId : undefined,
+        accountName: typeof body.accountName === 'string' ? body.accountName : undefined,
+        beginDate: typeof body.beginDate === 'string' ? body.beginDate : '',
+        endDate: typeof body.endDate === 'string' ? body.endDate : '',
+      })
+      return json({ insight })
+    }
+    const insight = gzh.importAccountInsights({
+      accountId: typeof body.accountId === 'string' ? body.accountId : undefined,
+      accountName: typeof body.accountName === 'string' ? body.accountName : undefined,
+      periodStart: typeof body.periodStart === 'string' ? body.periodStart : '',
+      periodEnd: typeof body.periodEnd === 'string' ? body.periodEnd : '',
+      source: typeof body.source === 'string' ? body.source as never : 'manual_import',
+      articles: Array.isArray(body.articles) ? body.articles as never : [],
+    })
+    return json({ insight })
+  }))
+
+  register('/api/paipiange.gzh.insight.delete', ['POST'], async (request) => wrap(async () => {
+    const id = queryId(request)
+    if (!id) return error('缺少复盘记录 id')
+    if (!gzh.deleteAccountInsight(id)) return error('复盘记录不存在或已删除', 404)
+    return json({ ok: true })
+  }))
+
+  register('/api/paipiange.gzh.lessons', ['GET', 'POST'], async (request) => wrap(async () => {
+    const url = new URL(request.url)
+    if (request.method === 'GET') {
+      const accountId = url.searchParams.get('accountId')?.trim() || undefined
+      return json({ lessons: gzh.listInsightLessons(accountId) })
+    }
+    const body = await bodyOf(request)
+    if (body.action === 'dismiss') {
+      const id = typeof body.id === 'string' ? body.id : ''
+      if (!id) return error('缺少经验 id')
+      if (!gzh.dismissInsightLesson(id)) return error('经验记录不存在', 404)
+      return json({ ok: true })
+    }
+    const lesson = gzh.saveInsightLesson({
+      accountId: typeof body.accountId === 'string' ? body.accountId : undefined,
+      title: typeof body.title === 'string' ? body.title : '',
+      suggestion: typeof body.suggestion === 'string' ? body.suggestion : '',
+      basis: typeof body.basis === 'string' ? body.basis : undefined,
+    })
+    return json({ lesson })
+  }))
+
+  register('/api/paipiange.gzh.browser.auth', ['GET', 'PATCH', 'DELETE'], async (request) => wrap(async () => {
+    if (request.method === 'GET') {
+      return json({ auth: gzh.getBrowserReadonlyAuth() })
+    }
+    if (request.method === 'DELETE') {
+      return json({ auth: gzh.revokeBrowserReadonlyAuth() })
+    }
+    const body = await bodyOf(request)
+    return json({
+      auth: gzh.updateBrowserReadonlyAuth({
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        allowedDomains: Array.isArray(body.allowedDomains) ? body.allowedDomains as string[] : undefined,
+        allowedActions: Array.isArray(body.allowedActions) ? body.allowedActions as string[] : undefined,
+      }),
+    })
+  }))
 }

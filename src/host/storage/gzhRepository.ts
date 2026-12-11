@@ -2,16 +2,22 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type {
   ArticleBlock,
+  GzhAccountInsightRecord,
+  GzhArticleMetricItem,
   GzhArticleVersion,
   GzhCustomStyle,
   GzhCustomTheme,
   GzhFact,
+  GzhInsightLesson,
+  GzhInsightSource,
   GzhOutline,
   GzhPipelineStep,
   GzhProjectConfig,
   GzhProjectRecord,
   GzhProjectStatus,
   GzhQualityReport,
+  GzhRewritePlatform,
+  GzhRewriteRecord,
   GzhSource,
   GzhStep,
   GzhStepStatus,
@@ -596,6 +602,205 @@ export class GzhRepository {
 
   deleteStickerPack(id: string): boolean {
     return this.db.prepare('DELETE FROM gzh_sticker_packs WHERE id = ?').run(id).changes === 1
+  }
+
+  // ---------- P2 多平台改写（gzh_rewrites） ----------
+
+  listRewrites(projectId: string): GzhRewriteRecord[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM gzh_rewrites
+      WHERE project_id = ?
+      ORDER BY created_at DESC, rowid DESC
+    `).all(projectId) as RewriteRow[]
+    return rows.map(mapRewrite)
+  }
+
+  insertRewrite(record: GzhRewriteRecord): GzhRewriteRecord {
+    this.db.prepare(`
+      INSERT INTO gzh_rewrites (
+        id, project_id, source_revision, platform, creation_id, title, content,
+        structured_json, sources_count, facts_count, similarity_score, similarity_note,
+        created_at, updated_at
+      ) VALUES (
+        @id, @projectId, @sourceRevision, @platform, @creationId, @title, @content,
+        @structuredJson, @sourcesCount, @factsCount, @similarityScore, @similarityNote,
+        @createdAt, @updatedAt
+      )
+    `).run({
+      ...record,
+      structuredJson: JSON.stringify(record.structured ?? {}),
+    })
+    const row = this.db.prepare('SELECT * FROM gzh_rewrites WHERE id = ?').get(record.id) as RewriteRow
+    return mapRewrite(row)
+  }
+
+  deleteRewrite(id: string): boolean {
+    return this.db.prepare('DELETE FROM gzh_rewrites WHERE id = ?').run(id).changes === 1
+  }
+
+  // ---------- P2 账号数据复盘与经验库 ----------
+
+  listAccountInsights(accountId?: string): GzhAccountInsightRecord[] {
+    const rows = (accountId
+      ? this.db.prepare('SELECT * FROM gzh_account_insights WHERE account_id = ? ORDER BY fetched_at DESC, rowid DESC LIMIT 50').all(accountId)
+      : this.db.prepare('SELECT * FROM gzh_account_insights ORDER BY fetched_at DESC, rowid DESC LIMIT 50').all()) as InsightRow[]
+    return rows.map(mapInsight)
+  }
+
+  insertAccountInsight(record: GzhAccountInsightRecord): GzhAccountInsightRecord {
+    this.db.prepare(`
+      INSERT INTO gzh_account_insights (
+        id, account_id, account_name, period_start, period_end, source, fetched_at,
+        metrics_json, missing_fields_json, baseline_json, insights_json, created_at, updated_at
+      ) VALUES (
+        @id, @accountId, @accountName, @periodStart, @periodEnd, @source, @fetchedAt,
+        @metricsJson, @missingFieldsJson, @baselineJson, @insightsJson, @createdAt, @updatedAt
+      )
+    `).run({
+      id: record.id,
+      accountId: record.accountId,
+      accountName: record.accountName,
+      periodStart: record.periodStart,
+      periodEnd: record.periodEnd,
+      source: record.source,
+      fetchedAt: record.fetchedAt,
+      metricsJson: JSON.stringify(record.articles),
+      missingFieldsJson: JSON.stringify(record.missingFields),
+      baselineJson: JSON.stringify({ baselineReads: record.baselineReads, baselineMethod: record.baselineMethod }),
+      insightsJson: JSON.stringify(record.notes),
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    })
+    const row = this.db.prepare('SELECT * FROM gzh_account_insights WHERE id = ?').get(record.id) as InsightRow
+    return mapInsight(row)
+  }
+
+  deleteAccountInsight(id: string): boolean {
+    return this.db.prepare('DELETE FROM gzh_account_insights WHERE id = ?').run(id).changes === 1
+  }
+
+  listInsightLessons(accountId?: string): GzhInsightLesson[] {
+    const rows = (accountId
+      ? this.db.prepare('SELECT * FROM gzh_insight_lessons WHERE account_id = ? ORDER BY updated_at DESC, rowid DESC LIMIT 100').all(accountId)
+      : this.db.prepare('SELECT * FROM gzh_insight_lessons ORDER BY updated_at DESC, rowid DESC LIMIT 100').all()) as LessonRow[]
+    return rows.map(mapLesson)
+  }
+
+  insertInsightLesson(lesson: GzhInsightLesson): GzhInsightLesson {
+    this.db.prepare(`
+      INSERT INTO gzh_insight_lessons (id, account_id, title, suggestion, basis, status, created_at, updated_at)
+      VALUES (@id, @accountId, @title, @suggestion, @basis, @status, @createdAt, @updatedAt)
+    `).run(lesson)
+    const row = this.db.prepare('SELECT * FROM gzh_insight_lessons WHERE id = ?').get(lesson.id) as LessonRow
+    return mapLesson(row)
+  }
+
+  updateInsightLessonStatus(id: string, status: 'active' | 'dismissed'): boolean {
+    return this.db.prepare('UPDATE gzh_insight_lessons SET status = ?, updated_at = ? WHERE id = ?')
+      .run(status, new Date().toISOString(), id).changes === 1
+  }
+}
+
+interface RewriteRow {
+  id: string
+  project_id: string
+  source_revision: number
+  platform: string
+  creation_id: string | null
+  title: string
+  content: string
+  structured_json: string
+  sources_count: number
+  facts_count: number
+  similarity_score: number
+  similarity_note: string
+  created_at: string
+  updated_at: string
+}
+
+function mapRewrite(row: RewriteRow): GzhRewriteRecord {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    sourceRevision: row.source_revision,
+    platform: row.platform as GzhRewritePlatform,
+    creationId: row.creation_id,
+    title: row.title,
+    content: row.content,
+    structured: parseObject(row.structured_json),
+    sourcesCount: row.sources_count,
+    factsCount: row.facts_count,
+    similarityScore: row.similarity_score,
+    similarityNote: row.similarity_note,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+interface InsightRow {
+  id: string
+  account_id: string
+  account_name: string
+  period_start: string
+  period_end: string
+  source: string
+  fetched_at: string
+  metrics_json: string
+  missing_fields_json: string
+  baseline_json: string
+  insights_json: string
+  created_at: string
+  updated_at: string
+}
+
+function mapInsight(row: InsightRow): GzhAccountInsightRecord {
+  const baseline = parseObject(row.baseline_json)
+  let articles: GzhArticleMetricItem[] = []
+  try {
+    const parsed = JSON.parse(row.metrics_json) as unknown
+    if (Array.isArray(parsed)) articles = parsed as GzhArticleMetricItem[]
+  } catch {
+    articles = []
+  }
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    accountName: row.account_name,
+    periodStart: row.period_start,
+    periodEnd: row.period_end,
+    source: row.source as GzhInsightSource,
+    fetchedAt: row.fetched_at,
+    articles,
+    missingFields: parseArray(row.missing_fields_json),
+    baselineReads: typeof baseline.baselineReads === 'number' ? baseline.baselineReads : null,
+    baselineMethod: typeof baseline.baselineMethod === 'string' ? baseline.baselineMethod : '',
+    notes: parseArray(row.insights_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+interface LessonRow {
+  id: string
+  account_id: string
+  title: string
+  suggestion: string
+  basis: string
+  status: string
+  created_at: string
+  updated_at: string
+}
+
+function mapLesson(row: LessonRow): GzhInsightLesson {
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    title: row.title,
+    suggestion: row.suggestion,
+    basis: row.basis,
+    status: row.status === 'dismissed' ? 'dismissed' : 'active',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   }
 }
 

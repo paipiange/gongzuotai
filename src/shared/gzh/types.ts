@@ -384,3 +384,80 @@ export interface GzhStickerPack {
   createdAt: string
   updatedAt: string
 }
+
+// ---------- P2 多平台改写与数据复盘 ----------
+
+export type GzhRewritePlatform = 'xiaohongshu' | 'douyin' | 'x'
+
+export interface GzhRewriteRecord {
+  id: string
+  projectId: string
+  sourceRevision: number
+  platform: GzhRewritePlatform
+  /** 在 creations 表中新建的独立创作记录 id，不覆盖原稿。 */
+  creationId: string | null
+  title: string
+  content: string
+  structured: Record<string, unknown>
+  sourcesCount: number
+  factsCount: number
+  /** 0~1 字符 3-gram Jaccard 相似度，仅辅助发现机械改写，不作为原创证明。 */
+  similarityScore: number
+  similarityNote: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type GzhInsightSource = 'official_api' | 'browser_readonly' | 'manual_import'
+
+export interface GzhArticleMetricItem {
+  title: string
+  publishedAt: string | null
+  reads: number | null
+  shares: number | null
+  favorites: number | null
+  completionRate: number | null
+  ecpm: number | null
+  /** 相对账号基线的爆发倍率；缺数据或基线分母为零时为 null（不可计算）。 */
+  breakoutMultiplier: number | null
+  breakoutStatus: 'computed' | 'not_computable'
+  breakoutExplanation: string
+}
+
+export interface GzhAccountInsightRecord {
+  id: string
+  accountId: string
+  accountName: string
+  periodStart: string
+  periodEnd: string
+  source: GzhInsightSource
+  fetchedAt: string
+  articles: GzhArticleMetricItem[]
+  /** 本次未能获取到的字段列表（如 completionRate / ecpm），绝不用 0 冒充。 */
+  missingFields: string[]
+  baselineReads: number | null
+  baselineMethod: string
+  notes: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GzhInsightLesson {
+  id: string
+  accountId: string
+  title: string
+  suggestion: string
+  basis: string
+  status: 'active' | 'dismissed'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GzhBrowserReadonlyAuth {
+  enabled: boolean
+  allowedDomains: string[]
+  allowedActions: string[]
+  authorizedAt: string | null
+  revokedAt: string | null
+  disclaimer: string
+}

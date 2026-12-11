@@ -12,6 +12,7 @@ const BACKUP_POLICY_KEY = 'backup.policy'
 const HOME_CAROUSEL_KEY = 'home.carousel'
 const STORYDIFFUSION_KEY = 'comic.storydiffusion'
 const COMIC_PREFS_KEY = 'comic.prefs'
+const GZH_BROWSER_AUTH_KEY = 'gzh.browser.readonly.auth'
 
 /** 一个公众号账号（多账号管理单元）。appSecret 仅存 Host 侧，前端永远拿不到明文。 */
 export interface WechatAccount {
@@ -435,6 +436,15 @@ export class SettingsRepository {
     if (next.length === all.length) return false
     this.writeAllBackends(next)
     return true
+  }
+
+  /** P2 可选本地浏览器只读授权状态（默认关闭，可撤销）。 */
+  getGzhBrowserReadonlyAuthRaw(): unknown {
+    return readJson(this.db, GZH_BROWSER_AUTH_KEY)
+  }
+
+  setGzhBrowserReadonlyAuthRaw(value: unknown): void {
+    writeJson(this.db, GZH_BROWSER_AUTH_KEY, value)
   }
 
   /** Internal: read the full (secret-bearing) backend list. */

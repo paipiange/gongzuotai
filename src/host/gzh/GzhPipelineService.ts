@@ -2,15 +2,21 @@ import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import type {
   ArticleBlock,
+  GzhAccountInsightRecord,
+  GzhBrowserReadonlyAuth,
   GzhCapabilities,
   GzhCreateInput,
   GzhCustomStyle,
   GzhCustomTheme,
+  GzhInsightLesson,
+  GzhInsightSource,
   GzhOutline,
   GzhProjectDetail,
   GzhProjectRecord,
   GzhProjectStatus,
   GzhQualityReport,
+  GzhRewritePlatform,
+  GzhRewriteRecord,
   GzhStep,
   GzhStickerCard,
   GzhStickerPack,
@@ -24,6 +30,7 @@ import { GZH_STEPS, GZH_STEP_LABELS, GZH_THEME_NAMES, defaultThemeForStyle } fro
 import { GZH_BUILTIN_THEME_IDS, isCustomStyleId, isCustomThemeId, isThemeId, validateGzhArticlePatch, validateGzhCreateInput, validateGzhThemeName, validateGzhThemeTokens } from '../../shared/gzh/validation'
 import { QueueTaskError, type GenerationQueue, type QueueExecutionContext } from '../queue/GenerationQueue'
 import type { TaskRecord, TaskRepository } from '../storage/taskRepository'
+import type { CreationRepository } from '../storage/creationRepository'
 import type { AssetRepository } from '../storage/assetRepository'
 import type { SettingsRepository } from '../storage/SettingsRepository'
 import type { ExportService } from '../storage/exportService'
@@ -58,6 +65,8 @@ import { blocksToMarkdown, blocksToPlainText, countCjk, countImageBlocks, markdo
 import { GZH_THEMES, inlineImageAssetIds, mergeThemeTokens, renderArticleHtml, renderThemeSampleHtml, themeFromTokens, type GzhRenderTheme } from './ThemeRenderer'
 import { GZH_STICKER_HEIGHT, GZH_STICKER_WIDTH, renderStickerCardSvg } from '../../shared/gzh/stickerCard'
 import { buildStickerCaptionText, buildStickerCardPrompt, buildStickerCardsFromArticle, buildStickerPreviewHtml, validateStickerCards } from './StickerPackService'
+import { GZH_REWRITE_PLATFORMS, buildRewritePrompt, computeMechanicalSimilarity, isRewritePlatform, parseRewriteOutput } from './RewriteService'
+import { computeBreakoutMetrics, defaultBrowserReadonlyAuth, deriveInsightNotes, normalizeBrowserReadonlyAuth, type RawArticleMetricInput } from './InsightsService'
 
 /** 阻塞节点失败 → 项目进入 needs_attention；非阻塞节点失败 → 继续下一节点。 */
 const BLOCKING_STEPS = new Set<GzhStep>(['research', 'topic', 'outline', 'write', 'render'])
@@ -76,6 +85,7 @@ const NEXT_STEP: Record<GzhStep, GzhStep | null> = {
 
 export interface GzhPipelineDeps {
   repo: GzhRepository
+  creations?: CreationRepository
   tasks: TaskRepository
   queue: GenerationQueue
   settings: SettingsRepository
@@ -771,6 +781,243 @@ export class GzhPipelineService {
       updatedAt: new Date().toISOString(),
     })
     return { mediaId: draft.mediaId, imageCount: draft.imageCount, pack: updated }
+  }
+
+  // ---------- P2 多平台改写（小红书 / 抖音口播 / X，新建独立创作记录，不覆盖原稿） ----------
+
+  listRewrites(projectId: string): GzhRewriteRecord[] {
+    this.requireProject(projectId)
+    return this.deps.repo.listRewrites(projectId)
+  }
+
+  async createPlatformRewrite(
+    projectId: string,
+    input: { platform: GzhRewritePlatform; textBackendId?: string },
+    signal?: AbortSignal,
+  ): Promise<GzhRewriteRecord> {
+    if (!isRewritePlatform(input?.platform)) {
+      throw new GzhError('不支持的目标平台，可选：xiaohongshu / douyin / x', 'PLAN_INVALID', 400)
+    }
+    const project = this.requireProject(projectId)
+    const article = this.deps.repo.getRevision(projectId, project.currentRevision)
+    if (!article) throw new GzhError('长文原稿尚未生成，无法发起多平台改写', 'PLAN_INVALID', 409)
+
+    const sources = this.deps.repo.listSources(projectId).filter((s) => s.status === 'retrieved')
+    const facts = this.deps.repo.listFacts(projectId)
+    const backend = resolveGzhTextBackend(this.deps, input.textBackendId || project.config.textBackendId)
+    if (!backend) throw new GzhError('未配置可用的文字模型后端，无法执行多平台改写', 'MODEL_NOT_CONFIGURED', 400)
+
+    const prompt = buildRewritePrompt({
+      platform: input.platform,
+      title: article.title,
+      markdown: article.markdown,
+      sources,
+      facts,
+    })
+    const raw = await runGzhTextPrompt(this.deps, backend, { system: SAFETY_SYSTEM, user: prompt }, signal)
+    const parsed = parseRewriteOutput(input.platform, raw, article.title, sources)
+    const similarity = computeMechanicalSimilarity(article.markdown, parsed.content)
+
+    const meta = GZH_REWRITE_PLATFORMS.find((p) => p.id === input.platform)!
+    let creationId: string | null = null
+    if (this.deps.creations) {
+      const created = this.deps.creations.create({
+        type: meta.creationType,
+        title: parsed.title,
+        summary: `从公众号项目《${article.title}》(r${article.revision})改写为${meta.label}`,
+        bodyMd: parsed.content,
+        source: 'ai',
+        params: {
+          platform: input.platform,
+          sourceGzhProjectId: projectId,
+          sourceRevision: article.revision,
+          structured: parsed.structured,
+          similarityScore: similarity.score,
+          sources: sources.map((s) => ({ title: s.title, url: s.url })),
+          factsCount: facts.length,
+        },
+        tags: ['多平台改写', meta.label],
+      })
+      creationId = created.id
+    }
+
+    const now = new Date().toISOString()
+    return this.deps.repo.insertRewrite({
+      id: randomUUID(),
+      projectId,
+      sourceRevision: article.revision,
+      platform: input.platform,
+      creationId,
+      title: parsed.title,
+      content: parsed.content,
+      structured: parsed.structured,
+      sourcesCount: sources.length,
+      factsCount: facts.length,
+      similarityScore: similarity.score,
+      similarityNote: similarity.note,
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+
+  deleteRewrite(rewriteId: string): boolean {
+    return this.deps.repo.deleteRewrite(rewriteId)
+  }
+
+  // ---------- P2 数据复盘与经验库 ----------
+
+  listAccountInsights(accountId?: string): GzhAccountInsightRecord[] {
+    return this.deps.repo.listAccountInsights(accountId)
+  }
+
+  /** 通过微信官方授权数据接口拉取真实图文统计（datacube/getarticlesummary）。 */
+  async fetchOfficialWechatInsights(input: {
+    accountId?: string
+    accountName?: string
+    beginDate: string
+    endDate: string
+  }): Promise<GzhAccountInsightRecord> {
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/
+    if (!dateRe.test(input.beginDate) || !dateRe.test(input.endDate)) {
+      throw new GzhError('统计周期日期格式无效，应为 YYYY-MM-DD', 'PLAN_INVALID', 400)
+    }
+    const rows = await this.deps.wechat.fetchArticleSummary(input.beginDate, input.endDate)
+    const activeAccount = this.deps.settings.listWechatAccounts().find((a) => a.id === (input.accountId || this.deps.settings.getActiveWechatAccountId()))
+    const accountId = input.accountId?.trim() || activeAccount?.id || 'default-wechat'
+    const accountName = input.accountName?.trim() || activeAccount?.name || '当前微信公众号'
+
+    return this.saveInsightRecord({
+      accountId,
+      accountName,
+      periodStart: input.beginDate,
+      periodEnd: input.endDate,
+      source: 'official_api',
+      articles: rows.map((row) => ({
+        title: row.title,
+        publishedAt: row.refDate,
+        reads: row.reads,
+        shares: row.shares,
+        favorites: row.favorites,
+        completionRate: null,
+        ecpm: null,
+      })),
+    })
+  }
+
+  /** 导入真实数据记录（人工导出 / 授权只读浏览器采集），缺失字段保持 null 并在 missingFields 诚实标注。 */
+  importAccountInsights(input: {
+    accountId?: string
+    accountName?: string
+    periodStart: string
+    periodEnd: string
+    source?: GzhInsightSource
+    articles: RawArticleMetricInput[]
+  }): GzhAccountInsightRecord {
+    const periodStart = String(input.periodStart ?? '').trim()
+    const periodEnd = String(input.periodEnd ?? '').trim()
+    if (!periodStart || !periodEnd) throw new GzhError('请提供完整的统计周期（开始与结束日期）', 'PLAN_INVALID', 400)
+    if (!Array.isArray(input.articles)) throw new GzhError('文章指标列表格式无效', 'PLAN_INVALID', 400)
+    const source: GzhInsightSource = input.source === 'official_api' || input.source === 'browser_readonly' ? input.source : 'manual_import'
+    if (source === 'browser_readonly' && !this.getBrowserReadonlyAuth().enabled) {
+      throw new GzhError('本地浏览器只读授权模块当前未开启，请先手动启用授权开关并完成主动登录', 'PLAN_INVALID', 403)
+    }
+    return this.saveInsightRecord({
+      accountId: input.accountId?.trim() || 'manual-account',
+      accountName: input.accountName?.trim() || '手动导入账号',
+      periodStart,
+      periodEnd,
+      source,
+      articles: input.articles,
+    })
+  }
+
+  private saveInsightRecord(input: {
+    accountId: string
+    accountName: string
+    periodStart: string
+    periodEnd: string
+    source: GzhInsightSource
+    articles: RawArticleMetricInput[]
+  }): GzhAccountInsightRecord {
+    const computed = computeBreakoutMetrics(input.articles)
+    const now = new Date().toISOString()
+    const draft: GzhAccountInsightRecord = {
+      id: randomUUID(),
+      accountId: input.accountId,
+      accountName: input.accountName,
+      periodStart: input.periodStart,
+      periodEnd: input.periodEnd,
+      source: input.source,
+      fetchedAt: now,
+      articles: computed.articles,
+      missingFields: computed.missingFields,
+      baselineReads: computed.baselineReads,
+      baselineMethod: computed.baselineMethod,
+      notes: [],
+      createdAt: now,
+      updatedAt: now,
+    }
+    draft.notes = deriveInsightNotes(draft)
+    return this.deps.repo.insertAccountInsight(draft)
+  }
+
+  deleteAccountInsight(id: string): boolean {
+    return this.deps.repo.deleteAccountInsight(id)
+  }
+
+  listInsightLessons(accountId?: string): GzhInsightLesson[] {
+    return this.deps.repo.listInsightLessons(accountId)
+  }
+
+  /** 记录复盘经验建议（仅作参考，绝不自动覆盖用户风格）。 */
+  saveInsightLesson(input: { accountId?: string; title: string; suggestion: string; basis?: string }): GzhInsightLesson {
+    const title = String(input.title ?? '').trim().slice(0, 80)
+    const suggestion = String(input.suggestion ?? '').trim().slice(0, 600)
+    if (!title || !suggestion) throw new GzhError('经验标题和建议内容均不能为空', 'PLAN_INVALID', 400)
+    const now = new Date().toISOString()
+    return this.deps.repo.insertInsightLesson({
+      id: randomUUID(),
+      accountId: String(input.accountId ?? '').trim().slice(0, 64),
+      title,
+      suggestion,
+      basis: String(input.basis ?? '').trim().slice(0, 300),
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+
+  dismissInsightLesson(id: string): boolean {
+    return this.deps.repo.updateInsightLessonStatus(id, 'dismissed')
+  }
+
+  /** 获取本地浏览器只读授权模块状态（默认关闭）。 */
+  getBrowserReadonlyAuth(): GzhBrowserReadonlyAuth {
+    return normalizeBrowserReadonlyAuth(this.deps.settings.getGzhBrowserReadonlyAuthRaw())
+  }
+
+  /** 开启/更新本地浏览器只读授权（仅允许白名单域名与只读操作）。 */
+  updateBrowserReadonlyAuth(patch: { enabled?: boolean; allowedDomains?: string[]; allowedActions?: string[] }): GzhBrowserReadonlyAuth {
+    const current = this.getBrowserReadonlyAuth()
+    const now = new Date().toISOString()
+    const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled
+    const next = normalizeBrowserReadonlyAuth({
+      ...current,
+      ...patch,
+      enabled,
+      authorizedAt: enabled ? (current.authorizedAt ?? now) : current.authorizedAt,
+      revokedAt: !enabled && current.enabled ? now : current.revokedAt,
+    })
+    this.deps.settings.setGzhBrowserReadonlyAuthRaw(next)
+    return next
+  }
+
+  /** 一键撤销本地浏览器只读授权。 */
+  revokeBrowserReadonlyAuth(): GzhBrowserReadonlyAuth {
+    const base = defaultBrowserReadonlyAuth()
+    const revoked: GzhBrowserReadonlyAuth = { ...base, enabled: false, revokedAt: new Date().toISOString() }
+    this.deps.settings.setGzhBrowserReadonlyAuthRaw(revoked)
+    return revoked
   }
 
   /** 解析风格定义：内置按表查；自定义从仓库读，被删除时给可操作错误。 */

@@ -440,6 +440,38 @@ export class WechatPublishService {
     }
     return `${dataUrl.length}:${(hash >>> 0).toString(36)}`
   }
+
+  /**
+   * 官方授权图文群发每日数据接口（datacube/getarticlesummary）。
+   * 返回每日图文阅读/分享/收藏统计；未认证或无权限账号会返回微信官方错误码，不伪造数据。
+   */
+  async fetchArticleSummary(beginDate: string, endDate: string): Promise<Array<{
+    title: string
+    refDate: string
+    reads: number | null
+    shares: number | null
+    favorites: number | null
+  }>> {
+    const token = await this.getAccessToken()
+    const response = await this.fetchImpl(
+      `https://api.weixin.qq.com/datacube/getarticlesummary?access_token=${encodeURIComponent(token)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ begin_date: beginDate, end_date: endDate }),
+      },
+    )
+    const payload = await parseWechatJson(response) as { list?: Array<Record<string, unknown>> } & WechatErrorPayload
+    assertWechatOk(payload, response.status)
+    const rows = Array.isArray(payload.list) ? payload.list : []
+    return rows.map((row) => ({
+      title: typeof row.title === 'string' ? row.title : '未命名文章',
+      refDate: typeof row.ref_date === 'string' ? row.ref_date : beginDate,
+      reads: typeof row.int_page_read_count === 'number' ? row.int_page_read_count : null,
+      shares: typeof row.share_count === 'number' ? row.share_count : null,
+      favorites: typeof row.add_to_fav_count === 'number' ? row.add_to_fav_count : null,
+    }))
+  }
 }
 
 async function parseWechatJson(response: Response): Promise<Record<string, unknown> & WechatErrorPayload> {

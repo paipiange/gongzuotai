@@ -4,15 +4,21 @@
  */
 
 import type {
+  GzhAccountInsightRecord,
   GzhArticleVersion,
+  GzhBrowserReadonlyAuth,
   GzhCapabilities,
   GzhCreateInput,
   GzhCustomStyle,
   GzhCustomTheme,
   GzhHotTopicResult,
+  GzhInsightLesson,
+  GzhInsightSource,
   GzhProjectDetail,
   GzhProjectRecord,
   GzhQualityReport,
+  GzhRewritePlatform,
+  GzhRewriteRecord,
   GzhStep,
   GzhStickerCard,
   GzhStickerPack,
@@ -23,7 +29,27 @@ import type {
 } from '../../../shared/gzh/types'
 import { apiFetch, BASE, HostError } from './client'
 
-export type { GzhProjectRecord, GzhProjectDetail, GzhCapabilities, GzhQualityReport, GzhStep, GzhArticleVersion, GzhHotTopicResult, GzhCustomStyle, GzhCustomTheme, GzhThemeId, GzhThemeInfo, GzhThemeTokens, GzhStickerCard, GzhStickerPack }
+export type {
+  GzhProjectRecord,
+  GzhProjectDetail,
+  GzhCapabilities,
+  GzhQualityReport,
+  GzhStep,
+  GzhArticleVersion,
+  GzhHotTopicResult,
+  GzhCustomStyle,
+  GzhCustomTheme,
+  GzhThemeId,
+  GzhThemeInfo,
+  GzhThemeTokens,
+  GzhStickerCard,
+  GzhStickerPack,
+  GzhRewritePlatform,
+  GzhRewriteRecord,
+  GzhAccountInsightRecord,
+  GzhInsightLesson,
+  GzhBrowserReadonlyAuth,
+}
 
 export interface GzhRevisionConflict {
   errorCode: 'REVISION_CONFLICT'
@@ -331,4 +357,105 @@ export async function syncGzhStickerWechat(packId: string): Promise<{ mediaId: s
   return apiFetch<{ mediaId: string; imageCount: number; pack: GzhStickerPack }>(`.gzh.sticker.wechat?id=${encodeURIComponent(packId)}`, {
     method: 'POST',
   })
+}
+
+// ---------- P2 多平台改写 ----------
+
+export async function listGzhRewrites(projectId: string): Promise<GzhRewriteRecord[]> {
+  const data = await apiFetch<{ rewrites: GzhRewriteRecord[] }>(`.gzh.rewrites?id=${encodeURIComponent(projectId)}`)
+  return data.rewrites
+}
+
+export async function createGzhRewrite(projectId: string, platform: GzhRewritePlatform, textBackendId?: string): Promise<GzhRewriteRecord> {
+  const data = await apiFetch<{ rewrite: GzhRewriteRecord }>(`.gzh.rewrites?id=${encodeURIComponent(projectId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ platform, textBackendId: textBackendId || undefined }),
+  })
+  return data.rewrite
+}
+
+export async function deleteGzhRewrite(id: string): Promise<boolean> {
+  try {
+    const data = await apiFetch<{ ok: boolean }>(`.gzh.rewrite.delete?id=${encodeURIComponent(id)}`, { method: 'POST' })
+    return data.ok === true
+  } catch (cause) {
+    if (cause instanceof HostError && cause.status === 404) return false
+    throw cause
+  }
+}
+
+// ---------- P2 数据复盘与经验库 ----------
+
+export async function listGzhInsights(accountId?: string): Promise<GzhAccountInsightRecord[]> {
+  const suffix = accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''
+  const data = await apiFetch<{ insights: GzhAccountInsightRecord[] }>(`.gzh.insights${suffix}`)
+  return data.insights
+}
+
+export async function fetchGzhOfficialInsights(input: { accountId?: string; accountName?: string; beginDate: string; endDate: string }): Promise<GzhAccountInsightRecord> {
+  const data = await apiFetch<{ insight: GzhAccountInsightRecord }>(`.gzh.insights`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'official', ...input }),
+  })
+  return data.insight
+}
+
+export async function importGzhInsights(input: {
+  accountId?: string
+  accountName?: string
+  periodStart: string
+  periodEnd: string
+  source?: GzhInsightSource
+  articles: Array<{ title: string; publishedAt?: string | null; reads?: number | null; shares?: number | null; favorites?: number | null; completionRate?: number | null; ecpm?: number | null }>
+}): Promise<GzhAccountInsightRecord> {
+  const data = await apiFetch<{ insight: GzhAccountInsightRecord }>(`.gzh.insights`, {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'import', ...input }),
+  })
+  return data.insight
+}
+
+export async function deleteGzhInsight(id: string): Promise<boolean> {
+  const data = await apiFetch<{ ok: boolean }>(`.gzh.insight.delete?id=${encodeURIComponent(id)}`, { method: 'POST' })
+  return data.ok === true
+}
+
+export async function listGzhLessons(accountId?: string): Promise<GzhInsightLesson[]> {
+  const suffix = accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''
+  const data = await apiFetch<{ lessons: GzhInsightLesson[] }>(`.gzh.lessons${suffix}`)
+  return data.lessons
+}
+
+export async function saveGzhLesson(input: { accountId?: string; title: string; suggestion: string; basis?: string }): Promise<GzhInsightLesson> {
+  const data = await apiFetch<{ lesson: GzhInsightLesson }>(`.gzh.lessons`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+  return data.lesson
+}
+
+export async function dismissGzhLesson(id: string): Promise<boolean> {
+  const data = await apiFetch<{ ok: boolean }>(`.gzh.lessons`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'dismiss', id }),
+  })
+  return data.ok === true
+}
+
+export async function getGzhBrowserAuth(): Promise<GzhBrowserReadonlyAuth> {
+  const data = await apiFetch<{ auth: GzhBrowserReadonlyAuth }>(`.gzh.browser.auth`)
+  return data.auth
+}
+
+export async function updateGzhBrowserAuth(patch: { enabled?: boolean }): Promise<GzhBrowserReadonlyAuth> {
+  const data = await apiFetch<{ auth: GzhBrowserReadonlyAuth }>(`.gzh.browser.auth`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+  return data.auth
+}
+
+export async function revokeGzhBrowserAuth(): Promise<GzhBrowserReadonlyAuth> {
+  const data = await apiFetch<{ auth: GzhBrowserReadonlyAuth }>(`.gzh.browser.auth`, { method: 'DELETE' })
+  return data.auth
 }

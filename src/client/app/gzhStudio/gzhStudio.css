@@ -1526,9 +1526,126 @@
   gap: 6px;
 }
 
+/* ---------- 多平台改写与数据复盘（P2） ---------- */
+
+.pa-root .pa-gzh__rewrite-picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pa-root .pa-gzh__rewrite-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px;
+  border-radius: var(--pa-radius-sm, 10px);
+  border: 1px solid var(--pa-border, #e5dbc8);
+  background: var(--pa-bg-soft, #faf6ec);
+  color: var(--pa-text);
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.pa-root .pa-gzh__rewrite-option[data-active='true'] {
+  border-color: var(--pa-accent, #b97e47);
+  background: var(--pa-panel-raised, #fffaf3);
+  box-shadow: 0 2px 8px rgba(120, 70, 20, 0.12);
+}
+
+.pa-root .pa-gzh__rewrite-option span {
+  font-size: 11px;
+  color: var(--pa-muted);
+  line-height: 1.5;
+}
+
+.pa-root .pa-gzh__rewrite-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pa-root .pa-gzh__rewrite-body {
+  margin: 10px 0 0;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--pa-border-soft, #eee4d2);
+  background: var(--pa-bg-soft, #faf6ec);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.pa-root .pa-gzh__insight-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.pa-root .pa-gzh__insight-dates {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.pa-root .pa-gzh__insight-card {
+  padding: 14px;
+  border-radius: var(--pa-radius-sm, 10px);
+  border: 1px solid var(--pa-border, #e5dbc8);
+  background: var(--pa-bg-soft, #faf6ec);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pa-root .pa-gzh__insight-table-wrap {
+  overflow-x: auto;
+}
+
+.pa-root .pa-gzh__insight-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.pa-root .pa-gzh__insight-table th,
+.pa-root .pa-gzh__insight-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--pa-border-soft, #eee4d2);
+  text-align: left;
+}
+
+.pa-root .pa-gzh__insight-table th {
+  font-weight: 600;
+  color: var(--pa-muted);
+  white-space: nowrap;
+}
+
+.pa-root .pa-gzh__insight-notes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--pa-text-soft, #7a6a55);
+  line-height: 1.6;
+}
+
 /* ---------- 窄屏适配 ---------- */
 
 @media (max-width: 900px) {
+  .pa-root .pa-gzh__rewrite-picker {
+    grid-template-columns: 1fr;
+  }
   .pa-root .pa-gzh__preview-grid {
     grid-template-columns: 1fr;
   }

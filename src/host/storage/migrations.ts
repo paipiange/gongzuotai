@@ -784,6 +784,58 @@ const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_gzh_sticker_packs_project ON gzh_sticker_packs(project_id, updated_at DESC);
     `,
   },
+  {
+    version: 16,
+    name: 'gzh-rewrites-and-insights-p2',
+    sql: `
+      CREATE TABLE IF NOT EXISTS gzh_rewrites (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES gzh_projects(id) ON DELETE CASCADE,
+        source_revision INTEGER NOT NULL,
+        platform TEXT NOT NULL CHECK(platform IN ('xiaohongshu','douyin','x')),
+        creation_id TEXT REFERENCES creations(id) ON DELETE SET NULL,
+        title TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL DEFAULT '',
+        structured_json TEXT NOT NULL DEFAULT '{}',
+        sources_count INTEGER NOT NULL DEFAULT 0,
+        facts_count INTEGER NOT NULL DEFAULT 0,
+        similarity_score REAL NOT NULL DEFAULT 0,
+        similarity_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_rewrites_project ON gzh_rewrites(project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS gzh_account_insights (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        account_name TEXT NOT NULL DEFAULT '',
+        period_start TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(source IN ('official_api','browser_readonly','manual_import')),
+        fetched_at TEXT NOT NULL,
+        metrics_json TEXT NOT NULL DEFAULT '[]',
+        missing_fields_json TEXT NOT NULL DEFAULT '[]',
+        baseline_json TEXT NOT NULL DEFAULT '{}',
+        insights_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_insights_account ON gzh_account_insights(account_id, fetched_at DESC);
+
+      CREATE TABLE IF NOT EXISTS gzh_insight_lessons (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        suggestion TEXT NOT NULL,
+        basis TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','dismissed')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_gzh_lessons_status ON gzh_insight_lessons(status, updated_at DESC);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

@@ -160,6 +160,7 @@ export async function apply(ctx: Context, config: Config = {}) {
   const gzhRepo = new GzhRepository(storage.db)
   const gzh = new GzhPipelineService({
     repo: gzhRepo,
+    creations,
     tasks,
     queue: generationQueue,
     settings,

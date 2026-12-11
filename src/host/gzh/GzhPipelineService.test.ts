@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GzhCreateInput, GzhProjectDetail, GzhStep } from '../../shared/gzh/types'
 import { PaipiangeDatabase } from '../storage/database'
 import { AssetRepository } from '../storage/assetRepository'
+import { CreationRepository } from '../storage/creationRepository'
 import { SettingsRepository } from '../storage/SettingsRepository'
 import { TaskRepository } from '../storage/taskRepository'
 import { ExportService } from '../storage/exportService'
@@ -110,6 +111,7 @@ async function eventually(check: () => boolean, timeoutMs = 8000) {
 interface Harness {
   service: GzhPipelineService
   repo: GzhRepository
+  creations: CreationRepository
   tasks: TaskRepository
   settings: SettingsRepository
   assets: AssetRepository
@@ -132,6 +134,7 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
   cleanups.push(() => { storage.close(); rmSync(root, { recursive: true, force: true }) })
 
   const repo = new GzhRepository(storage.db)
+  const creations = new CreationRepository(storage.db)
   const tasks = new TaskRepository(storage.db)
   const settings = new SettingsRepository(storage.db)
   const assets = new AssetRepository(storage.db, storage.paths)
@@ -142,6 +145,15 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
   let failTopic = options.failTopic ?? false
   const pickReply = (config: GenerateOptions): string => {
     const prompt = config.messages.map((message) => String(message.content)).join('\n')
+    if (prompt.includes('多平台改写：小红书图文')) {
+      return JSON.stringify({ title: '避开这三个选题坑', body: '实测总结三条选题建议，先看受众再开拍。', slides: ['封面卡', '对比卡'], tags: ['#短视频', '#选题'] })
+    }
+    if (prompt.includes('多平台改写：抖音口播')) {
+      return JSON.stringify({ title: '短视频选题口播', hook: '为什么你发十条没人看？', durationSec: 45, segments: [{ cue: '0-15秒', speech: '先定受众再拍片', visual: '大字标题' }], cta: '点个关注不迷路' })
+    }
+    if (prompt.includes('多平台改写：X 串文')) {
+      return JSON.stringify({ title: 'Short Video Topic Thread', thread: ['1/ Most beginners fail at topic selection.', '2/ Define audience first.'] })
+    }
     if (prompt.includes('提取风格摘要')) return STYLE_JSON
     if (prompt.includes('策划选题')) {
       if (failTopic) throw new Error('测试注入的选题失败')
@@ -185,12 +197,16 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
       stickerSyncCalls.push({ title: input.title, imageCount: input.images.length })
       return { mediaId: `mock-sticker-${stickerSyncCalls.length}`, imageCount: input.images.length }
     },
+    fetchArticleSummary: async (beginDate: string) => [
+      { title: '官方接口文章A', refDate: beginDate, reads: 800, shares: 24, favorites: 12 },
+      { title: '官方接口文章B', refDate: beginDate, reads: 2400, shares: 96, favorites: 45 },
+    ],
   } as unknown as WechatPublishService
 
   const queue = new GenerationQueue(tasks, { concurrency: 4, retryBaseDelayMs: 0 })
   cleanups.push(() => queue.stop())
   const service = new GzhPipelineService({
-    repo, tasks, queue, settings, buildImageGen: () => imageService as never,
+    repo, creations, tasks, queue, settings, buildImageGen: () => imageService as never,
     assets, wechat: wechatMock, exports, paths: storage.paths, llm,
   })
   registerGenerationHandlers(queue, { assets, settings, llm, gzh: service, buildImageGen: () => imageService as never })
@@ -212,7 +228,7 @@ async function setup(options: { failTopic?: boolean; startQueue?: boolean } = {}
   }).id
 
   return {
-    service, repo, tasks, settings, assets, queue,
+    service, repo, creations, tasks, settings, assets, queue,
     textBackendId: textBackend.id,
     imageBackendId: imageBackend.id,
     imageCalls,
@@ -620,5 +636,68 @@ describe('小绿书（P1.4）', () => {
     expect(x.service.deleteStickerPack(pack.id)).toBe(true)
     expect(x.service.listStickerPacks(id)).toHaveLength(0)
     expect(x.detail(id)?.article?.title).toBe(articleTitleBefore)
+  })
+})
+
+describe('多平台改写与数据复盘（P2）', () => {
+  it('小红书/抖音口播/X 从已确认原稿创建独立创作记录、保留事实不覆盖原稿，并附机械改写相似度提示', async () => {
+    const x = await setup({ startQueue: true })
+    const id = x.create({ generateImages: false })
+    x.service.startGeneration(id)
+    const ready = await waitReady(x, id)
+    const origRev = ready.currentRevision
+    const origTitle = ready.article!.title
+
+    const xhs = await x.service.createPlatformRewrite(id, { platform: 'xiaohongshu' })
+    const dy = await x.service.createPlatformRewrite(id, { platform: 'douyin' })
+    const xPost = await x.service.createPlatformRewrite(id, { platform: 'x' })
+
+    expect(xhs.creationId).toBeTruthy()
+    expect(dy.creationId).toBeTruthy()
+    expect(xPost.creationId).toBeTruthy()
+    expect(x.creations.getById(xhs.creationId!)?.type).toBe('xiaohongshu')
+    expect(x.creations.getById(dy.creationId!)?.type).toBe('marketing')
+    expect(x.creations.getById(xPost.creationId!)?.type).toBe('article')
+    expect(xhs.similarityNote).toContain('不作为原创证明')
+    expect(xhs.factsCount).toBe(2)
+
+    // 原稿版本和标题完全未被覆盖
+    expect(x.detail(id)?.currentRevision).toBe(origRev)
+    expect(x.detail(id)?.article?.title).toBe(origTitle)
+    expect(x.service.listRewrites(id)).toHaveLength(3)
+    expect(x.service.deleteRewrite(xhs.id)).toBe(true)
+    expect(x.service.listRewrites(id)).toHaveLength(2)
+  })
+
+  it('官方数据接口拉取、手动导入、浏览器只读授权开关/撤销与经验库（不覆盖风格）', async () => {
+    const x = await setup({ startQueue: false })
+    // 1. 浏览器只读授权默认关闭，未开启前拒绝 browser_readonly 导入
+    expect(x.service.getBrowserReadonlyAuth().enabled).toBe(false)
+    expect(() => x.service.importAccountInsights({
+      periodStart: '2026-12-01', periodEnd: '2026-12-07', source: 'browser_readonly', articles: [],
+    })).toThrow(/未开启/)
+
+    const enabledAuth = x.service.updateBrowserReadonlyAuth({ enabled: true })
+    expect(enabledAuth.enabled).toBe(true)
+    expect(enabledAuth.allowedDomains).toEqual(['mp.weixin.qq.com'])
+    const revokedAuth = x.service.revokeBrowserReadonlyAuth()
+    expect(revokedAuth.enabled).toBe(false)
+    expect(revokedAuth.revokedAt).toBeTruthy()
+
+    // 2. 官方数据接口拉取（mocked datacube/getarticlesummary）
+    const official = await x.service.fetchOfficialWechatInsights({ beginDate: '2026-12-10', endDate: '2026-12-10' })
+    expect(official.source).toBe('official_api')
+    expect(official.articles).toHaveLength(2)
+    expect(official.baselineReads).toBe(1600)
+    expect(official.missingFields).toContain('完读率(completionRate)')
+    expect(official.missingFields).toContain('eCPM(ecpm)')
+
+    // 3. 经验库记录与忽略（绝不改动自定义风格表）
+    const stylesBefore = x.repo.listCustomStyles()
+    const lesson = x.service.saveInsightLesson({ title: '高爆发标题复盘', suggestion: '前15字给具体数字对比', basis: '2026-12-10 官方统计' })
+    expect(x.service.listInsightLessons()).toHaveLength(1)
+    expect(x.service.dismissInsightLesson(lesson.id)).toBe(true)
+    expect(x.service.listInsightLessons()[0].status).toBe('dismissed')
+    expect(x.repo.listCustomStyles()).toEqual(stylesBefore)
   })
 })

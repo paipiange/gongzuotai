@@ -44,14 +44,16 @@ import type { GzhThemeInfo } from '../hostClient/gzh'
 import { formatLocalTime, type ToastState } from '../primitives'
 import { GZH_STATUS_LABELS } from './GzhStudioPage'
 import { GzhStickerPanel } from './GzhStickerPanel'
+import { GzhRewritePanel } from './GzhRewritePanel'
 
-type GzhTab = 'plan' | 'article' | 'preview' | 'sticker' | 'deliver'
+type GzhTab = 'plan' | 'article' | 'preview' | 'sticker' | 'rewrite' | 'deliver'
 
 const TABS: Array<{ id: GzhTab; label: string }> = [
   { id: 'plan', label: '选题与大纲' },
   { id: 'article', label: '正文编辑' },
   { id: 'preview', label: '预览与质检' },
   { id: 'sticker', label: '小绿书' },
+  { id: 'rewrite', label: '多平台改写' },
   { id: 'deliver', label: '交付' },
 ]
 
@@ -551,6 +553,16 @@ export function GzhWorkspace({
           hasArticle={Boolean(article)}
           defaultThemeId={article?.themeId ?? 'paipiange'}
           themeOptions={themeOptions}
+          onToast={onToast}
+        />
+      )}
+
+      {/* 多平台改写（P2） */}
+      {tab === 'rewrite' && (
+        <GzhRewritePanel
+          projectId={projectId}
+          hasArticle={Boolean(article)}
+          defaultTextBackendId={detail.config.textBackendId}
           onToast={onToast}
         />
       )}
