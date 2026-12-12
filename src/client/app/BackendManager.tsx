@@ -1,7 +1,7 @@
 import { Cpu, Lightning, PencilSimple, Plus, Trash } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { deleteBackend, listBackends, testBackend, type Backend } from './hostClient'
-import { CLOUD_PRESETS, EMPTY_FORM, KIND_META, TTS_PRESETS, isPoolBackend, summaryOf, toForm, type BackendForm, type Toast } from './backendMeta'
+import { CLOUD_PRESETS, EMPTY_FORM, KIND_META, MUSE_PRESET, TTS_PRESETS, isPoolBackend, summaryOf, toForm, type BackendForm, type Toast } from './backendMeta'
 import { BackendFormModal } from './BackendFormModal'
 
 /**
@@ -73,6 +73,8 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
         result = await testBackend({ kind: 'llm-text', backendId: backend.id, text: { provider: backend.text.provider, baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model: backend.text.model } })
       } else if (backend.kind === 'tts' && backend.tts) {
         result = await testBackend({ kind: 'tts', backendId: backend.id, tts: { protocol: backend.tts.protocol, baseUrl: backend.tts.baseUrl, apiKey: backend.tts.apiKey ?? '', model: backend.tts.model, voicesUrl: backend.tts.voicesUrl } })
+      } else if (backend.kind === 'muse2api' && backend.muse) {
+        result = await testBackend({ kind: 'muse2api', backendId: backend.id, muse: { ...backend.muse, apiKey: backend.muse.apiKey ?? '' } })
       } else {
         onToast('后端配置不完整，无法测试', 'info')
         return
@@ -118,14 +120,33 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
     })
   }
 
+  /** 一键预填本机 Muse2API 后端：文字/图片/视频能力全开，只需填 API Key。 */
+  const applyMusePreset = () => {
+    setEditingId(null)
+    setEditing({
+      ...EMPTY_FORM,
+      name: MUSE_PRESET.name,
+      kind: 'muse2api',
+      museBaseUrl: MUSE_PRESET.baseUrl,
+      museApiKey: '',
+      museImageModel: MUSE_PRESET.imageModel,
+      museVideoModel: MUSE_PRESET.videoModel,
+      museChatModel: MUSE_PRESET.chatModel,
+      museCapImage: true,
+      museCapVideo: true,
+      museCapChat: true,
+    })
+  }
+
   const textBackends = backends.filter((b) => b.kind === 'llm-text')
   const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
   const ttsBackends = backends.filter((b) => b.kind === 'tts')
+  const museBackends = backends.filter((b) => b.kind === 'muse2api')
 
   const renderBackendRow = (backend: Backend) => {
     const meta = KIND_META[backend.kind]
     const Icon = meta.icon
-    const testable = backend.kind === 'comfyui' || backend.kind === 'llm-image' || backend.kind === 'llm-text' || backend.kind === 'tts'
+    const testable = backend.kind === 'comfyui' || backend.kind === 'llm-image' || backend.kind === 'llm-text' || backend.kind === 'tts' || backend.kind === 'muse2api'
     return (
       <li key={backend.id} className="pa-backend-row">
         <div className="pa-backend-row__icon"><Icon aria-hidden="true" size={20} /></div>
@@ -158,7 +179,7 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
         <div className="pa-setting-card__icon"><Cpu aria-hidden="true" size={23} /></div>
         <div>
           <h2>后端管理</h2>
-          <p>统一管理文字、图片与语音 TTS 后端，支持新增、编辑、删除与连接测试。</p>
+          <p>统一管理文字、图片、语音 TTS 与 Muse2API 后端，支持新增、编辑、删除与连接测试。</p>
         </div>
         <button type="button" className="pa-primary-button" onClick={startCreate}><Plus aria-hidden="true" size={17} /> 新增后端</button>
       </div>
@@ -176,6 +197,9 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
               <Lightning aria-hidden="true" size={14} />{preset.name}
             </button>
           ))}
+          <button type="button" className="pa-secondary-button" onClick={applyMusePreset}>
+            <Lightning aria-hidden="true" size={14} />{MUSE_PRESET.name}
+          </button>
         </div>
       </div>
 
@@ -205,6 +229,15 @@ export function BackendManager({ onToast }: { onToast: Toast }) {
           <ul className="pa-backend-list">{imageBackends.map(renderBackendRow)}</ul>
         ) : (
           <p className="pa-backend-manager__empty">还没有图片后端，点击右上角「新增后端」添加。</p>
+        )}
+      </div>
+
+      <div className="pa-backend-manager__group">
+        <h3 className="pa-backend-manager__group-title">Muse 后端（{museBackends.length}）</h3>
+        {museBackends.length ? (
+          <ul className="pa-backend-list">{museBackends.map(renderBackendRow)}</ul>
+        ) : (
+          <p className="pa-backend-manager__empty">还没有 Muse2API 后端；点上方「{MUSE_PRESET.name}」快捷添加，填上 API Key 即可用文字对话、生图与生视频。</p>
         )}
       </div>
 

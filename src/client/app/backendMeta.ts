@@ -74,6 +74,15 @@ export const TTS_PRESETS: Array<{
   },
 ]
 
+/** 本机 Muse2API 快捷预设：默认端口 18610，文字/图片/视频能力全开，填 API Key 即可用。 */
+export const MUSE_PRESET = {
+  name: '本机 Muse2API（文字/图片/视频）',
+  baseUrl: 'http://127.0.0.1:18610',
+  imageModel: 'muse-image',
+  videoModel: 'muse-video',
+  chatModel: 'muse-spark',
+}
+
 /** Form state for a single backend being created or edited. */
 export interface BackendForm {
   name: string
