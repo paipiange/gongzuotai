@@ -7,7 +7,7 @@
 import type { MuseBackendConfig } from '../../imagegen/types'
 import { MuseApiClient } from '../../muse/MuseApiClient'
 import { probeMuseCapabilities, type MuseCapabilityView } from '../../muse/MuseCapabilities'
-import { normalizeMuseBaseUrl, resolveMuseConfig } from '../../muse/types'
+import { MuseApiError, normalizeMuseBaseUrl, resolveMuseConfig } from '../../muse/types'
 import { error, json as rawJson, type ApiDeps, type RegisterRoute } from './shared'
 
 export interface MuseBackendInput {
@@ -96,6 +96,42 @@ export function registerMuseRoutes(deps: ApiDeps, register: RegisterRoute) {
       return json(view)
     } catch (cause) {
       return error(cause instanceof Error ? cause.message : String(cause), 502)
+    }
+  })
+
+  // Optional plain-text chat. Never a tool-calling agent; text in, text out.
+  register('/api/paipiange.muse.chat', ['POST'], async (request) => {
+    const body = await request.json().catch(() => null) as {
+      backendId?: string
+      model?: string
+      messages?: Array<{ role?: string; content?: string }>
+    } | null
+    if (!body?.backendId) return error('缺少 backendId')
+    const saved = settings.listBackendsWithSecrets().find((b) => b.id === body.backendId && b.kind === 'muse2api')
+    if (!saved?.muse) return error('Muse 后端不存在', 404)
+    const resolved = resolveMuseConfig(saved.id, saved.muse)
+    if (!resolved.capabilities.chat) return error('该 Muse 后端未启用对话能力')
+    const model = (body.model?.trim() || resolved.chatModel || '').trim()
+    if (!model) return error('未配置对话模型，请先在 Muse 后端设置中填写聊天模型')
+    const messages = (body.messages ?? []).map((m) => ({ role: m.role ?? '', content: m.content ?? '' }))
+    if (messages.length === 0 || messages.length > 20) return error('对话消息数量须为 1-20 条')
+    if (messages.some((m) => !['user', 'assistant'].includes(m.role) || !m.content.trim())) {
+      return error('对话消息角色仅支持 user/assistant，且内容不能为空')
+    }
+    if (messages.some((m) => m.content.length > 4000)) return error('单条消息不能超过 4000 字')
+    try {
+      const client = new MuseApiClient({
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        // 同步对话生成较慢，单请求时限取配置值与 60s 的较大者。
+        requestTimeoutMs: Math.max(resolved.requestTimeoutMs, 60_000),
+      })
+      const content = await client.chat(messages as Array<{ role: 'user' | 'assistant'; content: string }>, model, request.signal)
+      return json({ content })
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      const status = cause instanceof MuseApiError ? (cause.retryable ? 502 : 400) : 502
+      return error(message, status)
     }
   })
 }

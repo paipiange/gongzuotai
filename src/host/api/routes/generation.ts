@@ -214,6 +214,8 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         backendId?: string
         request?: ImageGenRequest
         requests?: ImageGenRequest[]
+        /** 素材库参考图 asset id（与 data URL 引用合并，最多 10 张）。 */
+        referenceAssetIds?: string[]
         origin?: unknown
         clientRequestId?: string
         sourceCreationId?: string
@@ -238,16 +240,25 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (backend?.kind === 'muse2api' && !backend.muse?.capabilities.image) {
         return error('该 Muse 后端未启用图片生成能力', 409)
       }
+      // 素材库 asset id 引用（Muse 创作中心等入口直接传已入库素材，不经 data URL 往返）。
+      const bodyReferenceAssetIds: string[] = []
+      for (const id of (Array.isArray(body.referenceAssetIds) ? body.referenceAssetIds : []).slice(0, 10)) {
+        if (typeof id !== 'string' || !id) continue
+        const asset = deps.assets.getById(id)
+        if (!asset || asset.kind !== 'image' || asset.deletedAt || asset.privateBookId) continue
+        bodyReferenceAssetIds.push(id)
+      }
       const effectiveModel = requests[0]?.model ?? backend?.llm?.model ?? backend?.muse?.imageModel ?? null
       const backendLabel = backend?.name ?? body.backendId ?? body.provider ?? null
       const modelLabel = backendLabel && effectiveModel ? `${backendLabel} · ${effectiveModel}` : (backendLabel ?? effectiveModel ?? null)
       const queuedRequests: QueuedImageRequest[] = []
-      const allReferenceImages: string[] = []
+      const allReferenceImages: string[] = [...bodyReferenceAssetIds]
       for (const imageRequest of requests) {
         const { image, images, ...safeRequest } = imageRequest
-        const referenceAssetIds: string[] = []
+        const referenceAssetIds: string[] = [...bodyReferenceAssetIds]
         const references = images?.length ? images : image ? [image] : []
         for (const dataUrl of references) {
+          if (referenceAssetIds.length >= 10) break
           const parsed = parseDataUrl(dataUrl)
           if (!parsed) continue
           const asset = deps.assets.save({
