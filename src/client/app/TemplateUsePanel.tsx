@@ -120,8 +120,8 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
   const loadAll = async () => {
     const [tpls, backends] = await Promise.all([listTemplates(), listBackends()])
     setTemplates(tpls)
-    const imgs = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
-    const texts = backends.filter((b) => b.kind === 'llm-text')
+    const imgs = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
+    const texts = backends.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
     setImageBackends(imgs)
     setTextBackends(texts)
     // 优先恢复用户上次选择；首次使用时选最近添加的图片后端，而不是旧列表
@@ -129,10 +129,10 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
     setImagePick((prev) => {
       const decoded = decodePick(prev)
       const current = imgs.find((b) => b.id === decoded?.groupId)
-      const currentGroup = current ? backendToGroup(current) : null
+      const currentGroup = current ? backendToGroup(current, 'image') : null
       if (currentGroup?.models.includes(decoded?.model ?? '')) return prev
       const last = imgs[imgs.length - 1]
-      const preferred = last ? backendToGroup(last) : null
+      const preferred = last ? backendToGroup(last, 'image') : null
       const next = preferred?.models[0] ? `${preferred.id}::${preferred.models[0]}` : ''
       try {
         if (next) localStorage.setItem(TEMPLATE_IMAGE_PICK_KEY, next)
@@ -145,13 +145,13 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
       const gid = decodePick(prev)?.groupId
       if (texts.some((b) => b.id === gid)) return prev
       const firstBackend = texts[0]
-      const first = firstBackend ? backendToGroup(firstBackend) : null
+      const first = firstBackend ? backendToGroup(firstBackend, 'text') : null
       return first?.models[0] ? `${first.id}::${first.models[0]}` : ''
     })
   }
 
-  const imageModelGroups = useMemo<ModelGroup[]>(() => imageBackends.map(backendToGroup), [imageBackends])
-  const textModelGroups = useMemo<ModelGroup[]>(() => textBackends.map(backendToGroup), [textBackends])
+  const imageModelGroups = useMemo<ModelGroup[]>(() => imageBackends.map((b) => backendToGroup(b, 'image')), [imageBackends])
+  const textModelGroups = useMemo<ModelGroup[]>(() => textBackends.map((b) => backendToGroup(b, 'text')), [textBackends])
 
   useEffect(() => {
     let cancelled = false
@@ -491,11 +491,12 @@ export function TemplateUsePanel({ onToast, resumeTask = null, onResumeConsumed,
       } else {
         const decodedText = decodePick(textPick)
         const backend = textBackends.find((b) => b.id === decodedText?.groupId) ?? textBackends[0]
-        if (!backend?.text) {
+        if (!backend) {
           onToast('请先在「设置中心 → 后端管理」添加一个文本后端', 'warning')
           return
         }
-        const model = decodedText?.model ?? backend.text.model
+        const isMuse = backend.kind === 'muse2api'
+        const model = decodedText?.model ?? (isMuse ? (backend.muse?.chatModel ?? '') : backend.text?.model ?? '')
         const queued = await enqueueTextGeneration({
             model,
             studio: 'article',

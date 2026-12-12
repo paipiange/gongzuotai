@@ -70,18 +70,24 @@ function missing(): never {
 }
 function now(): string { return new Date().toISOString() }
 
-function validateConsent(value: StorybookConsent): StorybookConsent {
-  const keys = ['guardian', 'text', 'image', 'photo', 'textConfigKey', 'imageConfigKey']
+function validateConsent(raw: unknown): StorybookConsent {
+  // v0.4.0 之前的旧记录没有 remote/remoteConfigKey 字段：按「未授权外传」补默认值，保持隐私默认。
+  const value = raw as Partial<StorybookConsent> | null
+  const keys = ['guardian', 'text', 'image', 'photo', 'remote', 'remoteConfigKey', 'textConfigKey', 'imageConfigKey']
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some((key) => !keys.includes(key))
     || ['guardian', 'text', 'image', 'photo'].some((key) => typeof value[key as keyof StorybookConsent] !== 'boolean')
+    || (value.remote !== undefined && typeof value.remote !== 'boolean')
+    || (value.remoteConfigKey !== undefined && (typeof value.remoteConfigKey !== 'string' || value.remoteConfigKey.length > 1000))
     || typeof value.textConfigKey !== 'string' || value.textConfigKey.length > 1000
     || typeof value.imageConfigKey !== 'string' || value.imageConfigKey.length > 1000) {
     throw new StorybookError('外传授权格式不合法')
   }
+  const v = value as unknown as StorybookConsent
   return {
-    guardian: value.guardian, text: value.text, image: value.image, photo: value.photo,
-    textConfigKey: value.textConfigKey, imageConfigKey: value.imageConfigKey,
+    guardian: v.guardian, text: v.text, image: v.image, photo: v.photo,
+    remote: v.remote ?? false, remoteConfigKey: v.remoteConfigKey ?? '',
+    textConfigKey: v.textConfigKey, imageConfigKey: v.imageConfigKey,
   }
 }
 
@@ -244,7 +250,9 @@ export class StorybookRepository {
       // Revocation/config changes must also invalidate already-enqueued illustration work.
       if (old && ((old.guardian && !consent.guardian) || (old.text && !consent.text)
         || (old.image && !consent.image) || (old.photo && !consent.photo)
-        || old.textConfigKey !== consent.textConfigKey || old.imageConfigKey !== consent.imageConfigKey)) this.invalidatePlan(bookId)
+        || (old.remote && !consent.remote)
+        || old.textConfigKey !== consent.textConfigKey || old.imageConfigKey !== consent.imageConfigKey
+        || old.remoteConfigKey !== consent.remoteConfigKey)) this.invalidatePlan(bookId)
       this.db.prepare('UPDATE storybooks SET consent_json = ? WHERE id = ?').run(JSON.stringify(consent), bookId)
       return this.bumpRevision(bookId)
     })

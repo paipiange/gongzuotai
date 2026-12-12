@@ -10,6 +10,7 @@ import type {
   SourceBlock,
 } from '../../shared/comic/types'
 import { validateStoryboard } from '../../shared/comic/validation'
+import { normalizeMuseBaseUrl } from '../muse/types'
 import type { AssetRepository } from '../storage/assetRepository'
 import type { SettingsRepository } from '../storage/SettingsRepository'
 import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
@@ -45,8 +46,22 @@ export function resolveTextBackend(
 ): TextBackendResolution | null {
   const backends = deps.settings.listBackendsWithSecrets()
   const chosen = backendId
-    ? backends.find((b) => b.id === backendId && b.kind === 'llm-text')
+    ? backends.find((b) => b.id === backendId && (b.kind === 'llm-text' || b.kind === 'muse2api'))
     : undefined
+
+  // Muse2API 聊天后端：走 OpenAI 兼容 /v1/chat/completions，仅支持纯文字（无视觉能力）。
+  if (chosen?.kind === 'muse2api' && chosen.muse?.chatModel?.trim() && chosen.muse.capabilities?.chat !== false) {
+    const baseUrl = normalizeMuseBaseUrl(chosen.muse.baseUrl)
+    assertSafeEndpointUrl(baseUrl, 'Muse2API 地址')
+    const model = modelOverride?.trim() || chosen.muse.chatModel.trim()
+    return {
+      mode: 'direct',
+      baseUrl,
+      apiKey: chosen.muse.apiKey ?? '',
+      model,
+      supportsVision: false,
+    }
+  }
 
   if (chosen?.text?.baseUrl?.trim()) {
     assertSafeEndpointUrl(chosen.text.baseUrl, '文字/视觉 API 地址')
@@ -70,16 +85,31 @@ export function resolveTextBackend(
     }
   }
 
-  // 自动回退：优先任何已配置的直连文本后端或 Harness 默认路由
+  // 自动回退：优先任何已配置的直连文本后端（含本机 Muse2API 聊天）或 Harness 默认路由
   const firstDirect = backends.find((b) => b.kind === 'llm-text' && Boolean(b.text?.baseUrl?.trim()) && Boolean(b.text?.model?.trim()))
-  if (!backendId && firstDirect?.text?.baseUrl) {
-    assertSafeEndpointUrl(firstDirect.text.baseUrl, '文字/视觉 API 地址')
-    return {
-      mode: 'direct',
-      baseUrl: firstDirect.text.baseUrl.trim(),
-      apiKey: firstDirect.text.apiKey ?? '',
-      model: modelOverride?.trim() || firstDirect.text.model,
-      supportsVision: true,
+    ?? backends.find((b) => b.kind === 'muse2api' && Boolean(b.muse?.chatModel?.trim()) && b.muse?.capabilities?.chat !== false)
+  if (!backendId && firstDirect) {
+    if (firstDirect.kind === 'muse2api') {
+      const baseUrl = normalizeMuseBaseUrl(firstDirect.muse!.baseUrl)
+      assertSafeEndpointUrl(baseUrl, 'Muse2API 地址')
+      return {
+        mode: 'direct',
+        baseUrl,
+        apiKey: firstDirect.muse!.apiKey ?? '',
+        model: modelOverride?.trim() || firstDirect.muse!.chatModel!.trim(),
+        supportsVision: false,
+      }
+    }
+    const text = firstDirect.text
+    if (text?.baseUrl) {
+      assertSafeEndpointUrl(text.baseUrl, '文字/视觉 API 地址')
+      return {
+        mode: 'direct',
+        baseUrl: text.baseUrl.trim(),
+        apiKey: text.apiKey ?? '',
+        model: modelOverride?.trim() || text.model,
+        supportsVision: true,
+      }
     }
   }
 

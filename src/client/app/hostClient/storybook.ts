@@ -35,7 +35,7 @@ export const createStorybook = (
   consent?: { guardian: boolean; text: boolean; image: boolean; photo: boolean },
 ) => send<StorybookRecord>('create', consent ? { settings, consent } : { settings })
 export const updateStorybook = (input: Revision & { settings: StorybookSettings }) => send<StorybookRecord>('update', input, 'PATCH')
-export const consentStorybook = (input: Revision & { guardian: boolean; text: boolean; image: boolean; photo: boolean }) => send<StorybookRecord>('consent', input)
+export const consentStorybook = (input: Revision & { guardian: boolean; text: boolean; image: boolean; photo: boolean; remote: boolean }) => send<StorybookRecord>('consent', input)
 export const uploadStorybook = (input: Revision & { purpose: 'source' | 'reference'; dataUrl: string; guardian: true }) => send<StorybookRecord>('upload', input)
 export const removeStorybookSource = (input: Revision) => send<StorybookRecord>('source.remove', input)
 export const generateStorybookCharacter = (input: Request) => send<Tasks>('character.generate', input)

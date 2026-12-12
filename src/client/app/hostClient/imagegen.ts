@@ -4,7 +4,7 @@
  */
 
 import { apiFetch } from './client'
-import type { Backend, BackendKind, BackendTestResult, FetchModelsResult, GeneratedImageResult, GenerationOrigin, ImageGenSummary, TaskRecord, TtsBackendConfig } from './types'
+import type { Backend, BackendKind, BackendTestResult, FetchModelsResult, GeneratedImageResult, GenerationOrigin, ImageGenSummary, MuseBackendConfig, TaskRecord, TtsBackendConfig } from './types'
 
 // ---- Image-gen config ----
 
@@ -77,6 +77,8 @@ export async function enqueueImages(input: {
   backendId?: string
   request?: QueueImageRequest
   requests?: QueueImageRequest[]
+  /** 素材库参考图 asset id（Muse 创作中心等入口直接引用已入库素材）。 */
+  referenceAssetIds?: string[]
   origin?: GenerationOrigin
   clientRequestId?: string
   sourceCreationId?: string
@@ -183,6 +185,7 @@ export async function createBackend(input: {
   text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
   tts?: TtsBackendConfig
+  muse?: MuseBackendConfig
 }): Promise<Backend> {
   const data = await apiFetch<{ backend: Backend }>('.backend', {
     method: 'POST',
@@ -199,6 +202,7 @@ export async function updateBackend(
     text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
     comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
     tts?: TtsBackendConfig
+    muse?: MuseBackendConfig
   },
 ): Promise<Backend> {
   const data = await apiFetch<{ backend: Backend }>(`.backend?id=${encodeURIComponent(id)}`, {
@@ -214,7 +218,7 @@ export async function deleteBackend(id: string): Promise<void> {
   })
 }
 
-/** Test whether a backend (comfyui / llm-image / llm-text / tts) is reachable. */
+/** Test whether a backend (comfyui / llm-image / llm-text / tts / muse2api) is reachable. */
 export async function testBackend(input: {
   kind: BackendKind
   backendId?: string
@@ -222,6 +226,7 @@ export async function testBackend(input: {
   comfyui?: { server: string }
   text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string }
   tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
+  muse?: MuseBackendConfig
 }): Promise<BackendTestResult> {
   const data = await apiFetch<BackendTestResult>('.backend.test', {
     method: 'POST',

@@ -114,6 +114,54 @@ describe('Comic Studio shared validation & presets', () => {
     if (!sdSingle.ok) expect(sdSingle.issue.code).toBe('ENGINE_UNSUPPORTED')
   })
 
+  it('treats an image-capable Muse2API backend as a valid online image option', () => {
+    const museCaps = evaluateBackendCapabilities({
+      engine: 'online',
+      hasTextBackend: true,
+      hasVisionBackend: false,
+      imageBackend: {
+        kind: 'muse2api',
+        muse: { baseUrl: 'http://127.0.0.1:18610', imageModel: 'muse-image', capabilities: { image: true }, hasApiKey: true },
+      },
+    })
+    expect(museCaps.textToImage).toBe(true)
+    expect(museCaps.imageToImage).toBe(true)
+
+    // 纯文字任务直接放行（此前会被误判为「尚未配置可用的图片模型」）
+    const textOnly = validateComicEnqueueRequest(
+      {
+        sourceBlocks: [{ id: 't1', type: 'text', order: 0, text: '一个小故事' }],
+        style: { mode: 'builtin' },
+        pageCount: 4,
+        engine: 'online',
+      },
+      museCaps,
+    )
+    expect(textOnly.ok).toBe(true)
+
+    // 能力关闭或缺少 API Key / 模型时视为未配置
+    const disabled = evaluateBackendCapabilities({
+      engine: 'online',
+      hasTextBackend: true,
+      hasVisionBackend: false,
+      imageBackend: {
+        kind: 'muse2api',
+        muse: { baseUrl: 'http://127.0.0.1:18610', imageModel: 'muse-image', capabilities: { image: false }, hasApiKey: true },
+      },
+    })
+    expect(disabled.textToImage).toBe(false)
+    const missingKey = evaluateBackendCapabilities({
+      engine: 'online',
+      hasTextBackend: true,
+      hasVisionBackend: false,
+      imageBackend: {
+        kind: 'muse2api',
+        muse: { baseUrl: 'http://127.0.0.1:18610', imageModel: 'muse-image', capabilities: { image: true }, hasApiKey: false },
+      },
+    })
+    expect(missingKey.textToImage).toBe(false)
+  })
+
   it('validates storyboard page count, unique indices, and character references strictly', () => {
     const valid = validateStoryboard(
       {

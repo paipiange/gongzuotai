@@ -34,6 +34,7 @@ import { ComicStyleRepository } from './storage/comicStyleRepository'
 import { ComicGenService } from './comicgen/ComicGenService'
 import { GzhRepository } from './storage/gzhRepository'
 import { GzhPipelineService } from './gzh/GzhPipelineService'
+import { MuseTaskService } from './muse/MuseTaskService'
 
 export const name = 'paipiange'
 
@@ -171,7 +172,8 @@ export async function apply(ctx: Context, config: Config = {}) {
     paths: storage.paths,
     llm: host.llm,
   })
-  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks, comics, gzh })
+  const museTasks = new MuseTaskService(storage.db, settings, assets)
+  registerGenerationHandlers(generationQueue, { assets, settings, buildImageGen, llm: host.llm, storybooks, comics, gzh, muse: museTasks })
   generationQueue.onTaskChange(() => {
     storybooks.reconcile()
     comics.reconcile()
@@ -718,7 +720,7 @@ export async function apply(ctx: Context, config: Config = {}) {
             provider?: string
             model?: string
             backendId?: string
-            engine?: 'llm' | 'comfyui' | 'remotion'
+            engine?: 'llm' | 'comfyui' | 'remotion' | 'muse2api'
             remotionStyle?: string
             remotionBgmMode?: string
             remotionVoiceId?: string
@@ -737,6 +739,13 @@ export async function apply(ctx: Context, config: Config = {}) {
 
           if (isStorybookRequest(body)) {
             send('error', { message: '童话书生成必须使用专属接口' })
+            send('done', '')
+            return
+          }
+          // Muse2API 远程视频只走 enqueue + 状态查询路径；SSE 直连入口明确拒绝，
+          // 避免同一请求被提交两次（SSE 和 enqueue 各一次）。
+          if (body.engine === 'muse2api') {
+            send('error', { message: 'Muse2API 远程视频请使用任务队列入口（AI 视频页选择 Muse 后端后提交），本直连入口不支持' })
             send('done', '')
             return
           }

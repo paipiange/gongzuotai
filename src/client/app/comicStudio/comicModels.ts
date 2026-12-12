@@ -13,6 +13,11 @@ export interface ComicSavedModelPicks {
 }
 
 function isUsableTextBackend(b: Backend): boolean {
+  if (b.kind === 'muse2api') {
+    if (b.muse?.capabilities.chat === false) return false
+    if (b.muse?.baseUrl && b.muse.hasApiKey === false) return false
+    return Boolean(b.muse?.chatModel)
+  }
   if (b.kind !== 'llm-text') return false
   if (b.text?.baseUrl && b.text.hasApiKey === false) return false
   return Boolean(b.text?.model || b.text?.models?.length)
@@ -24,18 +29,32 @@ function isUsableImageBackend(b: Backend): boolean {
     if (b.llm?.baseUrl && b.llm.hasApiKey === false) return false
     return Boolean(b.llm?.model || b.llm?.models?.length)
   }
+  if (b.kind === 'muse2api') {
+    if (b.muse?.capabilities.image === false) return false
+    if (b.muse?.baseUrl && b.muse.hasApiKey === false) return false
+    return Boolean(b.muse?.imageModel)
+  }
   return false
 }
 
-function defaultModelForBackend(b: Backend): string {
+function defaultModelForBackend(b: Backend, role: 'text' | 'image' = 'image'): string {
   if (b.kind === 'llm-text') return b.text?.model || b.text?.models?.[0] || ''
   if (b.kind === 'comfyui') return b.comfyui?.checkpoint || b.comfyui?.server || '默认工作流'
   if (b.kind === 'llm-image') return b.llm?.model || b.llm?.models?.[0] || ''
+  if (b.kind === 'muse2api') return role === 'text' ? (b.muse?.chatModel ?? '') : (b.muse?.imageModel ?? '')
   return ''
 }
 
+/** 文字模型分组：直连文字 API + 本机 Muse2API 聊天后端。 */
 export function buildComicTextGroups(backends: readonly Backend[]): ModelGroup[] {
-  return backends.filter((b) => b.kind === 'llm-text').map(backendToGroup)
+  return backends
+    .filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
+    .map((b) => backendToGroup(b, 'text'))
+}
+
+/** 视觉模型分组：仅直连文字 API（Muse2API 聊天模型无视觉能力，不出现在视觉选择器）。 */
+export function buildComicVisionGroups(backends: readonly Backend[]): ModelGroup[] {
+  return backends.filter((b) => b.kind === 'llm-text').map((b) => backendToGroup(b, 'text'))
 }
 
 /** 统一列出所有图片后端（在线图片 API + 本机/远程 ComfyUI + StoryDiffusion 连续漫画引擎），对齐童话书选择器体验。 */
@@ -44,8 +63,8 @@ export function buildComicImageGroups(
   storyDiffusionModelId = 'SG161222/RealVisXL_V4.0',
 ): ModelGroup[] {
   const base = backends
-    .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
-    .map(backendToGroup)
+    .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
+    .map((b) => backendToGroup(b, 'image'))
   base.push({
     id: STORYDIFFUSION_GROUP_ID,
     label: 'StoryDiffusion 连续漫画',
@@ -66,7 +85,7 @@ export function inferEngineFromImagePick(
   if (decoded.groupId === STORYDIFFUSION_GROUP_ID) return 'storydiffusion'
   const backend = backends.find((b) => b.id === decoded.groupId)
   if (backend?.kind === 'comfyui') return 'comfyui'
-  if (backend?.kind === 'llm-image') return 'online'
+  if (backend?.kind === 'llm-image' || backend?.kind === 'muse2api') return 'online'
   return fallback
 }
 
@@ -98,8 +117,8 @@ export function resolveComicDefaultPicks(
   storyDiffusionModelId = 'SG161222/RealVisXL_V4.0',
 ): ComicSavedModelPicks {
   const local = loadLastComicModelPicks()
-  const textBackends = backends.filter((b) => b.kind === 'llm-text')
-  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+  const textBackends = backends.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
+  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
 
   const prefTextPick =
     typeof prefs?.textBackendId === 'string' && prefs.textBackendId && typeof prefs.textModel === 'string' && prefs.textModel
@@ -127,7 +146,7 @@ export function resolveComicDefaultPicks(
   if (!textPick) {
     const fallbackText = textBackends.find(isUsableTextBackend) ?? textBackends[0]
     if (fallbackText) {
-      const m = defaultModelForBackend(fallbackText)
+      const m = defaultModelForBackend(fallbackText, 'text')
       if (m) textPick = encodePick(fallbackText.id, m)
     }
   }
@@ -172,8 +191,14 @@ export function getComicMissingKeyWarning(
   if (textBackend?.text?.baseUrl && textBackend.text.hasApiKey === false) {
     return `所选文字后端「${textBackend.name}」未填写 API Key，策划分镜可能会报 401，请切换其他文字模型或去设置中心补填。`
   }
+  if (textBackend?.muse?.baseUrl && textBackend.muse.hasApiKey === false) {
+    return `所选 Muse 文字后端「${textBackend.name}」未填写 API Key，策划分镜可能会报 401，请切换其他文字模型或去设置中心补填。`
+  }
   if (imageBackend?.llm?.baseUrl && imageBackend.llm.hasApiKey === false) {
     return `所选图片后端「${imageBackend.name}」未填写 API Key，生图可能会报 401，请切换本机 ComfyUI 或其他生图模型。`
+  }
+  if (imageBackend?.muse?.baseUrl && imageBackend.muse.hasApiKey === false) {
+    return `所选 Muse 后端「${imageBackend.name}」未填写 API Key，生图可能会报 401，请切换本机 ComfyUI 或其他生图模型。`
   }
   return ''
 }

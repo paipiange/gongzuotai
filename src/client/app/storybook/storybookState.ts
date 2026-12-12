@@ -35,6 +35,11 @@ export function saveLastModelPicks(settings: Pick<StorybookSettings, 'textBacken
 }
 
 function isUsableTextBackend(b: Backend): boolean {
+  if (b.kind === 'muse2api') {
+    if (b.muse?.capabilities.chat === false) return false
+    if (b.muse?.baseUrl && b.muse.hasApiKey === false) return false
+    return Boolean(b.muse?.chatModel)
+  }
   if (b.kind !== 'llm-text') return false
   if (b.text?.baseUrl && b.text.hasApiKey === false) return false
   return Boolean(b.text?.model || b.text?.models?.length)
@@ -46,19 +51,24 @@ function isUsableImageBackend(b: Backend): boolean {
     if (b.llm?.baseUrl && b.llm.hasApiKey === false) return false
     return Boolean(b.llm?.model || b.llm?.models?.length)
   }
+  if (b.kind === 'muse2api') {
+    if (b.muse?.capabilities.image === false) return false
+    if (b.muse?.baseUrl && b.muse.hasApiKey === false) return false
+    return Boolean(b.muse?.imageModel)
+  }
   return false
 }
 
 /** Auto-fill default text/image models: skip keyless direct backends, prefer local ComfyUI for images by default. */
 export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPicks {
   const saved = loadLastModelPicks()
-  const textBackends = backends.filter((b) => b.kind === 'llm-text')
-  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+  const textBackends = backends.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
+  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
 
   const savedText = textBackends.find((b) => b.id === saved.textBackendId && isUsableTextBackend(b))
   const pickTextBackend = savedText ?? textBackends.find(isUsableTextBackend) ?? textBackends[0]
   const pickTextModel = pickTextBackend
-    ? (savedText && saved.textModel ? saved.textModel : (pickTextBackend.text?.model || pickTextBackend.text?.models?.[0] || ''))
+    ? (savedText && saved.textModel ? saved.textModel : (pickTextBackend.kind === 'muse2api' ? (pickTextBackend.muse?.chatModel ?? '') : (pickTextBackend.text?.model || pickTextBackend.text?.models?.[0] || '')))
     : ''
 
   const savedImage = imageBackends.find((b) => b.id === saved.imageBackendId && isUsableImageBackend(b))
@@ -69,7 +79,9 @@ export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPi
       ? saved.imageModel
       : (pickImageBackend.kind === 'comfyui'
         ? (pickImageBackend.comfyui?.checkpoint || pickImageBackend.comfyui?.server || '默认工作流')
-        : (pickImageBackend.llm?.model || pickImageBackend.llm?.models?.[0] || '')))
+        : (pickImageBackend.kind === 'muse2api'
+          ? (pickImageBackend.muse?.imageModel ?? '')
+          : (pickImageBackend.llm?.model || pickImageBackend.llm?.models?.[0] || ''))))
     : ''
 
   return {

@@ -36,8 +36,8 @@ function PrivateImage({ bookId, assetId, alt }: { bookId: string; assetId: strin
   )
 }
 
-type ConsentDraft = { guardian: boolean; text: boolean; image: boolean; photo: boolean }
-const emptyConsent: ConsentDraft = { guardian: false, text: false, image: false, photo: false }
+type ConsentDraft = { guardian: boolean; text: boolean; image: boolean; photo: boolean; remote: boolean }
+const emptyConsent: ConsentDraft = { guardian: false, text: false, image: false, photo: false, remote: false }
 
 interface PageDraft {
   pageId: string
@@ -210,6 +210,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
     if (blocked) return '等待操作完成或恢复 Host 连接。'
     if (dirty) return '请先保存或放弃未保存的修改。'
     if (!backends.some(b => b.id === (action === 'plan' ? settings.textBackendId : settings.imageBackendId))) return '模型配置不可用，请前往模型设置。'
+    if (action !== 'plan' && backends.find(b => b.id === settings.imageBackendId)?.kind === 'muse2api' && !book.consent?.remote) return '图片模型为 Muse 远程服务：请先在授权区勾选「将角色设定与角色图发送到 Muse 远程服务」。'
     return generationBlock(detail, action)
   }
   const characterReason = generationReason('character')
@@ -230,11 +231,17 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         : null)
     : null
   const fallbackTextBackend = backends.find(
-    (b) => b.kind === 'llm-text' && b.id !== settings.textBackendId && !(b.text?.baseUrl && b.text.hasApiKey === false) && Boolean(b.text?.model || b.text?.models?.length),
+    (b) => (b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
+      && b.id !== settings.textBackendId
+      && (b.kind === 'muse2api'
+        ? Boolean(b.muse?.chatModel) && !(b.muse?.baseUrl && b.muse.hasApiKey === false)
+        : !(b.text?.baseUrl && b.text.hasApiKey === false) && Boolean(b.text?.model || b.text?.models?.length)),
   )
   const switchToFallbackTextAndPlan = () => {
     if (!fallbackTextBackend) return
-    const nextModel = fallbackTextBackend.text?.model || fallbackTextBackend.text?.models?.[0] || ''
+    const nextModel = fallbackTextBackend.kind === 'muse2api'
+      ? (fallbackTextBackend.muse?.chatModel ?? '')
+      : (fallbackTextBackend.text?.model || fallbackTextBackend.text?.models?.[0] || '')
     if (!nextModel) return
     const nextSettings: StorybookSettings = { ...book.settings, textBackendId: fallbackTextBackend.id, textModel: nextModel }
     void run(async () => {
@@ -247,6 +254,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         text: true,
         image: Boolean(updated.settings.imageBackendId),
         photo: Boolean(character.sourceAssetId),
+        remote: Boolean(updated.consent?.remote),
       })
       await api.planStorybook({
         bookId,
@@ -271,6 +279,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         text: Boolean(settings.textBackendId),
         image: Boolean(settings.imageBackendId),
         photo: Boolean(character.sourceAssetId),
+        remote: Boolean(book.consent?.remote),
       }),
       '已确认当前文字与图片模型授权，可直接继续下一步。',
       () => setConsentDraft(null),
@@ -386,6 +395,7 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
           text: Boolean(uploaded.settings.textBackendId),
           image: Boolean(uploaded.settings.imageBackendId),
           photo: true,
+          remote: Boolean(uploaded.consent?.remote),
         })
       }
       return uploaded
@@ -652,6 +662,9 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
             ) : (
               <p className="pa-sb-notice">已授权当前文字与图片模型（{textBackend?.name || '—'} / {imageBackend?.name || '—'}）。</p>
             )}
+            {imageBackend?.kind === 'muse2api' && !book.consent?.remote && (
+              <p className="pa-sb-error">图片模型为 Muse 远程服务：未授权前不会外发素材。请在下方精细授权中勾选「将角色设定与角色图发送到 Muse 远程服务」。</p>
+            )}
             <details className="pa-sb-subdetails">
               <summary>展开精细授权与数据范围明细</summary>
               <p className="pa-sb-hint">文字处理：{providerLabel(textBackend, settings.textModel)}。仅接收虚构昵称、角色描述、故事设定；不发送原照。</p>
@@ -663,15 +676,16 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
                   ['text', '同意所选文字模型处理昵称与故事设定'],
                   ['image', '同意所选图片模型处理角色设定与角色图'],
                   ['photo', '同意将原照发送至所选图片模型，仅用于角色图（可选）'],
+                  ...(imageBackend?.kind === 'muse2api' ? [['remote', '同意将角色设定与角色图发送到 Muse 远程服务（明确授权后才会外发）']] as const : []),
                 ] as const).map(([key, label]) => (
                   <label key={key}>
-                    <input type="checkbox" checked={consent[key]} onChange={e => setConsentDraft({ value: { guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo, [key]: e.target.checked }, revision: consentDraft?.revision ?? book.revision })} />
+                    <input type="checkbox" checked={consent[key]} onChange={e => setConsentDraft({ value: { guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo, remote: consent.remote, [key]: e.target.checked }, revision: consentDraft?.revision ?? book.revision })} />
                     <span>{label}</span>
                   </label>
                 ))}
               </fieldset>
               <div className="pa-sb-actions">
-                <button type="button" className="pa-secondary-button" disabled={blocked || Boolean(draft) || !consentDraft} onClick={() => void run(() => api.consentStorybook({ ...revision, expectedRevision: consentDraft?.revision ?? book.revision, guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo }), '授权范围已保存。', () => setConsentDraft(null))}>保存精细授权</button>
+                <button type="button" className="pa-secondary-button" disabled={blocked || Boolean(draft) || !consentDraft} onClick={() => void run(() => api.consentStorybook({ ...revision, expectedRevision: consentDraft?.revision ?? book.revision, guardian: consent.guardian, text: consent.text, image: consent.image, photo: consent.photo, remote: consent.remote }), '授权范围已保存。', () => setConsentDraft(null))}>保存精细授权</button>
                 <button type="button" className="pa-secondary-button" disabled={busy || !consentDraft} onClick={() => setConsentDraft(null)}>放弃修改</button>
               </div>
             </details>

@@ -20,6 +20,7 @@ import type { Backend } from '../imagegen/types'
 import { imageReferenceCapability } from '../imagegen/referenceCapability'
 import type { LlmService } from '../textgen/types'
 import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
+import { normalizeMuseBaseUrl } from '../muse/types'
 import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
 import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
 import { StorybookExportService, type StorybookExportOptions, type StorybookPdfEngine } from './StorybookExportService'
@@ -58,6 +59,8 @@ export interface StorybookImagePayload extends ImageQueuePayload {
   referenceRequired: boolean
   referencePurpose: 'source' | 'reference' | null
   privatePurpose: 'reference' | 'illustration'
+  /** 童话书私有素材发送到 Muse 远程服务的显式授权（仅 muse2api 后端需要）。 */
+  remoteConsent?: boolean
 }
 
 interface StorybookServiceDeps {
@@ -95,16 +98,19 @@ export class StorybookService {
     return this.deps.books.listBooks(limit, offset, query, sort, includeDeleted)
   }
 
-  create(settings: unknown, initialConsent?: { guardian: boolean; text: boolean; image: boolean; photo: boolean }) {
+  create(settings: unknown, initialConsent?: { guardian: boolean; text: boolean; image: boolean; photo: boolean; remote?: boolean }) {
     const book = this.deps.books.createBook(validateStorybookSettings(settings))
     if (initialConsent) {
       const textKey = initialConsent.text ? this.safeConfigKey(book, 'text') : ''
       const imageKey = initialConsent.image ? this.safeConfigKey(book, 'image') : ''
+      const remoteKey = initialConsent.remote && imageKey ? imageKey : ''
       return this.deps.books.saveConsent(book.id, book.revision, {
         guardian: initialConsent.guardian,
         text: Boolean(initialConsent.text && textKey),
         image: Boolean(initialConsent.image && imageKey),
         photo: initialConsent.photo,
+        remote: Boolean(initialConsent.remote && remoteKey),
+        remoteConfigKey: remoteKey,
         textConfigKey: textKey,
         imageConfigKey: imageKey,
       })
@@ -155,10 +161,13 @@ export class StorybookService {
     return book
   }
 
-  consent(id: string, revision: number, input: { guardian: boolean; text: boolean; image: boolean; photo: boolean }) {
+  consent(id: string, revision: number, input: { guardian: boolean; text: boolean; image: boolean; photo: boolean; remote: boolean }) {
     const book = this.book(id, revision)
+    const remoteKey = input.remote && this.imageBackendKind(book) === 'muse2api' ? this.configKey(book, 'image') : ''
     const updated = this.deps.books.saveConsent(id, revision, {
       ...input,
+      remote: Boolean(input.remote && remoteKey),
+      remoteConfigKey: remoteKey,
       textConfigKey: input.text ? this.configKey(book, 'text') : '',
       imageConfigKey: input.image ? this.configKey(book, 'image') : '',
     })
@@ -226,6 +235,7 @@ export class StorybookService {
     const character = this.deps.books.getCharacter(id)
     if (character.lockedAt) throw new StorybookError('请先解锁角色再生成或验证', 409)
     this.requireConsent(book, 'image')
+    this.requireRemoteConsent(book)
     const reference = verify ? character.referenceAssetId : character.sourceAssetId
     const purpose = verify ? 'reference' : 'source'
     if (verify && !reference) throw new StorybookError('请先生成或上传角色图', 409)
@@ -237,6 +247,7 @@ export class StorybookService {
     const result = this.enqueue(book, 'character', requestId, undefined, {
       mode: 'storybook-image', bookId: id, backendId: book.settings.imageBackendId,
       configKey: this.configKey(book, 'image'), referenceRequired: Boolean(reference), referencePurpose: reference ? purpose : null,
+      remoteConsent: this.imageBackendKind(book) === 'muse2api',
       privatePurpose: 'reference', requests: [{ prompt: characterPrompt(book), count: 1, model: this.imageModel(book), referenceAssetIds: reference ? [reference] : [] }],
     })
     this.deps.queue.notify()
@@ -661,11 +672,12 @@ export class StorybookService {
       if (payload.configKey !== this.configKey(book, 'text')) throw new StorybookError('文字供应商配置已变化，请重新确认', 409)
       const page = this.deps.books.getPage(book.id, payload.pageId)
       const backend = this.backend(book, 'text')
-      const model = book.settings.textModel || backend.text?.model || ''
+      const model = book.settings.textModel || backend.muse?.chatModel || backend.text?.model || ''
       if (!model) throw new StorybookError('请选择文字模型', 422)
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(120_000)])
       const call = async (repair?: string) => {
         const prompts = buildTranslationPrompt(book, page, payload.targetLanguage, payload.protagonistAlias, repair)
+        if (backend.kind === 'muse2api') return generateTextWithPromptDirect({ baseUrl: normalizeMuseBaseUrl(backend.muse?.baseUrl ?? ''), apiKey: backend.muse?.apiKey ?? '', model }, prompts, { signal })
         if (backend.text?.baseUrl) return generateTextWithPromptDirect({ baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model }, prompts, { signal })
         if (!this.deps.llm?.prepareCall || !backend.text?.provider) throw new StorybookError('Harness 文字模型尚未配置', 422)
         return generateTextWithPrompt(this.deps.llm, { ...prompts, provider: backend.text.provider, model }, { signal })
@@ -768,6 +780,7 @@ export class StorybookService {
     const book = this.book(id)
     if (!planRevision || planRevision !== book.planRevision || planRevision !== book.confirmedPlanRevision) throw new StorybookError('请先审核并确认当前分镜', 409)
     this.requireConsent(book, 'image')
+    this.requireRemoteConsent(book)
     const character = this.deps.books.getCharacter(id)
     if (!character.lockedAt || !character.referenceAssetId) throw new StorybookError('请先确认锁定角色', 409)
     this.requireAsset(id, character.referenceAssetId, 'reference')
@@ -789,6 +802,7 @@ export class StorybookService {
       return [this.enqueue(book, 'illustration', requestId, page.id, {
         mode: 'storybook-image', bookId: id, backendId: book.settings.imageBackendId,
         configKey: this.configKey(book, 'image'), referenceRequired: Boolean(reference), referencePurpose: reference ? 'reference' : null,
+        remoteConsent: this.imageBackendKind(book) === 'muse2api',
         privatePurpose: 'illustration', requests: [{ prompt: illustrationPrompt(book, character, page), count: 1, model: this.imageModel(book), referenceAssetIds: reference ? [reference] : [] }],
       })]
     }))
@@ -849,6 +863,7 @@ export class StorybookService {
     const book = this.book(link.bookId)
     this.requireConsent(book, 'image')
     if (payload.configKey !== this.configKey(book, 'image')) throw new StorybookError('图片供应商配置已变化，请重新确认后创建任务', 409)
+    if (this.imageBackendKind(book) === 'muse2api' && !payload.remoteConsent) throw new StorybookError('童话书素材发送到 Muse 远程服务需在作品中明确授权', 403, 'storybook_remote_consent')
     if (payload.referencePurpose === 'source' && (!book.consent?.photo || !book.consent.guardian)) throw new StorybookError('原照外传尚未获授权', 403)
     for (const request of payload.requests) {
       if (payload.referenceRequired && request.referenceAssetIds?.length !== 1) throw new StorybookError('缺少必需参考图', 422)
@@ -868,11 +883,12 @@ export class StorybookService {
       if (!character.referenceAssetId) throw new StorybookError('锁定角色图已丢失，请重新确认角色', 422)
       this.requireAsset(book.id, character.referenceAssetId, 'reference')
       const backend = this.backend(book, 'text')
-      const model = book.settings.textModel || backend.text?.model || ''
+      const model = book.settings.textModel || backend.muse?.chatModel || backend.text?.model || ''
       if (!model) throw new StorybookError('请选择文字模型', 422)
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(180_000)])
       const call = async (repair?: string) => {
         const prompts = storybookPlanPrompt(book, character, repair)
+        if (backend.kind === 'muse2api') return generateTextWithPromptDirect({ baseUrl: normalizeMuseBaseUrl(backend.muse?.baseUrl ?? ''), apiKey: backend.muse?.apiKey ?? '', model }, prompts, { signal })
         if (backend.text?.baseUrl) return generateTextWithPromptDirect({ baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model }, prompts, { signal })
         if (!this.deps.llm?.prepareCall || !backend.text?.provider) throw new StorybookError('Harness 文字模型尚未配置', 422)
         return generateTextWithPrompt(this.deps.llm, { ...prompts, provider: backend.text.provider, model }, { signal })
@@ -918,8 +934,22 @@ export class StorybookService {
   private backend(book: StorybookRecord, kind: 'text' | 'image'): Backend {
     const id = kind === 'text' ? book.settings.textBackendId : book.settings.imageBackendId
     const backend = this.deps.settings.listBackendsWithSecrets().find((item) => item.id === id)
-    if (!backend || (kind === 'text' ? backend.kind !== 'llm-text' : !['llm-image', 'comfyui'].includes(backend.kind))) throw new StorybookError(`请在设置中心配置并选择${kind === 'text' ? '文字' : '图片'}后端`, 422)
+    if (!backend || (kind === 'text' ? !['llm-text', 'muse2api'].includes(backend.kind) : !['llm-image', 'comfyui', 'muse2api'].includes(backend.kind))) throw new StorybookError(`请在设置中心配置并选择${kind === 'text' ? '文字' : '图片'}后端`, 422)
+    if (kind === 'text' && backend.kind === 'muse2api' && backend.muse?.capabilities?.chat === false) throw new StorybookError('该 Muse 后端未启用文字（聊天）能力', 422)
     return backend
+  }
+
+  private imageBackendKind(book: StorybookRecord): string | null {
+    try { return this.backend(book, 'image').kind } catch { return null }
+  }
+
+  /** 童话书私有素材默认不发送到 Muse 远程服务；必须逐作品明确授权且配置未变更。 */
+  private requireRemoteConsent(book: StorybookRecord) {
+    if (this.imageBackendKind(book) !== 'muse2api') return
+    const key = this.configKey(book, 'image')
+    if (!book.consent?.remote || book.consent.remoteConfigKey !== key) {
+      throw new StorybookError('所选图片模型为 Muse 远程服务：请先在授权区勾选「将角色设定与角色图发送到 Muse 远程服务」', 403, 'storybook_remote_consent')
+    }
   }
 
   private safeConfigKey(book: StorybookRecord, kind: 'text' | 'image'): string {
@@ -932,7 +962,10 @@ export class StorybookService {
   }
 
   private imageModel(book: StorybookRecord) {
-    return this.backend(book, 'image').kind === 'comfyui' ? undefined : book.settings.imageModel || this.backend(book, 'image').llm?.model
+    const backend = this.backend(book, 'image')
+    if (backend.kind === 'comfyui') return undefined
+    if (backend.kind === 'muse2api') return book.settings.imageModel || backend.muse?.imageModel
+    return book.settings.imageModel || backend.llm?.model
   }
 
   private requireConsent(book: StorybookRecord, kind: 'text' | 'image') {

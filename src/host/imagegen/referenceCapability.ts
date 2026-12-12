@@ -1,9 +1,12 @@
 import { COMFYUI_DEFAULT_MODELS, type Backend } from './types'
 
 /** Implementation compatibility only, never a claim of successful server/model validation. */
-export function imageReferenceCapability(backend: Pick<Backend, 'kind' | 'llm' | 'comfyui'> | null | undefined): { supported: boolean; reason: string } {
+export function imageReferenceCapability(backend: Pick<Backend, 'kind' | 'llm' | 'comfyui' | 'muse'> | null | undefined): { supported: boolean; reason: string } {
   if (backend?.kind === 'llm-image' && backend.llm?.baseUrl && backend.llm.model) {
     return { supported: true, reason: '已实现 OpenAI 兼容 /images/edits；所选供应商与模型仍需真实参考图任务验证' }
+  }
+  if (backend?.kind === 'muse2api' && backend.muse?.baseUrl && backend.muse.imageModel) {
+    return { supported: true, reason: 'Muse 服务支持有序多参考图；角色一致性由远端模型决定，需实际生成验证' }
   }
   if (backend?.kind === 'comfyui' && backend.comfyui?.server) {
     const config = backend.comfyui

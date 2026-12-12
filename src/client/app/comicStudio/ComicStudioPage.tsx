@@ -18,6 +18,7 @@ import { decodePick, encodePick, GroupedModelPicker, type ModelGroup } from '../
 import {
   buildComicImageGroups,
   buildComicTextGroups,
+  buildComicVisionGroups,
   getComicMissingKeyWarning,
   inferEngineFromImagePick,
   resolveComicDefaultPicks,
@@ -259,6 +260,7 @@ export function ComicStudioPage({
   }, [project?.id, project?.status])
 
   const textGroups: ModelGroup[] = useMemo(() => buildComicTextGroups(backends), [backends])
+  const visionGroups: ModelGroup[] = useMemo(() => buildComicVisionGroups(backends), [backends])
   const imageGroups: ModelGroup[] = useMemo(
     () => buildComicImageGroups(backends, sdModelId),
     [backends, sdModelId],
@@ -295,15 +297,18 @@ export function ComicStudioPage({
       nextImagePick = encodePick(STORYDIFFUSION_GROUP_ID, sdModelId)
       if (typeof pageCount === 'number' && pageCount < 3) setPageCount(6)
     } else {
-      const targetKind = nextEngine === 'comfyui' ? 'comfyui' : 'llm-image'
+      const isOnlineKind = (kind: string) => kind === 'llm-image' || kind === 'muse2api'
       const curDecoded = decodePick(imagePick)
       const curBackend = curDecoded ? backends.find((b) => b.id === curDecoded.groupId) : undefined
-      if (!curBackend || curBackend.kind !== targetKind) {
-        const match = backends.find((b) => b.kind === targetKind)
+      const curMatches = nextEngine === 'comfyui' ? curBackend?.kind === 'comfyui' : Boolean(curBackend && isOnlineKind(curBackend.kind))
+      if (!curMatches) {
+        const match = backends.find((b) => (nextEngine === 'comfyui' ? b.kind === 'comfyui' : isOnlineKind(b.kind)))
         if (match) {
           const m = match.kind === 'comfyui'
             ? (match.comfyui?.checkpoint || match.comfyui?.server || '默认工作流')
-            : (match.llm?.model || match.llm?.models?.[0] || '')
+            : match.kind === 'muse2api'
+              ? (match.muse?.imageModel || '')
+              : (match.llm?.model || match.llm?.models?.[0] || '')
           nextImagePick = m ? encodePick(match.id, m) : ''
         } else {
           nextImagePick = ''
@@ -701,7 +706,7 @@ export function ComicStudioPage({
                     <div className="pa-comic__field pa-comic__field--full" role="group" aria-label="视觉模型">
                       <span>视觉模型（纯图 / 图文理解，留空默认跟随文字模型）</span>
                       <GroupedModelPicker
-                        groups={textGroups}
+                        groups={visionGroups}
                         value={visionPick}
                         onChange={handleSelectVisionPick}
                         placeholder="跟随文字模型 / 自动"

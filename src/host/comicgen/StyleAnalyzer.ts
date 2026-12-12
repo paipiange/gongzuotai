@@ -4,6 +4,7 @@ import type { AssetRepository } from '../storage/assetRepository'
 import type { SettingsRepository } from '../storage/SettingsRepository'
 import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
 import { providerRouteOf, type LlmService } from '../textgen/types'
+import { normalizeMuseBaseUrl } from '../muse/types'
 import { ComicError } from './types'
 
 export interface StyleAnalyzeInput {
@@ -88,12 +89,14 @@ export async function analyzeComicStyle(
     ? backends.find((b) => b.id === input.visionBackendId && b.kind === 'llm-text')
     : undefined
   const chosenText = input.textBackendId
-    ? backends.find((b) => b.id === input.textBackendId && b.kind === 'llm-text')
+    ? backends.find((b) => b.id === input.textBackendId && (b.kind === 'llm-text' || b.kind === 'muse2api'))
     : undefined
 
-  // 有参考图时优先使用直连多模态后端（OpenAI 兼容 chat completions 支持 image_url）
+  // 有参考图时优先使用直连多模态后端（OpenAI 兼容 chat completions 支持 image_url）；
+  // Muse2API 聊天模型无视觉能力，仅在没有参考图（纯文字描述）时可用。
   const directBackend =
     (refDataUrls.length > 0 && chosenVision?.text?.baseUrl ? chosenVision : undefined) ??
+    (chosenText?.kind === 'muse2api' && refDataUrls.length === 0 ? chosenText : undefined) ??
     (chosenText?.text?.baseUrl ? chosenText : undefined) ??
     backends.find((b) => b.kind === 'llm-text' && Boolean(b.text?.baseUrl?.trim()))
 
@@ -117,7 +120,16 @@ export async function analyzeComicStyle(
   let usedVision = false
   let notice: string | undefined
 
-  if (directBackend?.text?.baseUrl) {
+  if (directBackend?.kind === 'muse2api') {
+    const model = input.textModel?.trim() || directBackend.muse?.chatModel?.trim() || ''
+    if (!model) throw new ComicError('CONFIG_MISSING', '文字后端缺少模型名称', 400)
+    const res = await generateTextWithPromptDirect(
+      { baseUrl: normalizeMuseBaseUrl(directBackend.muse!.baseUrl), apiKey: directBackend.muse!.apiKey ?? '', model },
+      { system: STYLE_ANALYZE_SYSTEM, user: userLines },
+      { signal },
+    )
+    rawText = res.text
+  } else if (directBackend?.text?.baseUrl) {
     const model =
       (refDataUrls.length > 0 ? input.visionModel?.trim() : input.textModel?.trim()) ||
       input.textModel?.trim() ||

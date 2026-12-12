@@ -25,6 +25,7 @@ import { registerPublishRoutes } from './routes/publish'
 import { registerStorybookRoutes } from './routes/storybook'
 import { registerComicRoutes } from './routes/comic'
 import { registerGzhRoutes } from './routes/gzh'
+import { registerMuseRoutes } from './routes/muse'
 import type { ApiDeps, RegisterRoute } from './routes/shared'
 
 export type { ApiDeps, RegisterRoute } from './routes/shared'
@@ -39,4 +40,5 @@ export function registerApiRoutes(deps: ApiDeps, register: RegisterRoute) {
   registerStorybookRoutes(deps, register)
   registerComicRoutes(deps, register)
   registerGzhRoutes(deps, register)
+  registerMuseRoutes(deps, register)
 }

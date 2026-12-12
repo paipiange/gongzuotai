@@ -21,6 +21,7 @@ export const studioLabels: Record<StudioId, string> = {
   storybook: '专属童话书',
   comic: '手绘漫画',
   gzh: '公众号创作工坊',
+  muse: 'Muse 创作',
 }
 
 export const statusLabels: Record<CreationStatus, string> = {

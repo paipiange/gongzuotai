@@ -2,8 +2,10 @@ import type { ProviderId } from '../../imagegen/ImageGenService'
 import type { ImageGenRequest } from '../../imagegen/types'
 import type { TextGenRequest } from '../../textgen/textGenService'
 import type { ImageQueuePayload, QueuedImageRequest, TextQueuePayload, VideoQueuePayload } from '../../queue/generationHandlers'
+import type { VideoEngine } from '../../videogen/videoGenService'
 import { isStorybookRequest, normalizeTaskOrigin } from '../../taskOrigin'
 import { error, json as rawJson, type ApiDeps, type RegisterRoute } from './shared'
+import { museBackendFromInput, probeMuseConnection, type MuseBackendInput } from './muse'
 import type { TaskRecord } from '../../storage/taskRepository'
 
 export function publicGenerationTask(task: TaskRecord | null) {
@@ -112,8 +114,11 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       const backend = body.backendId
         ? settings.listBackends().find((b) => b.id === body.backendId)
         : undefined
+      if (backend?.kind === 'muse2api' && !backend.muse?.capabilities.image) {
+        return error('该 Muse 后端未启用图片生成能力', 409)
+      }
       const backendLabel = backend?.name ?? body.backendId ?? body.provider ?? null
-      const effectiveModel = body.request.model ?? backend?.llm?.model ?? null
+      const effectiveModel = body.request.model ?? backend?.llm?.model ?? backend?.muse?.imageModel ?? null
       const modelLabel = backendLabel && effectiveModel ? `${backendLabel} · ${effectiveModel}` : (backendLabel ?? effectiveModel ?? null)
       // 参考图（data URL）转成 asset 保存，task 里只记 asset id 引用，避免把巨大
       // 的 base64 塞进 task input（会拖慢列表加载）。这样生成记录能原样展示用户输入的图。
@@ -209,6 +214,8 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         backendId?: string
         request?: ImageGenRequest
         requests?: ImageGenRequest[]
+        /** 素材库参考图 asset id（与 data URL 引用合并，最多 10 张）。 */
+        referenceAssetIds?: string[]
         origin?: unknown
         clientRequestId?: string
         sourceCreationId?: string
@@ -230,16 +237,28 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (!body || requests.length === 0 || requests.some((item) => !item?.prompt?.trim())) return error('缺少 prompt')
       if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
       const backend = body.backendId ? settings.listBackends().find((item) => item.id === body.backendId) : undefined
-      const effectiveModel = requests[0]?.model ?? backend?.llm?.model ?? null
+      if (backend?.kind === 'muse2api' && !backend.muse?.capabilities.image) {
+        return error('该 Muse 后端未启用图片生成能力', 409)
+      }
+      // 素材库 asset id 引用（Muse 创作中心等入口直接传已入库素材，不经 data URL 往返）。
+      const bodyReferenceAssetIds: string[] = []
+      for (const id of (Array.isArray(body.referenceAssetIds) ? body.referenceAssetIds : []).slice(0, 10)) {
+        if (typeof id !== 'string' || !id) continue
+        const asset = deps.assets.getById(id)
+        if (!asset || asset.kind !== 'image' || asset.deletedAt || asset.privateBookId) continue
+        bodyReferenceAssetIds.push(id)
+      }
+      const effectiveModel = requests[0]?.model ?? backend?.llm?.model ?? backend?.muse?.imageModel ?? null
       const backendLabel = backend?.name ?? body.backendId ?? body.provider ?? null
       const modelLabel = backendLabel && effectiveModel ? `${backendLabel} · ${effectiveModel}` : (backendLabel ?? effectiveModel ?? null)
       const queuedRequests: QueuedImageRequest[] = []
-      const allReferenceImages: string[] = []
+      const allReferenceImages: string[] = [...bodyReferenceAssetIds]
       for (const imageRequest of requests) {
         const { image, images, ...safeRequest } = imageRequest
-        const referenceAssetIds: string[] = []
+        const referenceAssetIds: string[] = [...bodyReferenceAssetIds]
         const references = images?.length ? images : image ? [image] : []
         for (const dataUrl of references) {
+          if (referenceAssetIds.length >= 10) break
           const parsed = parseDataUrl(dataUrl)
           if (!parsed) continue
           const asset = deps.assets.save({
@@ -317,6 +336,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (body.baseUrl?.trim() && !body.backendId) return error('后台队列不保存临时 API 凭证，请先把文字后端保存到设置中心')
       const defaults = settings.getTextGenConfig()
       const backend = body.backendId ? settings.getBackend(body.backendId) : null
+      if (backend?.kind === 'muse2api' && backend.muse?.capabilities?.chat === false) {
+        return error('该 Muse 后端未启用文字（聊天）能力', 409)
+      }
       // 参考图（data URL）转成 asset 保存，避免把巨大的 base64 塞进 task input。
       const referenceImages: string[] = []
       for (const dataUrl of (Array.isArray(body.images) ? body.images : [])) {
@@ -343,7 +365,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         platform: body.platform,
         images: referenceImages.length ? referenceImages.map((id) => id) : undefined,
         provider: body.provider?.trim() || backend?.text?.provider?.trim() || defaults.provider,
-        model: body.model?.trim() || backend?.text?.model?.trim() || defaults.model,
+        model: body.model?.trim() || (backend?.kind === 'muse2api'
+          ? backend.muse?.chatModel?.trim() ?? ''
+          : backend?.text?.model?.trim() || defaults.model),
       }
       const payload: TextQueuePayload = {
         request: textRequest,
@@ -391,7 +415,11 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         provider?: string
         model?: string
         backendId?: string
-        engine?: 'llm' | 'comfyui'
+        engine?: 'llm' | 'comfyui' | 'remotion' | 'muse2api'
+        /** Muse 图生视频参考素材：素材库 asset id（P0 仅图片，最多 10 个）。 */
+        referenceAssetIds?: string[]
+        /** Muse 图生视频参考素材：data URL（会先转存为 asset）。 */
+        referenceImages?: string[]
         sourceCreationId?: string
         origin?: unknown
         clientRequestId?: string
@@ -400,7 +428,44 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       } | null
       if (!body?.topic?.trim()) return error('缺少主题文案 topic')
       if (isStorybookRequest(body)) return error('童话书生成必须使用专属接口', 409)
+      const VALID_ENGINES = ['llm', 'comfyui', 'remotion', 'muse2api'] as const
+      if (body.engine && !(VALID_ENGINES as readonly string[]).includes(body.engine)) {
+        return error('未知的生成引擎 engine', 400)
+      }
+      const engine: VideoEngine = body.engine ?? 'llm'
       const defaults = settings.getTextGenConfig()
+
+      // Muse2API：后端必须存在且已启用视频能力；参考素材先校验归属再入队。
+      let referenceAssetIds: string[] = []
+      if (engine === 'muse2api') {
+        if (!body.backendId) return error('Muse2API 视频需要选择 Muse 后端 backendId', 400)
+        const museBackend = settings.listBackends().find((b) => b.id === body.backendId)
+        if (!museBackend || museBackend.kind !== 'muse2api' || !museBackend.muse) return error('指定的 Muse 后端不存在', 404)
+        if (!museBackend.muse.capabilities.video) return error('该 Muse 后端未启用视频生成能力', 409)
+        for (const id of (body.referenceAssetIds ?? []).slice(0, 10)) {
+          if (typeof id !== 'string' || !id) continue
+          const asset = deps.assets.getById(id)
+          if (!asset || asset.kind !== 'image' || asset.deletedAt || asset.privateBookId) return error('Muse 视频参考素材不可用', 400)
+          referenceAssetIds.push(id)
+        }
+        for (const dataUrl of (body.referenceImages ?? []).slice(0, 10 - referenceAssetIds.length)) {
+          if (typeof dataUrl !== 'string') continue
+          const parsed = parseDataUrl(dataUrl)
+          if (!parsed) continue
+          try {
+            const asset = deps.assets.save({
+              kind: 'image',
+              name: `muse-video-reference-${Date.now()}-${referenceAssetIds.length}.${parsed.ext}`,
+              mimeType: parsed.mimeType,
+              data: parsed.buffer,
+            })
+            referenceAssetIds.push(asset.id)
+          } catch {
+            // 参考图保存失败不阻断，仅不记录该图。
+          }
+        }
+      }
+
       const payload: VideoQueuePayload = {
         request: {
           topic: body.topic.trim(),
@@ -413,10 +478,13 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           durationSec: body.durationSec,
           fps: body.fps,
           provider: body.provider?.trim() || defaults.provider,
-          model: body.model?.trim() || defaults.model,
-          engine: body.engine === 'comfyui' ? 'comfyui' : 'llm',
+          // Muse 引擎缺省 model 时由 MuseTaskService 回退到后端配置的 videoModel，
+          // 不能用 Harness 文本默认模型顶替（会把文字模型名当视频模型发给 Muse）。
+          model: engine === 'muse2api' ? body.model?.trim() || undefined : body.model?.trim() || defaults.model,
+          engine,
         },
         backendId: body.backendId,
+        referenceAssetIds: referenceAssetIds.length > 0 ? referenceAssetIds : undefined,
         sourceCreationId: body.sourceCreationId ?? null,
       }
       const task = tasks.enqueue({
@@ -437,6 +505,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           model: payload.request.model ?? '',
           backendId: body.backendId ?? '',
           engine: payload.request.engine,
+          hasReferenceImage: referenceAssetIds.length > 0,
+          referenceImageCount: referenceAssetIds.length,
+          referenceImages: referenceAssetIds,
           origin: normalizeTaskOrigin(body.origin),
         },
         queuePayload: payload as unknown as Record<string, unknown>,
@@ -669,7 +740,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (request.method === 'POST') {
         const body = await request.json().catch(() => null) as {
           name?: string
-          kind?: 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
+          kind?: 'llm-text' | 'llm-image' | 'comfyui' | 'tts' | 'muse2api'
           llm?: { baseUrl: string; apiKey: string; model: string; models?: string[] }
           text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string; models?: string[] }
           comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
@@ -683,6 +754,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
             bodyTemplate?: string
             language?: 'zh-CN' | 'en-US' | 'both'
           }
+          muse?: MuseBackendInput
         } | null
         if (!body || !body.name?.trim() || !body.kind) return error('缺少 name 或 kind')
         if (body.kind === 'comfyui') {
@@ -703,6 +775,20 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           if (body.tts.protocol === 'custom-http' && body.tts.bodyTemplate?.trim()) {
             try { JSON.parse(body.tts.bodyTemplate.trim()) } catch { return error('自定义 TTS 请求体模板不是合法 JSON') }
           }
+        } else if (body.kind === 'muse2api') {
+          if (!body.muse?.baseUrl?.trim()) return error('Muse2API 配置缺少 Base URL')
+          let museConfig: ReturnType<typeof museBackendFromInput>
+          try {
+            museConfig = museBackendFromInput(body.muse)
+          } catch (cause) {
+            return error(cause instanceof Error ? cause.message : String(cause))
+          }
+          const created = settings.createBackend({
+            name: body.name.trim(),
+            kind: body.kind,
+            muse: museConfig,
+          })
+          return json({ backend: created }, 201)
         } else {
           if (!body.llm?.baseUrl || !body.llm?.apiKey || !body.llm?.model) return error('LLM 配置缺少 baseUrl/apiKey/model')
         }
@@ -737,6 +823,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           bodyTemplate?: string
           language?: 'zh-CN' | 'en-US' | 'both'
         }
+        muse?: MuseBackendInput
       } | null
       if (!body) return error('请求体无效')
       // The client never holds secrets: on edit the apiKey arrives blank. When
@@ -757,6 +844,7 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           bodyTemplate?: string
           language?: 'zh-CN' | 'en-US' | 'both'
         }
+        muse?: ReturnType<typeof museBackendFromInput>
       } = {}
       if (body.name?.trim()) patch.name = body.name.trim()
       if (body.llm) {
@@ -777,6 +865,16 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         const mergedApiKey = body.tts.apiKey?.trim() || existing?.tts?.apiKey || ''
         patch.tts = { ...body.tts, apiKey: mergedApiKey || undefined }
       }
+      if (body.muse) {
+        if (!body.muse.baseUrl?.trim()) return error('Muse2API 配置缺少 Base URL')
+        // 清空 key 必须是显式操作：表单提交空字符串时保留 Host 侧旧 key。
+        const mergedApiKey = body.muse.apiKey?.trim() || existing?.muse?.apiKey || ''
+        try {
+          patch.muse = museBackendFromInput({ ...body.muse, apiKey: mergedApiKey || undefined })
+        } catch (cause) {
+          return error(cause instanceof Error ? cause.message : String(cause))
+        }
+      }
       const updated = settings.updateBackend(id, patch)
       return updated ? json({ backend: updated }) : error('后端不存在', 404)
   })
@@ -789,8 +887,32 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         comfyui?: { server: string }
         text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string }
         tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
+        muse?: MuseBackendInput
       } | null
       if (!body) return error('请求体无效')
+      // Muse2API 探测：仅 GET /models，绝不发生成请求（不消耗额度）。
+      if (body.kind === 'muse2api') {
+        let configInput: MuseBackendInput | null = null
+        if (body.backendId) {
+          const saved = settings.listBackendsWithSecrets().find((b) => b.id === body.backendId && b.kind === 'muse2api')
+          if (!saved?.muse) return error('Muse 后端不存在', 404)
+          configInput = {
+            ...saved.muse,
+            apiKey: body.muse?.apiKey?.trim() || saved.muse.apiKey,
+            ...(body.muse?.baseUrl?.trim() ? { baseUrl: body.muse.baseUrl } : {}),
+          }
+        } else {
+          configInput = body.muse ?? null
+        }
+        if (!configInput?.baseUrl?.trim()) return error('Muse2API 配置缺少 Base URL')
+        try {
+          const config = museBackendFromInput(configInput)
+          const view = await probeMuseConnection(body.backendId ?? 'test', config, request.signal)
+          return json(view)
+        } catch (cause) {
+          return error(cause instanceof Error ? cause.message : String(cause), 502)
+        }
+      }
       // Resolve host-side apiKey when testing a saved backend whose redacted key is blank.
       if (body.backendId) {
         const saved = settings.listBackendsWithSecrets().find((b) => b.id === body.backendId)
@@ -813,7 +935,31 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
 
   register('/api/paipiange.models.fetch', ['POST'], async (request) => {
       const body = await request.json().catch(() => null) as { kind?: string; provider?: string; baseUrl?: string; apiKey?: string; backendId?: string } | null
-      if (!body || (body.kind !== 'llm-text' && body.kind !== 'llm-image')) return error('缺少 kind（llm-text / llm-image）')
+      if (!body || (body.kind !== 'llm-text' && body.kind !== 'llm-image' && body.kind !== 'muse2api')) return error('缺少 kind（llm-text / llm-image / muse2api）')
+      if (body.kind === 'muse2api') {
+        // 保存过的后端用 Host 侧完整配置探测；否则用表单里的临时配置。
+        const saved = body.backendId ? settings.listBackendsWithSecrets().find((b) => b.id === body.backendId && b.kind === 'muse2api') : undefined
+        const configInput: MuseBackendInput = saved?.muse
+          ? { ...saved.muse, ...(body.apiKey?.trim() ? { apiKey: body.apiKey } : {}), ...(body.baseUrl?.trim() ? { baseUrl: body.baseUrl } : {}) }
+          : { baseUrl: body.baseUrl ?? '', apiKey: body.apiKey ?? '' }
+        if (!configInput.baseUrl?.trim()) return error('Muse2API 缺少 Base URL')
+        try {
+          const config = museBackendFromInput(configInput)
+          const view = await probeMuseConnection(saved?.id ?? 'probe', config, request.signal)
+          return json({
+            models: view.models,
+            imageModels: view.imageModels,
+            videoModels: view.videoModels,
+            chatModels: view.chatModels,
+            suggestedImageModel: view.suggestedImageModel,
+            suggestedVideoModel: view.suggestedVideoModel,
+            suggestedChatModel: view.suggestedChatModel,
+            message: view.message,
+          })
+        } catch (cause) {
+          return error(cause instanceof Error ? cause.message : String(cause), 502)
+        }
+      }
       const { default: fetchBackendModels } = await import('../../imagegen/fetchModels')
       try {
         // When the client is editing a saved backend it only has the blanked

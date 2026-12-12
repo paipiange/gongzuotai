@@ -29,7 +29,7 @@ import { storedTaskOrigin } from './taskResume'
 const VIDEO_REDIRECT_URL = 'https://github.com/Merziller/dsh-video-workbench'
 
 export function StudioPage({ studio, initialCreation, resumeTask = null, initialPrompt, onResumeConsumed, onBack, onSave, onToast, onOpenSettings }: {
-  studio: Exclude<StudioId, 'graphic' | 'storybook' | 'comic' | 'gzh'>
+  studio: Exclude<StudioId, 'graphic' | 'storybook' | 'comic' | 'gzh' | 'muse'>
   initialCreation: CreationRecord | null
   resumeTask?: TaskRecord | null
   /** 打开图像工作台时的提示词预设（如从提示词库带入）。 */
@@ -66,7 +66,7 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
   const [videoAspect, setVideoAspect] = useState<'16:9' | '9:16' | '1:1'>('16:9')
   const [videoDuration, setVideoDuration] = useState(5)
   const [videoFps, setVideoFps] = useState(24)
-  const [videoEngine, setVideoEngine] = useState<'llm' | 'comfyui' | 'remotion'>('llm')
+  const [videoEngine, setVideoEngine] = useState<'llm' | 'comfyui' | 'remotion' | 'muse2api'>('llm')
   const [videoBackendId, setVideoBackendId] = useState('')
   const [videoStyleId, setVideoStyleId] = useState('')
   const [videoMultiScene, setVideoMultiScene] = useState(false)
@@ -75,6 +75,7 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
   const [videoMusic, setVideoMusic] = useState(true)
   const [videoStyleLibrary, setVideoStyleLibrary] = useState<VideoStyleLibrary>({ categories: [], styles: [] })
   const [comfyBackends, setComfyBackends] = useState<Backend[]>([])
+  const [museVideoBackends, setMuseVideoBackends] = useState<Backend[]>([])
   const [videoProgress, setVideoProgress] = useState<{ stage: string; text: string }>({ stage: 'idle', text: '' })
   const [videoResultId, setVideoResultId] = useState<string | null>(null)
   const [videoUsedFallback, setVideoUsedFallback] = useState(false)
@@ -96,7 +97,7 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
       if (state.videoAspect === '16:9' || state.videoAspect === '9:16' || state.videoAspect === '1:1') setVideoAspect(state.videoAspect)
       if (Number.isFinite(Number(state.videoDuration))) setVideoDuration(Number(state.videoDuration))
       if (Number.isFinite(Number(state.videoFps))) setVideoFps(Number(state.videoFps))
-      if (state.videoEngine === 'llm' || state.videoEngine === 'comfyui' || state.videoEngine === 'remotion') setVideoEngine(state.videoEngine)
+      if (state.videoEngine === 'llm' || state.videoEngine === 'comfyui' || state.videoEngine === 'remotion' || state.videoEngine === 'muse2api') setVideoEngine(state.videoEngine)
       if (typeof state.videoBackendId === 'string') setVideoBackendId(state.videoBackendId)
       if (typeof state.videoStyleId === 'string') setVideoStyleId(state.videoStyleId)
       if (typeof state.videoMultiScene === 'boolean') setVideoMultiScene(state.videoMultiScene)
@@ -158,17 +159,20 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
     let cancelled = false
     listBackends().then((list) => {
       if (cancelled) return
-      const text = list.filter((b) => b.kind === 'llm-text')
+      const text = list.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
       setTextBackends(text)
       if (text.length) setTextPick((prev) => {
         const gid = decodePick(prev)?.groupId
         if (text.some((b) => b.id === gid)) return prev
-        const first = backendToGroup(text[0])
+        const first = backendToGroup(text[0], 'text')
         return first.models[0] ? `${first.id}::${first.models[0]}` : ''
       })
       const comfy = list.filter((b) => b.kind === 'comfyui')
       setComfyBackends(comfy)
       if (comfy.length) setVideoBackendId((prev) => (comfy.some((b) => b.id === prev) ? prev : comfy[0].id))
+      const museVideo = list.filter((b) => b.kind === 'muse2api' && Boolean(b.muse?.capabilities.video))
+      setMuseVideoBackends(museVideo)
+      if (!comfy.length && museVideo.length) setVideoBackendId((prev) => (museVideo.some((b) => b.id === prev) ? prev : museVideo[0].id))
     }).catch(() => {
       if (!cancelled) setTextBackends([])
     })
@@ -188,7 +192,7 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
   const textModelId = decodedTextPick?.model ?? ''
 
   // 分组结构（每个文字后端一组，组内为该后端支持的模型）。
-  const textModelGroups = useMemo<ModelGroup[]>(() => textBackends.map(backendToGroup), [textBackends])
+  const textModelGroups = useMemo<ModelGroup[]>(() => textBackends.map((b) => backendToGroup(b, 'text')), [textBackends])
 
   // Debounced auto-save: once a draft has an id, persist edits silently so the
   // user never loses work. Skips video (never persisted) and avoids the toast
@@ -426,7 +430,8 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
     setVideoUsedFallback(false)
     const isComfy = videoEngine === 'comfyui'
     const isRemotion = videoEngine === 'remotion'
-    setVideoProgress({ stage: 'coding', text: isComfy ? '正在由 ComfyUI 生成视频帧序列…' : isRemotion ? '正在由 Remotion 双引擎生成视频…' : '正在由模型编写视频动画…' })
+    const isMuse = videoEngine === 'muse2api'
+    setVideoProgress({ stage: 'coding', text: isComfy ? '正在由 ComfyUI 生成视频帧序列…' : isRemotion ? '正在由 Remotion 双引擎生成视频…' : isMuse ? '正在由 Muse2API 远程生成视频…' : '正在由模型编写视频动画…' })
     try {
       const queued = await enqueueVideoGeneration({
           topic: topic.trim(),
@@ -441,9 +446,10 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
           durationSec: videoDuration,
           fps: videoFps,
           provider: currentTextBackend?.text?.provider ?? '',
-          model: textModelId || (currentTextBackend?.text?.model ?? ''),
+          // 视频引擎与文字模型无关：Muse/ComfyUI 由后端配置决定模型，服务端自动回退；仅 LLM 引擎用文字模型名。
+          model: (isComfy || isMuse) ? undefined : (textModelId || (currentTextBackend?.text?.model ?? '')),
           engine: videoEngine,
-          backendId: isComfy ? (videoBackendId || undefined) : undefined,
+          backendId: (isComfy || isMuse) ? (videoBackendId || undefined) : undefined,
           remotionStyle: isRemotion ? (videoStyleId || style || 'tech') : undefined,
           remotionQuality: isRemotion ? '1080p' : undefined,
           origin: {
@@ -688,7 +694,12 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
           <label className="pa-field"><span>内容风格</span><select value={style} onChange={(event) => setStyle(event.target.value)}><option value="">不指定（自由发挥）</option><option value="cinematic">电影感叙事</option><option value="poetic">东方诗意</option><option value="clear">清晰专业</option><option value="lively">轻松活泼</option></select></label>
           {isVideo && (
             <>
-              <label className="pa-field"><span>生成引擎</span><select value={videoEngine} onChange={(event) => setVideoEngine(event.target.value as 'llm' | 'comfyui' | 'remotion')}><option value="remotion">Remotion 双引擎（3D + 节拍卡点）</option><option value="llm">模型写动画（LLM → 逐帧渲染）</option><option value="comfyui">ComfyUI 出帧（本机/远程模型）</option></select></label>
+              <label className="pa-field"><span>生成引擎</span><select value={videoEngine} onChange={(event) => {
+                const next = event.target.value as 'llm' | 'comfyui' | 'remotion' | 'muse2api'
+                setVideoEngine(next)
+                if (next === 'comfyui' && !comfyBackends.some((b) => b.id === videoBackendId)) setVideoBackendId(comfyBackends[0]?.id ?? '')
+                if (next === 'muse2api' && !museVideoBackends.some((b) => b.id === videoBackendId)) setVideoBackendId(museVideoBackends[0]?.id ?? '')
+              }}><option value="remotion">Remotion 双引擎（3D + 节拍卡点）</option><option value="llm">模型写动画（LLM → 逐帧渲染）</option><option value="comfyui">ComfyUI 出帧（本机/远程模型）</option><option value="muse2api">Muse2API 远程（图生/文生视频）</option></select></label>
               {videoEngine === 'comfyui' && (
                 <label className="pa-field"><span>ComfyUI 后端</span><select value={videoBackendId} onChange={(event) => setVideoBackendId(event.target.value)}>
                   {comfyBackends.length === 0 && <option value="">（未配置，去「设置中心 → 后端管理」添加 ComfyUI）</option>}
@@ -697,7 +708,15 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
                   ))}
                 </select></label>
               )}
-              {videoEngine !== 'comfyui' && videoStyleLibrary.styles.length > 0 && (
+              {videoEngine === 'muse2api' && (
+                <label className="pa-field"><span>Muse2API 后端</span><select value={videoBackendId} onChange={(event) => setVideoBackendId(event.target.value)}>
+                  {museVideoBackends.length === 0 && <option value="">（未配置，去「设置中心 → 后端管理」添加 Muse2API 后端）</option>}
+                  {museVideoBackends.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}{b.muse?.baseUrl ? ` · ${b.muse.baseUrl}` : ''}{b.muse?.videoModel ? ` · ${b.muse.videoModel}` : ''}</option>
+                  ))}
+                </select></label>
+              )}
+              {videoEngine !== 'comfyui' && videoEngine !== 'muse2api' && videoStyleLibrary.styles.length > 0 && (
                 <label className="pa-field"><span>影片风格</span><select value={videoStyleId} onChange={(event) => setVideoStyleId(event.target.value)}>
                   <option value="">不指定（自由发挥）</option>
                   {videoStyleLibrary.categories.map((cat) => {
@@ -763,12 +782,12 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
               <div className="pa-video-result">
                 <video controls autoPlay src={assetUrl(videoResultId)} style={{ width: '100%', maxHeight: 420, borderRadius: 12, background: '#000' }} />
                 <div className="pa-video-result__meta">
-                  <span>{videoUsedFallback ? '已使用内置动画模板（模型未产出可用代码）' : '由模型编写动画生成'}</span>
+                  <span>{videoEngine === 'muse2api' ? '由 Muse2API 远程生成' : videoUsedFallback ? '已使用内置动画模板（模型未产出可用代码）' : '由模型编写动画生成'}</span>
                   <a className="pa-link-button" href={assetUrl(videoResultId)} download="paipiange-video.mp4">下载 MP4</a>
                 </div>
               </div>
             ) : generating ? (
-              <div className="pa-studio-canvas__empty"><Sparkle aria-hidden="true" size={40} weight="duotone" /><strong>{videoProgress.text || '正在生成视频…'}</strong><p>{videoEngine === 'comfyui' ? 'ComfyUI 出帧序列 → FFmpeg 合成，请稍候。' : videoEngine === 'remotion' ? 'Remotion 双引擎（3D / 节拍卡点 / 多 TTS）本地出片，请稍候。' : '模型编写动画 → 本机逐帧渲染 → FFmpeg 合成，请稍候。'}</p></div>
+              <div className="pa-studio-canvas__empty"><Sparkle aria-hidden="true" size={40} weight="duotone" /><strong>{videoProgress.text || '正在生成视频…'}</strong><p>{videoEngine === 'comfyui' ? 'ComfyUI 出帧序列 → FFmpeg 合成，请稍候。' : videoEngine === 'remotion' ? 'Remotion 双引擎（3D / 节拍卡点 / 多 TTS）本地出片，请稍候。' : videoEngine === 'muse2api' ? 'Muse2API 远程生成 → 下载成片入库，请稍候。' : '模型编写动画 → 本机逐帧渲染 → FFmpeg 合成，请稍候。'}</p></div>
             ) : (
               <div className="pa-studio-canvas__empty"><VideoCamera aria-hidden="true" size={40} weight="duotone" /><strong>本地视频生成已就绪</strong><p>在左侧填写主题，选择生成引擎（模型写动画 / ComfyUI 出帧 / Remotion 双引擎），点击「开始生成视频」。</p></div>
             )

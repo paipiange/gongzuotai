@@ -180,7 +180,7 @@ async function setupP2Harness(options?: { llmResponder?: (userJson: string) => s
   })
   books.saveCharacter(book.id, books.getBook(book.id)!.revision, { referenceAssetId: refAsset.id })
   const locked = books.lockCharacter(book.id, books.getBook(book.id)!.revision, refAsset.id)
-  service.consent(locked.id, locked.revision, { guardian: true, text: true, image: false, photo: false })
+  service.consent(locked.id, locked.revision, { guardian: true, text: true, image: false, photo: false, remote: false })
 
   const planTaskId = books.transaction(() => {
     const target = books.reserveTarget(locked.id, 'plan')

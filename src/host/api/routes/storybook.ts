@@ -95,7 +95,7 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
     return storybooks.list(limit, offset, query, sortRaw as StorybookSort, includeDeleted)
   })
   route('create', 'POST', (body) => {
-    let initialConsent: { guardian: boolean; text: boolean; image: boolean; photo: boolean } | undefined
+    let initialConsent: { guardian: boolean; text: boolean; image: boolean; photo: boolean; remote: boolean } | undefined
     if (body.consent !== undefined) {
       const c = object(body.consent)
       initialConsent = {
@@ -103,6 +103,7 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
         text: boolean(c, 'text'),
         image: boolean(c, 'image'),
         photo: boolean(c, 'photo'),
+        remote: boolean(c, 'remote'),
       }
     }
     return storybooks.create(body.settings, initialConsent)
@@ -114,7 +115,7 @@ export function registerStorybookRoutes({ storybooks }: ApiDeps, register: Regis
   })
   route('update', 'PATCH', (body) => storybooks.update(id(body), integer(body, 'expectedRevision'), body.settings))
   route('consent', 'POST', (body) => storybooks.consent(id(body), integer(body, 'expectedRevision'), {
-    guardian: boolean(body, 'guardian'), text: boolean(body, 'text'), image: boolean(body, 'image'), photo: boolean(body, 'photo'),
+    guardian: boolean(body, 'guardian'), text: boolean(body, 'text'), image: boolean(body, 'image'), photo: boolean(body, 'photo'), remote: boolean(body, 'remote'),
   }))
   route('upload', 'POST', (body) => {
     if (body.purpose !== 'source' && body.purpose !== 'reference') throw new StorybookError('素材用途无效')

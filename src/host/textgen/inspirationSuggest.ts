@@ -71,14 +71,24 @@ export async function suggestInspirationsDirect(
   const system = '你是专业的内容策划师，擅长为中文新媒体创作者推荐可落地执行的选题。'
   const user = [
     `请为用户推荐 ${count} 个可执行的创作选题。${historyNote}`,
-    '严格按以下 JSON 数组格式返回，不要输出任何多余文字、解释或 Markdown 代码块标记：',
+    '只输出一个 JSON 数组，不要 Markdown 代码块、不要任何解释文字。每个元素为：',
     '[',
-    '  {"title":"选题标题","description":"一句话说明选题价值与受众","promptTemplate":"可直接用于生成该内容的提示词","category":"文章创作|营销文案|小红书笔记|图片生成","tags":["标签1","标签2"]}',
+    '  {"title":"下班后一小时自我提升","description":"给上班族可立即执行的自律方法","promptTemplate":"写一篇关于下班后一小时自我提升的文章","category":"文章创作","tags":["自律","成长"]}',
     ']',
+    '字段规则：title 不超过12字；description 不超过20字；promptTemplate 只是一段普通文字，绝不能包含 JSON、方括号或引号；category 只能从「文章创作|营销文案|小红书笔记|图片生成」中选。',
+    '输出前自查：JSON 必须完整闭合，字符串内不得出现未转义的引号。',
   ].join('\n')
 
   const result = await generateTextWithPromptDirect(config, { system, user })
-  return parseSuggestions(result.text)
+  const parsed = parseSuggestions(result.text)
+  if (parsed.length) return parsed
+
+  // 模型输出 JSON 断裂时，让它依据原输出自修复一次，避免直接返回空选题
+  const repair = await generateTextWithPromptDirect(config, {
+    system,
+    user: `你刚才的输出不是合法 JSON，无法解析。请把下面的内容改写为一个合法的 JSON 数组，保留其中所有选题条目，其余文字全部丢弃：\n\n${result.text.slice(0, 4000)}`,
+  })
+  return parseSuggestions(repair.text)
 }
 
 /** Parse the model's JSON array, tolerating fenced code blocks and stray text. */

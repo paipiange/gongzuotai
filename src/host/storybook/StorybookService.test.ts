@@ -54,7 +54,7 @@ async function setup(options: { direct?: boolean; pageCount?: number; invalidPla
   queue.start()
   let book = service.create({ ...defaultStorybookSettings, protagonistName: '小星', description: '短发、黄色上衣、蓝色长裤的虚构人物', requestedPages: options.pageCount ?? 12, textBackendId: textBackend.id, textModel: 'test-text', imageBackendId: imageBackend.id, imageModel: 'test-image' })
   const id = book.id
-  book = service.consent(id, book.revision, { guardian: false, text: true, image: true, photo: false })
+  book = service.consent(id, book.revision, { guardian: false, text: true, image: true, photo: false, remote: false })
   const finish = async (ids: string[]) => eventually(() => ids.every((taskId) => ['success', 'failed', 'cancelled'].includes(tasks.getById(taskId)?.status ?? '')))
   const character = service.generateCharacter(id, book.revision, 'character-1')
   await finish(character.taskIds)
@@ -154,7 +154,7 @@ describe('storybook service with explicitly mocked model providers', () => {
     x.service.unlock(x.id, x.service.book(x.id).revision)
     const source = x.assets.save({ kind: 'image', name: 'synthetic-source.png', mimeType: 'image/png', data: PNG, privateBookId: x.id, privatePurpose: 'source' })
     x.books.saveCharacter(x.id, x.service.book(x.id).revision, { sourceAssetId: source.id })
-    x.service.consent(x.id, x.service.book(x.id).revision, { guardian: true, text: true, image: true, photo: true })
+    x.service.consent(x.id, x.service.book(x.id).revision, { guardian: true, text: true, image: true, photo: true, remote: false })
     let release!: () => void
     x.image.mockImplementationOnce(async () => {
       await new Promise<void>((resolve) => { release = resolve })
@@ -217,7 +217,7 @@ describe('storybook service with explicitly mocked model providers', () => {
     expect(() => x.service.readAsset(other.id, reference)).toThrow()
     expect(() => x.service.plan(x.id, x.book.revision, 'p', false)).not.toThrow()
     const current = x.service.book(x.id)
-    x.service.consent(x.id, current.revision, { guardian: false, text: false, image: false, photo: false })
+    x.service.consent(x.id, current.revision, { guardian: false, text: false, image: false, photo: false, remote: false })
     expect(() => x.service.generateCharacter(x.id, x.service.book(x.id).revision, 'denied')).toThrow()
     expect(() => x.service.upload(other.id, other.revision, 'source', `data:image/png;base64,${PNG.toString('base64')}`, false)).toThrow('授权')
   })

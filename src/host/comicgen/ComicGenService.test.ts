@@ -188,6 +188,59 @@ describe('Comic Studio Host Integration (real temp SQLite + explicit mock provid
     }
   })
 
+  it('recognizes a Muse2API backend as a valid online image backend and as a text backend', async () => {
+    const h = await createTestHarness()
+    try {
+      const muse = h.settings.createBackend({
+        name: '本机 Muse2API',
+        kind: 'muse2api',
+        muse: {
+          baseUrl: 'http://127.0.0.1:18610',
+          apiKey: 'm2a-test',
+          imageModel: 'muse-image',
+          videoModel: 'muse-video',
+          chatModel: 'muse-spark',
+          capabilities: { image: true, video: true, chat: true },
+          concurrency: 1,
+          requestTimeoutMs: 30_000,
+          imageDeadlineMs: 600_000,
+          videoDeadlineMs: 1_200_000,
+        },
+      })
+
+      const img = await h.comics.getCapabilities({ imageBackendId: muse.id })
+      expect(img.capabilities.textToImage).toBe(true)
+      expect(img.capabilities.imageToImage).toBe(true)
+      expect(img.recommendedEngine).toBe('online')
+
+      // Muse 聊天模型可作为文字后端（无视觉能力）
+      const txt = await h.comics.getCapabilities({ textBackendId: muse.id })
+      expect(txt.capabilities.text).toBe(true)
+      expect(txt.capabilities.vision).toBe(false)
+
+      // 图片能力关闭 / 未填 API Key 的 Muse 后端不算可用图片后端
+      const disabled = h.settings.createBackend({
+        name: 'Muse 只聊',
+        kind: 'muse2api',
+        muse: {
+          baseUrl: 'http://127.0.0.1:18610',
+          imageModel: 'muse-image',
+          chatModel: 'muse-spark',
+          capabilities: { image: false, video: false, chat: true },
+          concurrency: 1,
+          requestTimeoutMs: 30_000,
+          imageDeadlineMs: 600_000,
+          videoDeadlineMs: 1_200_000,
+        },
+      })
+      const disabledCaps = await h.comics.getCapabilities({ imageBackendId: disabled.id })
+      expect(disabledCaps.capabilities.textToImage).toBe(false)
+    } finally {
+      h.queue.stop()
+      h.storage.close()
+    }
+  })
+
   it('runs enqueue (idempotent) -> storyboard -> panels -> edit text without regen -> regen preserving history -> ZIP export -> delete cleanup', async () => {
     const h = await createTestHarness({ failOnAttempt: 4 })
     try {

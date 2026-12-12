@@ -9,7 +9,7 @@ import { stepLightboxIndex } from './StorybookLightbox'
 // Synthetic unit-test records only; no generated content or real personal data.
 function fixture(): StorybookDetail {
   return {
-    book: { id: 'book-a', title: '', settings: { ...defaultStorybookSettings, textBackendId: 'text-test', textModel: 'test', imageBackendId: 'image-test', imageModel: 'test' }, consent: { guardian: true, text: true, image: true, photo: false, textConfigKey: 'test', imageConfigKey: 'test' }, storyBible: null, revision: 1, planRevision: 1, desiredPlanVersion: 1, confirmedPlanRevision: 1, createdAt: '', updatedAt: '', deletedAt: null },
+    book: { id: 'book-a', title: '', settings: { ...defaultStorybookSettings, textBackendId: 'text-test', textModel: 'test', imageBackendId: 'image-test', imageModel: 'test' }, consent: { guardian: true, text: true, image: true, photo: false, remote: false, remoteConfigKey: '', textConfigKey: 'test', imageConfigKey: 'test' }, storyBible: null, revision: 1, planRevision: 1, desiredPlanVersion: 1, confirmedPlanRevision: 1, createdAt: '', updatedAt: '', deletedAt: null },
     character: { id: 'character-a', bookId: 'book-a', description: '', sourceAssetId: null, referenceAssetId: 'reference-a', referenceVersion: 1, desiredVersion: 1, lockedAt: 'test' },
     pages: [], tasks: [], progress: { total: 0, success: 0, failed: 0, active: 0, stale: 0 }, imageCapability: { supported: true, verified: true, reason: '' }, derivedStatus: 'editing',
   }

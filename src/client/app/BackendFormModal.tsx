@@ -1,6 +1,6 @@
 import { Eye, EyeSlash, FloppyDisk, Lightning, ListMagnifyingGlass, X } from '@phosphor-icons/react'
 import { FormEvent, useState } from 'react'
-import { createBackend, fetchBackendModels, testBackend, updateBackend, type BackendKind, type TtsLanguageScope, type TtsProtocol } from './hostClient'
+import { createBackend, fetchBackendModels, fetchMuseModels, testBackend, updateBackend, type BackendKind, type TtsLanguageScope, type TtsProtocol } from './hostClient'
 import { buildBackendPayload, buildTestInput, isPoolBaseUrl, type BackendForm, type Toast } from './backendMeta'
 import { ModelSuggestions } from './ModelSuggestions'
 
@@ -23,6 +23,8 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
   const [fetchingModels, setFetchingModels] = useState(false)
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [modelFilter, setModelFilter] = useState('')
+  const [fetchingMuseModels, setFetchingMuseModels] = useState(false)
+  const [museModelOptions, setMuseModelOptions] = useState<{ image: string[]; video: string[]; chat: string[] }>({ image: [], video: [], chat: [] })
 
   const handleFormTest = async () => {
     const input = buildTestInput(editing, editingId)
@@ -91,6 +93,35 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
   const filteredModelOptions = modelFilter.trim()
     ? modelOptions.filter((m) => m.toLowerCase().includes(modelFilter.trim().toLowerCase()))
     : modelOptions
+
+  /** 探测 Muse2API 服务（仅 GET /models，不发生成请求），拉回三类模型清单并自动补填建议模型。 */
+  const handleFetchMuseModels = async () => {
+    const baseUrl = editing.museBaseUrl.trim().replace(/\/+$/, '')
+    if (!baseUrl) {
+      onToast('请先填写 Muse2API 服务地址（Base URL），才能拉取模型清单', 'warning')
+      return
+    }
+    setFetchingMuseModels(true)
+    try {
+      const result = await fetchMuseModels({ backendId: editingId ?? undefined, baseUrl, apiKey: editing.museApiKey.trim() || undefined })
+      if (result.ok) {
+        setMuseModelOptions({ image: result.imageModels, video: result.videoModels, chat: result.chatModels })
+        setEditing((prev) => ({
+          ...prev,
+          museImageModel: prev.museImageModel.trim() || result.suggestedImageModel || prev.museImageModel,
+          museVideoModel: prev.museVideoModel.trim() || result.suggestedVideoModel || prev.museVideoModel,
+          museChatModel: prev.museChatModel.trim() || result.suggestedChatModel || prev.museChatModel,
+        }))
+        onToast('已获取 Muse2API 模型清单', 'success')
+      } else {
+        onToast(result.message ?? '拉取模型清单失败', 'warning')
+      }
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : '拉取模型清单失败', 'warning')
+    } finally {
+      setFetchingMuseModels(false)
+    }
+  }
 
   const toggleModel = (target: 'llm-image' | 'llm-text', model: string) => {
     const list = target === 'llm-image' ? editing.llmModels : editing.textModels
@@ -162,6 +193,15 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
           return
         }
       }
+    } else if (kind === 'muse2api') {
+      if (!editing.museBaseUrl.trim()) {
+        onToast('请填写 Muse2API 服务地址（Base URL）', 'warning')
+        return
+      }
+      if (!editing.museCapImage && !editing.museCapVideo && !editing.museCapChat) {
+        onToast('Muse2API 后端至少需要启用一种能力（图片/视频/对话）', 'warning')
+        return
+      }
     } else {
       if (!editing.server.trim()) {
         onToast('请填写 ComfyUI 服务地址', 'warning')
@@ -211,6 +251,7 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
               <option value="llm-image">图片 API（OpenAI 兼容）</option>
               <option value="comfyui">本机 ComfyUI</option>
               <option value="tts">语音 TTS（OpenAI 兼容 / 自定义 HTTP）</option>
+              <option value="muse2api">Muse2API 远程（生图 / 生视频 / 对话）</option>
             </select>
           </label>
 
@@ -403,6 +444,101 @@ export function BackendFormModal({ initial, editingId, onClose, onSaved, onToast
               )}
               <div className="pa-backend-form__pool-hint">
                 127.0.0.1 / localhost 自动识别为本机离线语音；公网地址在童话书朗读时仍会要求确认远程授权。
+              </div>
+            </>
+          )}
+
+          {editing.kind === 'muse2api' && (
+            <>
+              <label className="pa-field pa-field--full">
+                <span>服务地址（Base URL）<b aria-hidden="true">*</b></span>
+                <input type="url" placeholder="https://muse.example.com/v1" value={editing.museBaseUrl} onChange={(e) => setEditing({ ...editing, museBaseUrl: e.target.value })} />
+              </label>
+              <label className="pa-field pa-field--full">
+                <span>API Key{editingId ? '（已由本机安全保存，留空保持不变）' : '（部分服务免鉴权可留空）'}</span>
+                <span className="pa-input-with-toggle">
+                  <input type={showApiKey ? 'text' : 'password'} autoComplete="off" placeholder={editingId ? '••••••••（留空保留原密钥）' : 'sk-...'} value={editing.museApiKey} onChange={(e) => setEditing({ ...editing, museApiKey: e.target.value })} />
+                  <button type="button" className="pa-icon-button" title={showApiKey ? '隐藏' : '显示'} onClick={() => setShowApiKey((v) => !v)}>
+                    {showApiKey ? <EyeSlash aria-hidden="true" size={17} /> : <Eye aria-hidden="true" size={17} />}
+                  </button>
+                </span>
+              </label>
+              <div className="pa-backend-form__test">
+                <button type="button" className="pa-secondary-button" disabled={fetchingMuseModels} onClick={handleFetchMuseModels}>
+                  <ListMagnifyingGlass aria-hidden="true" size={16} /> {fetchingMuseModels ? '探测中…' : '探测服务 / 拉取模型清单'}
+                </button>
+              </div>
+              <div className="pa-imagegen-settings__divider">能力开关（至少启用一项）</div>
+              <div className="pa-backend-form__caps">
+                <label><input type="checkbox" checked={editing.museCapImage} onChange={(e) => setEditing({ ...editing, museCapImage: e.target.checked })} /> 图片生成</label>
+                <label><input type="checkbox" checked={editing.museCapVideo} onChange={(e) => setEditing({ ...editing, museCapVideo: e.target.checked })} /> 视频生成</label>
+                <label><input type="checkbox" checked={editing.museCapChat} onChange={(e) => setEditing({ ...editing, museCapChat: e.target.checked })} /> 文字对话</label>
+              </div>
+              {editing.museCapImage && (
+                <label className="pa-field pa-field--full">
+                  <span>图片模型（可留空用服务端默认）</span>
+                  {museModelOptions.image.length > 0 ? (
+                    <select value={editing.museImageModel} onChange={(e) => setEditing({ ...editing, museImageModel: e.target.value })}>
+                      <option value="">（服务端默认）</option>
+                      {editing.museImageModel && !museModelOptions.image.includes(editing.museImageModel) && <option value={editing.museImageModel}>{editing.museImageModel}</option>}
+                      {museModelOptions.image.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  ) : (
+                    <input type="text" placeholder="先探测服务拉取清单，或手动填写图片模型名" value={editing.museImageModel} onChange={(e) => setEditing({ ...editing, museImageModel: e.target.value })} />
+                  )}
+                </label>
+              )}
+              {editing.museCapVideo && (
+                <label className="pa-field pa-field--full">
+                  <span>视频模型（可留空用服务端默认）</span>
+                  {museModelOptions.video.length > 0 ? (
+                    <select value={editing.museVideoModel} onChange={(e) => setEditing({ ...editing, museVideoModel: e.target.value })}>
+                      <option value="">（服务端默认）</option>
+                      {editing.museVideoModel && !museModelOptions.video.includes(editing.museVideoModel) && <option value={editing.museVideoModel}>{editing.museVideoModel}</option>}
+                      {museModelOptions.video.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  ) : (
+                    <input type="text" placeholder="先探测服务拉取清单，或手动填写视频模型名" value={editing.museVideoModel} onChange={(e) => setEditing({ ...editing, museVideoModel: e.target.value })} />
+                  )}
+                </label>
+              )}
+              {editing.museCapChat && (
+                <label className="pa-field pa-field--full">
+                  <span>对话模型（可留空用服务端默认）</span>
+                  {museModelOptions.chat.length > 0 ? (
+                    <select value={editing.museChatModel} onChange={(e) => setEditing({ ...editing, museChatModel: e.target.value })}>
+                      <option value="">（服务端默认）</option>
+                      {editing.museChatModel && !museModelOptions.chat.includes(editing.museChatModel) && <option value={editing.museChatModel}>{editing.museChatModel}</option>}
+                      {museModelOptions.chat.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  ) : (
+                    <input type="text" placeholder="先探测服务拉取清单，或手动填写对话模型名" value={editing.museChatModel} onChange={(e) => setEditing({ ...editing, museChatModel: e.target.value })} />
+                  )}
+                </label>
+              )}
+              <div className="pa-imagegen-settings__divider">高级参数（保持默认即可）</div>
+              <div className="pa-backend-form__row">
+                <label className="pa-field">
+                  <span>并发数（1-8）</span>
+                  <input type="number" min={1} max={8} step={1} value={editing.museConcurrency} onChange={(e) => setEditing({ ...editing, museConcurrency: Number(e.target.value) })} />
+                </label>
+                <label className="pa-field">
+                  <span>单请求超时（毫秒）</span>
+                  <input type="number" min={1000} max={300000} step={1000} value={editing.museRequestTimeoutMs} onChange={(e) => setEditing({ ...editing, museRequestTimeoutMs: Number(e.target.value) })} />
+                </label>
+              </div>
+              <div className="pa-backend-form__row">
+                <label className="pa-field">
+                  <span>图片任务时限（毫秒）</span>
+                  <input type="number" min={60000} step={60000} value={editing.museImageDeadlineMs} onChange={(e) => setEditing({ ...editing, museImageDeadlineMs: Number(e.target.value) })} />
+                </label>
+                <label className="pa-field">
+                  <span>视频任务时限（毫秒）</span>
+                  <input type="number" min={60000} step={60000} value={editing.museVideoDeadlineMs} onChange={(e) => setEditing({ ...editing, museVideoDeadlineMs: Number(e.target.value) })} />
+                </label>
+              </div>
+              <div className="pa-backend-form__pool-hint">
+                Muse2API 远程任务由服务端排队生成：密钥仅保存在本机并只在生成时向该服务发送；素材与提示词会发送到所配置的 Muse 服务，请使用可信服务。
               </div>
             </>
           )}

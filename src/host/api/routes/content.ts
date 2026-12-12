@@ -100,29 +100,35 @@ export function registerContentRoutes(deps: ApiDeps, register: RegisterRoute) {
   })
 
   register('/api/paipiange.inspiration.suggest', ['POST'], async (request) => {
-      if (!llm || typeof llm.prepareCall !== 'function') return error('Harness 文本模型服务未就绪', 503)
       const body = await request.json().catch(() => null) as { topics?: string[]; count?: number } | null
       if (!body) return error('请求体无效')
       const topics = Array.isArray(body.topics) ? body.topics.filter((t): t is string => typeof t === 'string').slice(0, 20) : []
       const count = Math.min(Math.max(body.count ?? 3, 1), 6)
-      const { suggestInspirations, suggestInspirationsDirect } = await import('../../textgen/inspirationSuggest')
+      const { suggestInspirationsDirect } = await import('../../textgen/inspirationSuggest')
       try {
-        // 选题推荐优先复用用户已配置的「文字后端」（llm-text 且带 baseUrl）走 OpenAI 兼容直连，
-        // 彻底绕开 Harness llm 服务的 provider/model 装配（历史默认 deepseek-official 无 adapter/凭证时，
-        // dsh 内部会抛 `Cannot read properties of undefined (reading 'provider')`）。只有没有直连后端时，
+        // 选题推荐优先复用用户已配置的「文字后端」（llm-text 且带 baseUrl，或本机 Muse2API
+        // 聊天后端）走 OpenAI 兼容直连，彻底绕开 Harness llm 服务的 provider/model 装配
+        // （历史默认 deepseek-official 无 adapter/凭证时，dsh 内部会抛
+        // `Cannot read properties of undefined (reading 'provider')`）。只有没有直连后端时，
         // 才回退到 Harness llm 服务。
         const textBackends = settings
           .listBackendsWithSecrets()
-          .filter((b) => b.kind === 'llm-text' && b.text?.baseUrl?.trim())
+          .filter((b) => (b.kind === 'llm-text' && Boolean(b.text?.baseUrl?.trim())) || (b.kind === 'muse2api' && Boolean(b.muse?.chatModel?.trim()) && b.muse?.capabilities?.chat !== false))
+        let attempted = false
         for (const backend of textBackends) {
-          const baseUrl = backend.text!.baseUrl!.trim()
-          const model = backend.text!.model?.trim()
+          const { normalizeMuseBaseUrl } = await import('../../muse/types')
+          const isMuse = backend.kind === 'muse2api'
+          const baseUrl = isMuse ? normalizeMuseBaseUrl(backend.muse!.baseUrl) : backend.text!.baseUrl!.trim()
+          const model = isMuse ? backend.muse!.chatModel!.trim() : backend.text!.model?.trim()
+          const apiKey = isMuse ? (backend.muse!.apiKey ?? '') : (backend.text!.apiKey ?? '')
           if (!model) continue
           try {
+            attempted = true
             const suggestions = await suggestInspirationsDirect(
-              { baseUrl, apiKey: backend.text!.apiKey ?? '', model },
+              { baseUrl, apiKey, model },
               { topics, count },
             )
+            if (!suggestions.length) continue
             const saved = suggestions.map((s) => inspirations.create({ title: s.title, description: s.description, promptTemplate: s.promptTemplate, category: s.category ?? 'AI 推荐', tags: s.tags }))
             return json({ inspirations: saved }, 201)
           } catch {
@@ -136,6 +142,9 @@ export function registerContentRoutes(deps: ApiDeps, register: RegisterRoute) {
         // 直接吞掉用户看到的是一堆内部报错。清空后端后这里应返回友好提示，引导用户去添加文字后端。
         if (!llm || typeof llm.prepareCall !== 'function') {
           return error('未配置任何可用的文本模型（请先在「后端管理」添加文字后端，或在 Harness 配置模型）', 503)
+        }
+        if (attempted) {
+          return error('已配置的文字后端未能生成有效选题，请稍后重试', 502)
         }
         return error('未配置可用的文字后端，请先在「设置中心 → 后端管理」添加一个文字模型后再推荐选题', 503)
       } catch (cause) {
@@ -178,6 +187,11 @@ export function registerContentRoutes(deps: ApiDeps, register: RegisterRoute) {
           directBaseUrl = backend.text.baseUrl?.trim().replace(/\/+$/, '') || ''
           directApiKey = backend.text.apiKey ?? ''
           if (!directModel) directModel = backend.text.model
+        } else if (backend?.kind === 'muse2api' && backend.muse?.chatModel?.trim() && backend.muse.capabilities?.chat !== false) {
+          const { normalizeMuseBaseUrl } = await import('../../muse/types')
+          directBaseUrl = normalizeMuseBaseUrl(backend.muse.baseUrl)
+          directApiKey = backend.muse.apiKey ?? ''
+          if (!directModel) directModel = backend.muse.chatModel.trim()
         }
       }
 

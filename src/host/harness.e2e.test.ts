@@ -236,4 +236,69 @@ describe('DeepSeek Harness plugin end-to-end', () => {
     const tasks = await api<{ tasks: Array<{ id: string }> }>(base, '.tasks')
     expect(tasks.data.tasks.map((task) => task.id)).toEqual(expect.arrayContaining([completedRequest.data.task.id, restartId]))
   })
+
+  it('routes graphic storyboard text through a configured Muse2API backend', async () => {
+    const dataRoot = join(tmpdir(), `paipiange-muse-storyboard-e2e-${randomUUID()}`)
+    roots.push(dataRoot)
+    const museHits: Array<{ path: string; auth: string | null; model: unknown }> = []
+    const museServer = createServer((req, res) => {
+      let raw = ''
+      req.on('data', (chunk) => { raw += chunk })
+      req.on('end', () => {
+        museHits.push({
+          path: req.url ?? '',
+          auth: req.headers.authorization ?? null,
+          model: (JSON.parse(raw || '{}') as { model?: unknown }).model ?? null,
+        })
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({
+          choices: [{
+            message: { content: JSON.stringify({
+              topic: '测试话题',
+              facts: [],
+              pages: [{ page_no: 1, page_type: 'cover', title: '封面页', visual_brief: '一张封面插画' }],
+              computed: {},
+            }) },
+          }],
+        }))
+      })
+    })
+    servers.push(museServer)
+    await new Promise<void>((resolve) => museServer.listen(0, '127.0.0.1', resolve))
+    const museBase = `http://127.0.0.1:${(museServer.address() as AddressInfo).port}`
+
+    const first = createHarness({ holdRestartTask: false })
+    cleanups.push(first.cleanup)
+    await apply(first.context, { dataRoot })
+    const base = await startHarnessServer(first.routes)
+
+    const created = await api<{ backend: { id: string } }>(base, '.backend', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '本地 Muse',
+        kind: 'muse2api',
+        muse: {
+          baseUrl: museBase,
+          apiKey: 'test-key',
+          chatModel: 'muse-spark',
+          imageModel: 'muse-image',
+          capabilities: { chat: true, image: true, video: false },
+        },
+      }),
+    })
+    expect(created.status).toBe(201)
+    const backendId = created.data.backend.id
+
+    const story = await api<{ storyboard: { topic: string; pages: unknown[] } }>(base, '.storyboard', {
+      method: 'POST',
+      body: JSON.stringify({ topic: 'AI 测试', pageCount: 4, backendId }),
+    })
+    expect(story.status).toBe(200)
+    expect(story.data.storyboard.topic).toBe('测试话题')
+    expect(story.data.storyboard.pages).toHaveLength(1)
+    expect(museHits).toHaveLength(1)
+    expect(museHits[0].path).toBe('/v1/chat/completions')
+    expect(museHits[0].auth).toBe('Bearer test-key')
+    expect(museHits[0].model).toBe('muse-spark')
+  })
 })

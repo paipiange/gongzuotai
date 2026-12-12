@@ -1,5 +1,7 @@
 import { ComfyUIProvider } from './ComfyUIProvider'
 import { OpenAICompatImageProvider } from './OpenAICompatImageProvider'
+import { MuseImageProvider } from '../muse/MuseImageProvider'
+import { resolveMuseConfig } from '../muse/types'
 import type {
   Backend,
   ComfyUiConfig,
@@ -55,6 +57,13 @@ export class ImageGenService {
     if (backend.kind === 'llm-image' && backend.llm?.baseUrl && backend.llm?.apiKey && backend.llm?.model) {
       return new OpenAICompatImageProvider({ baseUrl: backend.llm.baseUrl, apiKey: backend.llm.apiKey, model: backend.llm.model })
     }
+    if (backend.kind === 'muse2api' && backend.muse) {
+      try {
+        return new MuseImageProvider(resolveMuseConfig(backend.id, backend.muse))
+      } catch {
+        return null
+      }
+    }
     return null
   }
 
@@ -88,19 +97,32 @@ export class ImageGenService {
     // A model override (from the request) rebuilds the LLM provider with the
     // chosen model, letting a backend expose a group of models. ComfyUI ignores
     // the override since its model is fixed by its config — so only llm-image
-    // backends go through the override path (otherwise buildProviderWithModel
-    // returns null and we'd wrongly report "未配置").
+    // and muse2api backends go through the override path (otherwise
+    // buildProviderWithModel returns null and we'd wrongly report "未配置").
     const backend = this.backendConfigs.get(backendId)
-    if (backend?.kind === 'llm-image' && request.model && request.model !== backend.llm?.model) {
-      impl = this.buildProviderWithModel(backendId, request.model)
+    const overrideModel =
+      backend?.kind === 'llm-image' && request.model && request.model !== backend.llm?.model
+        ? request.model
+        : backend?.kind === 'muse2api' && request.model && request.model !== backend.muse?.imageModel
+          ? request.model
+          : null
+    if (overrideModel) {
+      impl = this.buildProviderWithModel(backendId, overrideModel)
     }
     if (!impl) throw new Error(`生图后端未配置: ${backendId}`)
     return impl.generate(request, signal)
   }
 
-  /** Rebuild an llm-image provider with a different model (same baseUrl/apiKey). */
+  /** Rebuild an llm-image/muse2api provider with a different model (same baseUrl/apiKey). */
   private buildProviderWithModel(backendId: string, model: string): ImageGenProvider | null {
     const backend = this.backendConfigs.get(backendId)
+    if (backend?.kind === 'muse2api' && backend.muse) {
+      try {
+        return new MuseImageProvider(resolveMuseConfig(backendId, { ...backend.muse, imageModel: model }))
+      } catch {
+        return null
+      }
+    }
     if (backend?.kind !== 'llm-image' || !backend.llm?.baseUrl || !backend.llm?.apiKey) return null
     return new OpenAICompatImageProvider({ baseUrl: backend.llm.baseUrl, apiKey: backend.llm.apiKey, model })
   }

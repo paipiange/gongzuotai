@@ -463,6 +463,7 @@ export class SettingsRepository {
       llm: b.llm ? { baseUrl: b.llm.baseUrl, model: b.llm.model, apiKey: '', hasApiKey: Boolean(b.llm.apiKey?.trim()), ...(b.llm.models ? { models: b.llm.models } : {}) } : undefined,
       text: b.text ? { ...b.text, apiKey: '', hasApiKey: Boolean(b.text.apiKey?.trim()) } : undefined,
       tts: b.tts ? { ...b.tts, apiKey: '', hasApiKey: Boolean(b.tts.apiKey?.trim()) } : undefined,
+      muse: b.muse ? { ...b.muse, apiKey: '', hasApiKey: Boolean(b.muse.apiKey?.trim()) } : undefined,
     }
   }
 

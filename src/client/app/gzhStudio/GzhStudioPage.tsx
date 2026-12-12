@@ -507,7 +507,7 @@ export function GzhStudioPage({
     return () => window.clearInterval(timer)
   }, [hostConnected, statusFilter])
 
-  const textBackends = backends.filter((b) => b.kind === 'llm-text')
+  const textBackends = backends.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
   const filtered = projects.filter((p) => {
     if (!query.trim()) return true
     const q = query.trim().toLowerCase()

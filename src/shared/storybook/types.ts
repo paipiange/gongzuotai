@@ -32,6 +32,9 @@ export interface StorybookConsent {
   text: boolean
   image: boolean
   photo: boolean
+  /** 明确授权将角色设定与角色图发送到 Muse 远程服务（仅 muse2api 图片后端需要）。 */
+  remote: boolean
+  remoteConfigKey: string
   textConfigKey: string
   imageConfigKey: string
 }
