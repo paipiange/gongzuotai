@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChartBar,
   ClockCounterClockwise,
+  CloudArrowUp,
   Fire,
   FolderOpen,
   Gift,
@@ -27,6 +28,7 @@ export type PageId =
   | 'storybook'
   | 'comic'
   | 'gzh'
+  | 'muse'
   | 'templates'
   | 'assets'
   | 'analytics'
@@ -38,7 +40,7 @@ export type PageId =
   | 'about'
   | 'settings'
 
-export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'storybook' | 'comic' | 'gzh'
+export type StudioId = 'article' | 'image' | 'video' | 'headline' | 'marketing' | 'xiaohongshu' | 'graphic' | 'storybook' | 'comic' | 'gzh' | 'muse'
 
 export type IconComponent = ComponentType<{
   size?: number | string
@@ -97,6 +99,7 @@ export interface QuickAction {
 export const navigation: NavItem[] = [
   { id: 'home', label: '首页', icon: House, group: 'create' },
   { id: 'create', label: 'AI 创作', icon: Sparkle, group: 'create' },
+  { id: 'muse', label: 'Muse 创作', icon: CloudArrowUp, group: 'create' },
   { id: 'comic', label: '手绘漫画', icon: Palette, group: 'create' },
   { id: 'storybook', label: '专属童话书', icon: BookOpen, group: 'create' },
   { id: 'gzh', label: '公众号工坊', icon: Newspaper, group: 'create' },
@@ -122,6 +125,14 @@ export const quickActions: QuickAction[] = [
     icon: Palette,
     category: '热门推荐',
     art: 'blossom',
+  },
+  {
+    id: 'muse',
+    title: 'Muse 创作中心',
+    description: 'Muse2API 远程生图与生视频：参考图、比例、时长与 Muse 对话',
+    icon: CloudArrowUp,
+    category: '热门推荐',
+    art: 'night',
   },
   {
     id: 'storybook',
@@ -218,6 +229,7 @@ export const pageMeta: Record<PageId, { title: string; description: string }> = 
   storybook: { title: '专属童话书', description: '角色确认、故事分镜与逐页插画' },
   comic: { title: '手绘漫画', description: '把文字、图片、图文一键变成中文漫画与发布文案' },
   gzh: { title: '公众号创作工坊', description: '从选题到排版质检的公众号长文一站式创作' },
+  muse: { title: 'Muse 创作', description: 'Muse2API 远程文生图、图生图、文生视频、图生视频与对话' },
   templates: { title: '模板中心', description: '选用创作模板，按字段快速生成内容' },
   assets: { title: '素材库', description: '统一管理图片、文字、提示词与文件' },
   analytics: { title: '数据分析', description: '查看本地创作趋势与类型分布' },
