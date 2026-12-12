@@ -478,6 +478,15 @@ export function MuseStudioPage({ resumeTask, onResumeConsumed, onOpenSettings, o
   }
 
   const videoResultId = !imageMode && task?.status === 'success' ? String(task.result.assetId ?? '') : ''
+  const videoMeta = !imageMode && task?.status === 'success'
+    ? task.result as { width?: number; height?: number; durationSec?: number; fps?: number }
+    : null
+  const requestedDurationSec = (() => {
+    if (!task) return null
+    const state = storedTaskOrigin(task)?.state as { durationSec?: number } | undefined
+    const value = Number(state?.durationSec)
+    return Number.isFinite(value) && value >= 1 ? Math.round(value) : null
+  })()
   const imageResults = imageMode && task?.status === 'success'
     ? (Array.isArray(task.result.images) ? task.result.images as Array<{ id: string; mimeType: string; sizeBytes: number }> : [])
     : []
@@ -729,6 +738,12 @@ export function MuseStudioPage({ resumeTask, onResumeConsumed, onOpenSettings, o
                   {typeof museProgress.elapsedMs === 'number' ? ` · 已耗时 ${formatDuration(museProgress.elapsedMs)}` : ''}
                 </p>
               )}
+              {task.status === 'running' && museProgress && typeof museProgress.elapsedMs === 'number' && museProgress.elapsedMs > 180_000 && (
+                <p className="pa-muse__hint pa-muse__hint--warn" role="status">
+                  已生成 {formatDuration(museProgress.elapsedMs)} 仍无结果。Muse 服务端兜底超时约 10 分钟，超时任务会判定失败；
+                  超过 10 分钟未完成时建议取消，换个提示词或参数重试。
+                </p>
+              )}
               {countProgress && (
                 <p className="pa-muse__hint">
                   完成 {String(countProgress.completed ?? 0)}/{String(countProgress.total ?? 1)}
@@ -747,7 +762,17 @@ export function MuseStudioPage({ resumeTask, onResumeConsumed, onOpenSettings, o
                     <a className="pa-btn" href={assetUrl(videoResultId)} download> <DownloadSimple aria-hidden="true" size={16} /> 下载视频</a>
                     <button type="button" className="pa-btn" onClick={() => { setTask(null); setSubmitError(null) }}><ArrowsClockwise aria-hidden="true" size={16} /> 重新生成</button>
                   </div>
-                  <p className="pa-muse__hint">成片已自动入库素材库。</p>
+                  <p className="pa-muse__hint">
+                    成片已自动入库素材库
+                    {videoMeta?.width ? ` · ${videoMeta.width}×${videoMeta.height}` : ''}
+                    {videoMeta?.fps ? ` · ${videoMeta.fps} fps` : ''}
+                    {typeof videoMeta?.durationSec === 'number' ? ` · 实际时长 ${Math.round(videoMeta.durationSec)} 秒` : ''}
+                  </p>
+                  {typeof videoMeta?.durationSec === 'number' && requestedDurationSec !== null && Math.round(videoMeta.durationSec) !== requestedDurationSec && (
+                    <p className="pa-muse__hint pa-muse__hint--warn" role="status">
+                      请求时长 {requestedDurationSec} 秒，实际成片 {Math.round(videoMeta.durationSec)} 秒。Muse 服务按其模型能力出片，时长参数仅供参考，以实际成片为准。
+                    </p>
+                  )}
                 </div>
               )}
               {imageResults.length > 0 && (
