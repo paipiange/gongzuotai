@@ -14,6 +14,7 @@ import { storybookQueueError, type StorybookService } from '../storybook/Storybo
 import type { ComicGenService } from '../comicgen/ComicGenService'
 import type { GzhPipelineService } from '../gzh/GzhPipelineService'
 import type { MuseTaskService } from '../muse/MuseTaskService'
+import { normalizeMuseBaseUrl } from '../muse/types'
 import { aspectRatioFromRequest } from '../muse/MuseImageProvider'
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
@@ -196,19 +197,24 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
     }
 
     const backend = payload.backendId
-      ? deps.settings.listBackendsWithSecrets().find((item) => item.id === payload.backendId && item.kind === 'llm-text')
+      ? deps.settings.listBackendsWithSecrets().find((item) => item.id === payload.backendId && (item.kind === 'llm-text' || item.kind === 'muse2api'))
       : undefined
-    const direct = backend?.text?.baseUrl?.trim()
-    const selectedModel = request.model?.trim() || backend?.text?.model?.trim() || ''
-    // 参考图 asset id → data URL（仅直连多模态后端真正发送；Harness 服务忽略）。
+    const isMuse = backend?.kind === 'muse2api'
+    let direct = backend?.text?.baseUrl?.trim() ?? ''
+    if (isMuse) {
+      try { direct = normalizeMuseBaseUrl(backend?.muse?.baseUrl ?? '') } catch { direct = '' }
+    }
+    const selectedModel = request.model?.trim() || (isMuse ? backend?.muse?.chatModel?.trim() : backend?.text?.model?.trim()) || ''
+    // 参考图 asset id → data URL（仅直连多模态后端真正发送；Muse 聊天无视觉能力，直接丢弃）。
     const imageDataUrls = (payload.referenceImages ?? [])
       .map((id) => assetToDataUrl(deps.assets, id))
       .filter((value): value is string => Boolean(value))
-    if (imageDataUrls.length) request.images = imageDataUrls
+    if (isMuse) request.images = undefined
+    if (imageDataUrls.length && !isMuse) request.images = imageDataUrls
     if (direct) {
       if (!selectedModel) throw new Error('直连文字后端缺少模型名')
       const result = await generateTextDirect(
-        { baseUrl: direct, apiKey: backend?.text?.apiKey ?? '', model: selectedModel },
+        { baseUrl: direct, apiKey: (isMuse ? backend?.muse?.apiKey : backend?.text?.apiKey) ?? '', model: selectedModel },
         { ...request, model: selectedModel },
         { signal: context.signal, onDelta },
       )

@@ -336,6 +336,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
       if (body.baseUrl?.trim() && !body.backendId) return error('后台队列不保存临时 API 凭证，请先把文字后端保存到设置中心')
       const defaults = settings.getTextGenConfig()
       const backend = body.backendId ? settings.getBackend(body.backendId) : null
+      if (backend?.kind === 'muse2api' && backend.muse?.capabilities?.chat === false) {
+        return error('该 Muse 后端未启用文字（聊天）能力', 409)
+      }
       // 参考图（data URL）转成 asset 保存，避免把巨大的 base64 塞进 task input。
       const referenceImages: string[] = []
       for (const dataUrl of (Array.isArray(body.images) ? body.images : [])) {
@@ -362,7 +365,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
         platform: body.platform,
         images: referenceImages.length ? referenceImages.map((id) => id) : undefined,
         provider: body.provider?.trim() || backend?.text?.provider?.trim() || defaults.provider,
-        model: body.model?.trim() || backend?.text?.model?.trim() || defaults.model,
+        model: body.model?.trim() || (backend?.kind === 'muse2api'
+          ? backend.muse?.chatModel?.trim() ?? ''
+          : backend?.text?.model?.trim() || defaults.model),
       }
       const payload: TextQueuePayload = {
         request: textRequest,
@@ -473,7 +478,9 @@ export function registerGenerationRoutes(deps: ApiDeps, register: RegisterRoute)
           durationSec: body.durationSec,
           fps: body.fps,
           provider: body.provider?.trim() || defaults.provider,
-          model: body.model?.trim() || defaults.model,
+          // Muse 引擎缺省 model 时由 MuseTaskService 回退到后端配置的 videoModel，
+          // 不能用 Harness 文本默认模型顶替（会把文字模型名当视频模型发给 Muse）。
+          model: engine === 'muse2api' ? body.model?.trim() || undefined : body.model?.trim() || defaults.model,
           engine,
         },
         backendId: body.backendId,
