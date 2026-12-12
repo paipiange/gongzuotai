@@ -13,6 +13,8 @@ import { isLocalHttpUrl } from '../storybook/StorybookNarrationService'
 import { storybookQueueError, type StorybookService } from '../storybook/StorybookService'
 import type { ComicGenService } from '../comicgen/ComicGenService'
 import type { GzhPipelineService } from '../gzh/GzhPipelineService'
+import type { MuseTaskService } from '../muse/MuseTaskService'
+import { aspectRatioFromRequest } from '../muse/MuseImageProvider'
 
 export interface QueuedImageRequest extends Omit<ImageGenRequest, 'image' | 'images'> {
   referenceAssetIds?: string[]
@@ -39,6 +41,8 @@ export interface VideoQueuePayload {
     engine?: VideoEngine
   }
   backendId?: string
+  /** Muse 图生视频参考素材（asset id 列表，P0 仅图片）。 */
+  referenceAssetIds?: string[]
   sourceCreationId?: string | null
 }
 
@@ -53,6 +57,8 @@ export interface GenerationHandlerDeps {
   storybooks?: StorybookService
   comics?: ComicGenService
   gzh?: GzhPipelineService
+  /** Muse2API 远程任务编排（检查点/幂等/并发）。 */
+  muse?: MuseTaskService
 }
 
 export function registerGenerationHandlers(queue: GenerationQueue, deps: GenerationHandlerDeps): GenerationQueue {
@@ -80,6 +86,7 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
     }
     const startedAt = Date.now()
     const imageGen = deps.buildImageGen()
+    const backend = payload.backendId ? deps.settings.listBackends().find((item) => item.id === payload.backendId) : undefined
     const saved: Array<{ id: string; mimeType: string; sizeBytes: number }> = []
     for (let index = 0; index < payload.requests.length; index++) {
       if (context.signal.aborted) throw new Error('已取消生成')
@@ -88,6 +95,36 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
         .map((id) => assetToDataUrl(deps.assets, id, storybook?.bookId))
         .filter((value): value is string => Boolean(value))
       if (storybook?.referenceRequired && referenceDataUrls.length !== 1) throw new QueueTaskError('必需参考图不可读，不会退化为纯文生图', 'storybook_reference_missing', false)
+      if (backend?.kind === 'muse2api') {
+        if (isStorybook) throw new QueueTaskError('童话书私有素材不会发送到远程 Muse 服务，请改用本地生图后端', 'storybook_remote_refused', false)
+        if (!deps.muse) throw new QueueTaskError('Muse 任务服务不可用', 'muse_unavailable', false)
+        const itemResult = await deps.muse.runImageItem({
+          localTaskId: task.id,
+          index,
+          backendId: payload.backendId as string,
+          prompt: queuedRequest.prompt,
+          size: aspectRatioFromRequest(queuedRequest),
+          model: queuedRequest.model,
+          referenceDataUrls,
+          sourceCreationId: payload.sourceCreationId ?? null,
+          signal: context.signal,
+          onPhase: (phase, remoteStatus, elapsedMs) => {
+            context.updateProgress({
+              muse: { itemKey: `image:${index}`, phase, remoteStatus, elapsedMs },
+              progress: { completed: index, total: payload.requests.length, paused: false },
+              elapsedMs: Date.now() - startedAt,
+            })
+          },
+        })
+        saved.push(...itemResult.assets)
+        context.updateProgress({
+          progress: { completed: index + 1, total: payload.requests.length, paused: false },
+          count: saved.length,
+          images: saved,
+          elapsedMs: Date.now() - startedAt,
+        })
+        continue
+      }
       const request: ImageGenRequest = {
         ...queuedRequest,
         ...(storybook ? { queueManagedRetry: true } : {}),
@@ -199,7 +236,52 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
     if (!payload?.request?.topic?.trim()) throw new Error('视频队列任务缺少主题')
     const startedAt = Date.now()
     const defaults = deps.settings.getTextGenConfig()
-    const engine: VideoEngine = payload.request.engine === 'comfyui' ? 'comfyui' : 'llm'
+    // Explicit dispatch: absent engine keeps the historical default 'llm';
+    // remotion/muse2api must never be misrouted through the LLM path.
+    const engine: VideoEngine = payload.request.engine === 'comfyui'
+      ? 'comfyui'
+      : payload.request.engine === 'remotion'
+        ? 'remotion'
+        : payload.request.engine === 'muse2api'
+          ? 'muse2api'
+          : 'llm'
+    if (engine === 'muse2api') {
+      if (!payload.backendId) throw new QueueTaskError('Muse 视频缺少后端配置', 'muse_backend_missing', false)
+      if (!deps.muse) throw new QueueTaskError('Muse 任务服务不可用', 'muse_unavailable', false)
+      const referenceAssetIds = (payload.referenceAssetIds ?? []).slice(0, 10)
+      const referenceDataUrls = referenceAssetIds
+        .map((id) => assetToDataUrl(deps.assets, id))
+        .filter((value): value is string => Boolean(value))
+      if (referenceAssetIds.length > 0 && referenceDataUrls.length === 0) {
+        throw new QueueTaskError('Muse 视频的参考图片不可读，请重新选择素材', 'muse_reference_missing', false)
+      }
+      const durationSec = Math.max(1, Math.min(120, Math.round(Number(payload.request.durationSec) || 5)))
+      const result = await deps.muse.runVideoItem({
+        localTaskId: task.id,
+        backendId: payload.backendId,
+        prompt: payload.request.topic,
+        durationSec,
+        size: payload.request.aspectRatio,
+        model: payload.request.model || undefined,
+        referenceDataUrls,
+        sourceCreationId: payload.sourceCreationId ?? null,
+        signal: context.signal,
+        onPhase: (phase, remoteStatus, elapsedMs) => {
+          context.updateProgress({
+            muse: { itemKey: 'video:0', phase, remoteStatus, elapsedMs },
+            elapsedMs: Date.now() - startedAt,
+          })
+        },
+      })
+      return {
+        assetId: result.assetId,
+        width: result.width,
+        height: result.height,
+        fps: result.fps,
+        durationSec: result.durationSec,
+        elapsedMs: Date.now() - startedAt,
+      }
+    }
     let provider = payload.request.provider?.trim() || defaults.provider
     let model = payload.request.model?.trim() || defaults.model
     if (engine === 'llm') {

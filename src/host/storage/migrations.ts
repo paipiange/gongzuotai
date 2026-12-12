@@ -902,6 +902,30 @@ const migrations: Migration[] = [
       db.exec('CREATE INDEX IF NOT EXISTS idx_gzh_revisions_client_req ON gzh_revisions(project_id, client_request_id)')
     },
   },
+  {
+    version: 19,
+    name: 'muse-remote-jobs',
+    sql: `
+      CREATE TABLE IF NOT EXISTS muse_remote_jobs (
+        local_task_id TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        backend_id TEXT NOT NULL,
+        endpoint_fingerprint TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        remote_task_id TEXT,
+        phase TEXT NOT NULL CHECK(phase IN
+          ('prepared','submitting','submitted','polling','downloading','saved','unknown','failed','cancelled_local')),
+        remote_status TEXT,
+        asset_id TEXT,
+        last_error_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (local_task_id, item_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_muse_remote_jobs_backend ON muse_remote_jobs(backend_id, updated_at DESC);
+    `,
+  },
 ]
 
 export const latestSchemaVersion = migrations.at(-1)?.version ?? 0

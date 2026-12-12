@@ -101,7 +101,7 @@ export interface ComfyUiConfig {
  * A user-managed generation backend. Text, image, and TTS backends are stored
  * in the same list so the user can add/edit/remove/switch them freely.
  */
-export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
+export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui' | 'tts' | 'muse2api'
 
 export type TtsProtocol = 'openai' | 'custom-http'
 export type TtsLanguageScope = 'zh-CN' | 'en-US' | 'both'
@@ -172,6 +172,40 @@ export interface Backend {
   comfyui?: ComfyUiConfig
   /** `tts` backend carries OpenAI-compatible or custom HTTP voice synthesis settings. */
   tts?: TtsBackendConfig
+  /** `muse2api` backend carries the user-authorized remote Muse2API service settings. */
+  muse?: MuseBackendConfig
   createdAt: string
   updatedAt: string
 }
+
+/**
+ * Muse2API backend config (user-deployed gateway to an authorized Muse service).
+ * The API key lives only in Host-side storage; UI projections always blank it.
+ */
+export interface MuseBackendConfig {
+  /** Normalized to http(s)://host[:port][/prefix]/v1 */
+  baseUrl: string
+  /** Secret, host-only. */
+  apiKey?: string
+  /** Non-secret indicator set on redacted projections. */
+  hasApiKey?: boolean
+  imageModel?: string
+  videoModel?: string
+  chatModel?: string
+  capabilities: { image: boolean; video: boolean; chat: boolean }
+  /** Per-backend concurrency (image + video share the budget). Default 1. */
+  concurrency: number
+  /** Per-HTTP-request timeout; not the total generation deadline. Default 30s. */
+  requestTimeoutMs: number
+  /** Total image generation deadline. Default 10min. */
+  imageDeadlineMs: number
+  /** Total video generation deadline. Default 20min. */
+  videoDeadlineMs: number
+}
+
+export const MUSE_DEFAULTS = {
+  concurrency: 1,
+  requestTimeoutMs: 30_000,
+  imageDeadlineMs: 10 * 60_000,
+  videoDeadlineMs: 20 * 60_000,
+} as const

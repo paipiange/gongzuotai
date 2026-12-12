@@ -19,8 +19,8 @@ import { generateDirectorScript, type DirectorScript } from './directorService'
 import { getStyle, styleToPrompt } from './styles'
 import { produceRemotionAiVideo, ensureEngineFonts } from './remotionEngine'
 
-/** 视频生成引擎：本地 LLM 写 HTML 动画，ComfyUI 出帧序列，或 Remotion+Three.js 双引擎。 */
-export type VideoEngine = 'llm' | 'comfyui' | 'remotion'
+/** 视频生成引擎：本地 LLM 写 HTML 动画，ComfyUI 出帧序列，Remotion+Three.js 双引擎，或用户授权的远程 Muse2API。 */
+export type VideoEngine = 'llm' | 'comfyui' | 'remotion' | 'muse2api'
 
 export interface VideoGenRequest {
   /** 主题文案（标题） */
