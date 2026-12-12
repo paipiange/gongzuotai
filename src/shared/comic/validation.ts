@@ -115,6 +115,7 @@ export function evaluateBackendCapabilities(input: {
     kind: string
     llm?: { baseUrl?: string; model?: string }
     comfyui?: { server?: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
+    muse?: { baseUrl?: string; imageModel?: string; capabilities?: { image?: boolean }; hasApiKey?: boolean }
   } | null
   workflow?: ComicWorkflowRecord | null
   storyDiffusionReady?: boolean
@@ -188,9 +189,11 @@ export function evaluateBackendCapabilities(input: {
     }
   }
 
-  // online (OpenAI-compatible image provider)
+  // online (OpenAI-compatible image provider，含本机 Muse2API 图片后端)
+  const b = input.imageBackend
   const hasOnlineImage = Boolean(
-    input.imageBackend?.kind === 'llm-image' && input.imageBackend.llm?.baseUrl && input.imageBackend.llm?.model,
+    (b?.kind === 'llm-image' && b.llm?.baseUrl && b.llm?.model)
+    || (b?.kind === 'muse2api' && b.muse?.baseUrl && b.muse.imageModel && b.muse.capabilities?.image !== false && b.muse.hasApiKey !== false),
   )
   return {
     ...base,
@@ -201,7 +204,9 @@ export function evaluateBackendCapabilities(input: {
     multiRef: hasOnlineImage,
     sequenceConsistency: false,
     note: hasOnlineImage
-      ? '使用第三方图片 API（参考图与图生图能力依具体服务商与模型支持为准）'
+      ? b?.kind === 'muse2api'
+        ? '使用本机 Muse2API 图片后端（参考图与图生图能力以 Muse2API 实际支持为准）'
+        : '使用第三方图片 API（参考图与图生图能力依具体服务商与模型支持为准）'
       : '未配置第三方图片 API 后端',
   }
 }

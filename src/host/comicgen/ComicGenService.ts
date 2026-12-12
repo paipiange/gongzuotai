@@ -135,7 +135,10 @@ export class ComicGenService {
       resolveTextBackend(this.deps, input?.visionBackendId) ??
       (textResolved?.supportsVision ? textResolved : null)
 
-    const hasOnlineImage = backends.some((b) => b.kind === 'llm-image') || Boolean(this.deps.settings.getLlmImageConfig())
+    const hasMuseImage = backends.some(
+      (b) => b.kind === 'muse2api' && b.muse?.capabilities.image !== false && Boolean(b.muse?.imageModel),
+    )
+    const hasOnlineImage = backends.some((b) => b.kind === 'llm-image') || Boolean(this.deps.settings.getLlmImageConfig()) || hasMuseImage
     const hasComfy = backends.some((b) => b.kind === 'comfyui') || Boolean(this.deps.settings.getComfyUiConfig())
     const engine: ComicEngineKind = input?.engine ?? (hasOnlineImage ? 'online' : hasComfy ? 'comfyui' : 'online')
 
@@ -143,7 +146,7 @@ export class ComicGenService {
       ? backends.find((b) => b.id === input.imageBackendId)
       : engine === 'comfyui'
         ? backends.find((b) => b.kind === 'comfyui') ?? (this.deps.settings.getComfyUiConfig() ? { kind: 'comfyui', comfyui: this.deps.settings.getComfyUiConfig()! } : null)
-        : backends.find((b) => b.kind === 'llm-image') ?? (this.deps.settings.getLlmImageConfig() ? { kind: 'llm-image', llm: this.deps.settings.getLlmImageConfig()! } : null)
+        : backends.find((b) => b.kind === 'llm-image') ?? backends.find((b) => b.kind === 'muse2api' && b.muse?.capabilities.image !== false) ?? (this.deps.settings.getLlmImageConfig() ? { kind: 'llm-image', llm: this.deps.settings.getLlmImageConfig()! } : null)
 
     const workflow = input?.workflowId ? this.deps.comics.getWorkflow(input.workflowId) : null
     const sdSummary = this.deps.settings.getStoryDiffusionSummary()

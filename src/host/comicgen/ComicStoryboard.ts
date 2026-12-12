@@ -10,6 +10,7 @@ import type {
   SourceBlock,
 } from '../../shared/comic/types'
 import { validateStoryboard } from '../../shared/comic/validation'
+import { normalizeMuseBaseUrl } from '../muse/types'
 import type { AssetRepository } from '../storage/assetRepository'
 import type { SettingsRepository } from '../storage/SettingsRepository'
 import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
@@ -45,8 +46,22 @@ export function resolveTextBackend(
 ): TextBackendResolution | null {
   const backends = deps.settings.listBackendsWithSecrets()
   const chosen = backendId
-    ? backends.find((b) => b.id === backendId && b.kind === 'llm-text')
+    ? backends.find((b) => b.id === backendId && (b.kind === 'llm-text' || b.kind === 'muse2api'))
     : undefined
+
+  // Muse2API 聊天后端：走 OpenAI 兼容 /v1/chat/completions，仅支持纯文字（无视觉能力）。
+  if (chosen?.kind === 'muse2api' && chosen.muse?.chatModel?.trim()) {
+    const baseUrl = normalizeMuseBaseUrl(chosen.muse.baseUrl)
+    assertSafeEndpointUrl(baseUrl, 'Muse2API 地址')
+    const model = modelOverride?.trim() || chosen.muse.chatModel.trim()
+    return {
+      mode: 'direct',
+      baseUrl,
+      apiKey: chosen.muse.apiKey ?? '',
+      model,
+      supportsVision: false,
+    }
+  }
 
   if (chosen?.text?.baseUrl?.trim()) {
     assertSafeEndpointUrl(chosen.text.baseUrl, '文字/视觉 API 地址')
