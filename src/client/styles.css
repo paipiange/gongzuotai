@@ -8691,9 +8691,8 @@
 
 .pa-root .pa-muse__result-item img {
   width: 100%;
+  height: auto;
   display: block;
-  aspect-ratio: 1;
-  object-fit: cover;
 }
 
 .pa-root .pa-muse__result-caption {
