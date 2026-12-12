@@ -8193,14 +8193,14 @@
 
 .pa-root .pa-muse__grid {
   display: grid;
-  grid-template-columns: minmax(260px, 0.85fr) minmax(320px, 1.15fr) minmax(320px, 1.1fr);
+  grid-template-columns: 1fr;
   gap: 16px;
   align-items: start;
 }
 
-@media (max-width: 1120px) {
+@container (min-width: 1100px) {
   .pa-root .pa-muse__grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(260px, 0.85fr) minmax(320px, 1.15fr) minmax(320px, 1.1fr);
   }
 }
 
@@ -8441,14 +8441,8 @@
 
 .pa-root .pa-muse__params {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 10px;
-}
-
-@media (max-width: 640px) {
-  .pa-root .pa-muse__params {
-    grid-template-columns: 1fr;
-  }
 }
 
 .pa-root .pa-muse__field {
@@ -8833,7 +8827,7 @@
   font-size: 11px;
 }
 
-@media (max-width: 720px) {
+@container (max-width: 720px) {
   .pa-root .pa-muse__history-item {
     flex-wrap: wrap;
   }
