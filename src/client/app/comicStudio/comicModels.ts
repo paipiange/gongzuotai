@@ -49,12 +49,12 @@ function defaultModelForBackend(b: Backend, role: 'text' | 'image' = 'image'): s
 export function buildComicTextGroups(backends: readonly Backend[]): ModelGroup[] {
   return backends
     .filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
-    .map(backendToGroup)
+    .map((b) => backendToGroup(b, 'text'))
 }
 
 /** 视觉模型分组：仅直连文字 API（Muse2API 聊天模型无视觉能力，不出现在视觉选择器）。 */
 export function buildComicVisionGroups(backends: readonly Backend[]): ModelGroup[] {
-  return backends.filter((b) => b.kind === 'llm-text').map(backendToGroup)
+  return backends.filter((b) => b.kind === 'llm-text').map((b) => backendToGroup(b, 'text'))
 }
 
 /** 统一列出所有图片后端（在线图片 API + 本机/远程 ComfyUI + StoryDiffusion 连续漫画引擎），对齐童话书选择器体验。 */
@@ -64,7 +64,7 @@ export function buildComicImageGroups(
 ): ModelGroup[] {
   const base = backends
     .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
-    .map(backendToGroup)
+    .map((b) => backendToGroup(b, 'image'))
   base.push({
     id: STORYDIFFUSION_GROUP_ID,
     label: 'StoryDiffusion 连续漫画',

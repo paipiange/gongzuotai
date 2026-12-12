@@ -9,8 +9,8 @@ export function StorybookSetup({ settings, onChange, backends, disabled, lockCha
   backends: Backend[]; disabled?: boolean; lockCharacterFields?: boolean; onOpenSettings: () => void; compactAdvanced?: boolean
 }) {
   const change = <K extends keyof StorybookSettings>(key: K, value: StorybookSettings[K]) => onChange({ ...settings, [key]: value })
-  const textGroups = backends.filter(b => b.kind === 'llm-text').map(backendToGroup)
-  const imageGroups = backends.filter(b => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false)).map(backendToGroup)
+  const textGroups = backends.filter(b => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false)).map((b) => backendToGroup(b, 'text'))
+  const imageGroups = backends.filter(b => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false)).map((b) => backendToGroup(b, 'image'))
   const modelsReady = Boolean(
     settings.textBackendId && settings.imageBackendId
     && backends.some(b => b.id === settings.textBackendId)

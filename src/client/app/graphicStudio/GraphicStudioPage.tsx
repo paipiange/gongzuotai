@@ -73,11 +73,11 @@ function buildPagePrompt(page: StoryboardPage, total: number): string {
   ].join('\n')
 }
 
-/** 为一批后端生成默认选中值（第一个后端 + 其默认模型）。 */
-function pickDefault(backends: Backend[]): string {
+/** 为一批后端生成默认选中值（第一个后端 + 其对应用途的默认模型）。 */
+function pickDefault(backends: Backend[], role: 'text' | 'image'): string {
   const first = backends[0]
   if (!first) return ''
-  const group = backendToGroup(first)
+  const group = backendToGroup(first, role)
   const model = group.models[0] ?? ''
   return model ? `${group.id}::${model}` : ''
 }
@@ -116,8 +116,8 @@ export function GraphicStudioPage({ onBack, onToast, onOpenSettings }: { onBack:
     let cancelled = false
     listBackends().then((list) => {
       if (cancelled) return
-      const text = list.filter((b) => b.kind === 'llm-text')
-      const image = list.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+      const text = list.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
+      const image = list.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
       setTextBackends(text)
       setImageBackends(image)
     }).catch(() => {
@@ -137,11 +137,11 @@ export function GraphicStudioPage({ onBack, onToast, onOpenSettings }: { onBack:
   useEffect(() => {
     setTextPick((prev) => {
       const desired = restoredFlag ? restoredTextPickRef.current : prev
-      return textBackends.some((b) => b.id === decodePick(desired)?.groupId) ? desired : pickDefault(textBackends)
+      return textBackends.some((b) => b.id === decodePick(desired)?.groupId) ? desired : pickDefault(textBackends, 'text')
     })
     setImagePick((prev) => {
       const desired = restoredFlag ? restoredImagePickRef.current : prev
-      return imageBackends.some((b) => b.id === decodePick(desired)?.groupId) ? desired : pickDefault(imageBackends)
+      return imageBackends.some((b) => b.id === decodePick(desired)?.groupId) ? desired : pickDefault(imageBackends, 'image')
     })
   }, [textBackends, imageBackends, restoredFlag])
 
@@ -253,8 +253,8 @@ export function GraphicStudioPage({ onBack, onToast, onOpenSettings }: { onBack:
     }
   }, [refreshFromTasks, startPolling])
 
-  const textGroups = useMemo<ModelGroup[]>(() => textBackends.map(backendToGroup), [textBackends])
-  const imageGroups = useMemo<ModelGroup[]>(() => imageBackends.map(backendToGroup), [imageBackends])
+  const textGroups = useMemo<ModelGroup[]>(() => textBackends.map((b) => backendToGroup(b, 'text')), [textBackends])
+  const imageGroups = useMemo<ModelGroup[]>(() => imageBackends.map((b) => backendToGroup(b, 'image')), [imageBackends])
 
   // 由选中值解析出当前后端与模型。
   const textPickDecoded = decodePick(textPick)

@@ -100,4 +100,43 @@ describe('backendToGroup', () => {
     const bare = backendToGroup(backend({ id: 'm2', name: 'Muse 空', kind: 'muse2api' }))
     expect(bare.models).toEqual(['默认模型'])
   })
+
+  it('muse2api 后端按用途只列对应模型', () => {
+    const b = backend({
+      id: 'm3',
+      name: 'Muse 云',
+      kind: 'muse2api',
+      muse: {
+        baseUrl: 'https://muse.example.com/v1',
+        imageModel: 'sdxl-turbo',
+        videoModel: 'kling-v1',
+        chatModel: 'gpt-chat',
+        capabilities: { image: true, video: true, chat: true },
+        concurrency: 1,
+        requestTimeoutMs: 30_000,
+        imageDeadlineMs: 600_000,
+        videoDeadlineMs: 1_200_000,
+      },
+    })
+    expect(backendToGroup(b, 'text').models).toEqual(['gpt-chat'])
+    expect(backendToGroup(b, 'image').models).toEqual(['sdxl-turbo'])
+    expect(backendToGroup(b, 'video').models).toEqual(['kling-v1'])
+
+    const noChat = backend({
+      id: 'm4',
+      name: 'Muse 无聊天',
+      kind: 'muse2api',
+      muse: {
+        baseUrl: 'https://muse.example.com/v1',
+        imageModel: 'sdxl-turbo',
+        capabilities: { image: true, video: false, chat: false },
+        concurrency: 1,
+        requestTimeoutMs: 30_000,
+        imageDeadlineMs: 600_000,
+        videoDeadlineMs: 1_200_000,
+      },
+    })
+    // 按用途过滤时缺失对应模型 → 空分组（选择器显示「该分组暂无模型」，不可选中假选项）
+    expect(backendToGroup(noChat, 'text').models).toEqual([])
+  })
 })

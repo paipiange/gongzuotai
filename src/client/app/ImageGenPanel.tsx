@@ -99,7 +99,7 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
       if (imageBackends.length) setModelPick((prev) => {
         const gid = decodePick(prev)?.groupId
         if (imageBackends.some((b) => b.id === gid)) return prev
-        const first = backendToGroup(imageBackends[0])
+        const first = backendToGroup(imageBackends[0], 'image')
         return first.models[0] ? `${first.id}::${first.models[0]}` : ''
       })
     }).catch(() => {
@@ -116,7 +116,7 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
   const isComfyui = currentBackend?.kind === 'comfyui'
 
   // 分组结构（每个后端一组，组内为该后端支持的模型）。
-  const modelGroups = useMemo<ModelGroup[]>(() => backends.map(backendToGroup), [backends])
+  const modelGroups = useMemo<ModelGroup[]>(() => backends.map((b) => backendToGroup(b, 'image')), [backends])
 
   const style = useMemo(() => stylePresets.find((s) => s.id === styleId), [styleId])
   const layout = useMemo(() => layoutPresets.find((l) => l.id === layoutId), [layoutId])

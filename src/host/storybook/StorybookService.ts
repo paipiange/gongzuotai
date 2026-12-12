@@ -20,6 +20,7 @@ import type { Backend } from '../imagegen/types'
 import { imageReferenceCapability } from '../imagegen/referenceCapability'
 import type { LlmService } from '../textgen/types'
 import { generateTextWithPrompt, generateTextWithPromptDirect } from '../textgen/textGenService'
+import { normalizeMuseBaseUrl } from '../muse/types'
 import { characterPrompt, illustrationPrompt, storybookPlanPrompt } from './StorybookPrompt'
 import { sanitizeStorybookImage, type ImageDecoder } from './privateImage'
 import { StorybookExportService, type StorybookExportOptions, type StorybookPdfEngine } from './StorybookExportService'
@@ -671,11 +672,12 @@ export class StorybookService {
       if (payload.configKey !== this.configKey(book, 'text')) throw new StorybookError('文字供应商配置已变化，请重新确认', 409)
       const page = this.deps.books.getPage(book.id, payload.pageId)
       const backend = this.backend(book, 'text')
-      const model = book.settings.textModel || backend.text?.model || ''
+      const model = book.settings.textModel || backend.muse?.chatModel || backend.text?.model || ''
       if (!model) throw new StorybookError('请选择文字模型', 422)
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(120_000)])
       const call = async (repair?: string) => {
         const prompts = buildTranslationPrompt(book, page, payload.targetLanguage, payload.protagonistAlias, repair)
+        if (backend.kind === 'muse2api') return generateTextWithPromptDirect({ baseUrl: normalizeMuseBaseUrl(backend.muse?.baseUrl ?? ''), apiKey: backend.muse?.apiKey ?? '', model }, prompts, { signal })
         if (backend.text?.baseUrl) return generateTextWithPromptDirect({ baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model }, prompts, { signal })
         if (!this.deps.llm?.prepareCall || !backend.text?.provider) throw new StorybookError('Harness 文字模型尚未配置', 422)
         return generateTextWithPrompt(this.deps.llm, { ...prompts, provider: backend.text.provider, model }, { signal })
@@ -881,11 +883,12 @@ export class StorybookService {
       if (!character.referenceAssetId) throw new StorybookError('锁定角色图已丢失，请重新确认角色', 422)
       this.requireAsset(book.id, character.referenceAssetId, 'reference')
       const backend = this.backend(book, 'text')
-      const model = book.settings.textModel || backend.text?.model || ''
+      const model = book.settings.textModel || backend.muse?.chatModel || backend.text?.model || ''
       if (!model) throw new StorybookError('请选择文字模型', 422)
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(180_000)])
       const call = async (repair?: string) => {
         const prompts = storybookPlanPrompt(book, character, repair)
+        if (backend.kind === 'muse2api') return generateTextWithPromptDirect({ baseUrl: normalizeMuseBaseUrl(backend.muse?.baseUrl ?? ''), apiKey: backend.muse?.apiKey ?? '', model }, prompts, { signal })
         if (backend.text?.baseUrl) return generateTextWithPromptDirect({ baseUrl: backend.text.baseUrl, apiKey: backend.text.apiKey ?? '', model }, prompts, { signal })
         if (!this.deps.llm?.prepareCall || !backend.text?.provider) throw new StorybookError('Harness 文字模型尚未配置', 422)
         return generateTextWithPrompt(this.deps.llm, { ...prompts, provider: backend.text.provider, model }, { signal })
@@ -931,7 +934,8 @@ export class StorybookService {
   private backend(book: StorybookRecord, kind: 'text' | 'image'): Backend {
     const id = kind === 'text' ? book.settings.textBackendId : book.settings.imageBackendId
     const backend = this.deps.settings.listBackendsWithSecrets().find((item) => item.id === id)
-    if (!backend || (kind === 'text' ? backend.kind !== 'llm-text' : !['llm-image', 'comfyui', 'muse2api'].includes(backend.kind))) throw new StorybookError(`请在设置中心配置并选择${kind === 'text' ? '文字' : '图片'}后端`, 422)
+    if (!backend || (kind === 'text' ? !['llm-text', 'muse2api'].includes(backend.kind) : !['llm-image', 'comfyui', 'muse2api'].includes(backend.kind))) throw new StorybookError(`请在设置中心配置并选择${kind === 'text' ? '文字' : '图片'}后端`, 422)
+    if (kind === 'text' && backend.kind === 'muse2api' && backend.muse?.capabilities?.chat === false) throw new StorybookError('该 Muse 后端未启用文字（聊天）能力', 422)
     return backend
   }
 

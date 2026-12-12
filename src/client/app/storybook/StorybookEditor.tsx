@@ -231,11 +231,17 @@ export function StorybookEditor({ bookId, initialPageId, backends, modelError, o
         : null)
     : null
   const fallbackTextBackend = backends.find(
-    (b) => b.kind === 'llm-text' && b.id !== settings.textBackendId && !(b.text?.baseUrl && b.text.hasApiKey === false) && Boolean(b.text?.model || b.text?.models?.length),
+    (b) => (b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
+      && b.id !== settings.textBackendId
+      && (b.kind === 'muse2api'
+        ? Boolean(b.muse?.chatModel) && !(b.muse?.baseUrl && b.muse.hasApiKey === false)
+        : !(b.text?.baseUrl && b.text.hasApiKey === false) && Boolean(b.text?.model || b.text?.models?.length)),
   )
   const switchToFallbackTextAndPlan = () => {
     if (!fallbackTextBackend) return
-    const nextModel = fallbackTextBackend.text?.model || fallbackTextBackend.text?.models?.[0] || ''
+    const nextModel = fallbackTextBackend.kind === 'muse2api'
+      ? (fallbackTextBackend.muse?.chatModel ?? '')
+      : (fallbackTextBackend.text?.model || fallbackTextBackend.text?.models?.[0] || '')
     if (!nextModel) return
     const nextSettings: StorybookSettings = { ...book.settings, textBackendId: fallbackTextBackend.id, textModel: nextModel }
     void run(async () => {

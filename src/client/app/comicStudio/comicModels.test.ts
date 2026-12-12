@@ -95,11 +95,15 @@ describe('Comic Studio unified model pickers (Storybook parity)', () => {
 
     const textGroups = buildComicTextGroups([muse])
     expect(textGroups.map((g) => g.id)).toEqual(['b-muse'])
+    // 文字选择器只列聊天模型，不混入图片/视频模型
+    expect(textGroups[0].models).toEqual(['muse-spark'])
     // Muse 聊天模型无视觉能力，不出现在视觉选择器
     expect(buildComicVisionGroups([muse])).toHaveLength(0)
 
     const imageGroups = buildComicImageGroups([muse], 'RealVisXL')
     expect(imageGroups.map((g) => g.id)).toEqual(['b-muse', STORYDIFFUSION_GROUP_ID])
+    // 图片选择器只列生图模型
+    expect(imageGroups[0].models).toEqual(['muse-image'])
 
     const defaults = resolveComicDefaultPicks([muse])
     expect(defaults.textPick).toBe('b-muse::muse-spark')

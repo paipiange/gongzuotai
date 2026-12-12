@@ -54,11 +54,16 @@ export function decodePick(value: string): { groupId: string; model: string } | 
  * 把一个 Backend 映射成一个 ModelGroup（取默认模型 + models 分组去重）。
  * 用于 AI 生图（llm-image）与公众号创作（llm-text / llm-image）。
  *
+ * `role` 指定选择器用途：muse2api 后端同时承载文字/图片/视频模型，
+ * 文字选择器只应列出聊天模型、图片选择器只列生图模型（视频同理），
+ * 因此 muse2api 后端会按 role 过滤；其他 kind 忽略 role。缺省（不传）
+ * 保持全部模型，仅用于无用途区分的兼容场景。
+ *
  * ComfyUI 后端没有「模型列表」——它的模型由工作流固定、生成时忽略 model 覆盖，
  * 但为了让它在选择器里「可选中」，这里用主模型 checkpoint（缺省回退 server）作为
  * 唯一的模型标识项。
  */
-export function backendToGroup(b: Backend): ModelGroup {
+export function backendToGroup(b: Backend, role?: 'text' | 'image' | 'video'): ModelGroup {
   const models: string[] = []
   let hint: string | undefined
   if (b.kind === 'llm-image') {
@@ -70,10 +75,18 @@ export function backendToGroup(b: Backend): ModelGroup {
     for (const m of b.text?.models ?? []) models.push(m)
     hint = '文字 API'
   } else if (b.kind === 'muse2api') {
-    if (b.muse?.imageModel) models.push(b.muse.imageModel)
-    if (b.muse?.videoModel) models.push(b.muse.videoModel)
-    if (b.muse?.chatModel) models.push(b.muse.chatModel)
-    if (!models.length) models.push('默认模型')
+    if (role === 'text') {
+      if (b.muse?.chatModel) models.push(b.muse.chatModel)
+    } else if (role === 'image') {
+      if (b.muse?.imageModel) models.push(b.muse.imageModel)
+    } else if (role === 'video') {
+      if (b.muse?.videoModel) models.push(b.muse.videoModel)
+    } else {
+      if (b.muse?.imageModel) models.push(b.muse.imageModel)
+      if (b.muse?.videoModel) models.push(b.muse.videoModel)
+      if (b.muse?.chatModel) models.push(b.muse.chatModel)
+    }
+    if (!models.length && !role) models.push('默认模型')
     hint = 'Muse2API'
   } else if (b.kind === 'tts') {
     if (b.tts?.model) models.push(b.tts.model)

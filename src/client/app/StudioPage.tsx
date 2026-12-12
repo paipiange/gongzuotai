@@ -159,12 +159,12 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
     let cancelled = false
     listBackends().then((list) => {
       if (cancelled) return
-      const text = list.filter((b) => b.kind === 'llm-text')
+      const text = list.filter((b) => b.kind === 'llm-text' || (b.kind === 'muse2api' && b.muse?.capabilities.chat !== false))
       setTextBackends(text)
       if (text.length) setTextPick((prev) => {
         const gid = decodePick(prev)?.groupId
         if (text.some((b) => b.id === gid)) return prev
-        const first = backendToGroup(text[0])
+        const first = backendToGroup(text[0], 'text')
         return first.models[0] ? `${first.id}::${first.models[0]}` : ''
       })
       const comfy = list.filter((b) => b.kind === 'comfyui')
@@ -192,7 +192,7 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
   const textModelId = decodedTextPick?.model ?? ''
 
   // 分组结构（每个文字后端一组，组内为该后端支持的模型）。
-  const textModelGroups = useMemo<ModelGroup[]>(() => textBackends.map(backendToGroup), [textBackends])
+  const textModelGroups = useMemo<ModelGroup[]>(() => textBackends.map((b) => backendToGroup(b, 'text')), [textBackends])
 
   // Debounced auto-save: once a draft has an id, persist edits silently so the
   // user never loses work. Skips video (never persisted) and avoids the toast
@@ -446,7 +446,8 @@ export function StudioPage({ studio, initialCreation, resumeTask = null, initial
           durationSec: videoDuration,
           fps: videoFps,
           provider: currentTextBackend?.text?.provider ?? '',
-          model: textModelId || (currentTextBackend?.text?.model ?? ''),
+          // 视频引擎与文字模型无关：Muse/ComfyUI 由后端配置决定模型，服务端自动回退；仅 LLM 引擎用文字模型名。
+          model: (isComfy || isMuse) ? undefined : (textModelId || (currentTextBackend?.text?.model ?? '')),
           engine: videoEngine,
           backendId: (isComfy || isMuse) ? (videoBackendId || undefined) : undefined,
           remotionStyle: isRemotion ? (videoStyleId || style || 'tech') : undefined,
