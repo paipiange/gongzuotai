@@ -47,7 +47,9 @@ export class GzhVisualService {
   constructor(private readonly deps: GzhVisualServiceDeps) {}
 
   listImageBackends(): Array<{ id: string; name: string; kind: string }> {
-    const list = this.deps.settings.listBackends().filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+    const list = this.deps.settings.listBackends().filter(
+      (b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false),
+    )
     const entries = list.map((b) => ({ id: b.id, name: b.name, kind: b.kind }))
     if (this.deps.settings.getLlmImageConfig()) {
       entries.unshift({ id: '', name: '默认 LLM 生图', kind: 'llm-image' })
@@ -61,7 +63,8 @@ export class GzhVisualService {
   resolveBackend(backendId?: string): { mode: 'backend' | 'llm' | 'comfyui'; id: string; kind: string } | null {
     if (backendId) {
       const backend = this.deps.settings.listBackends().find((b) => b.id === backendId)
-      if (!backend || (backend.kind !== 'llm-image' && backend.kind !== 'comfyui')) {
+      const validKind = backend && (backend.kind === 'llm-image' || backend.kind === 'comfyui' || (backend.kind === 'muse2api' && backend.muse?.capabilities.image !== false))
+      if (!validKind) {
         throw new GzhError('IMAGE_BACKEND_UNKNOWN', `生图后端不存在或类型不符: ${backendId}`, 400)
       }
       return { mode: 'backend', id: backend.id, kind: backend.kind }
@@ -176,7 +179,7 @@ export class GzhVisualService {
   /** 后端列表投影（供 capabilities 使用，含默认条目）。 */
   static describeBackends(list: Backend[]): Array<{ id: string; name: string; kind: string }> {
     return list
-      .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+      .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
       .map((b) => ({ id: b.id, name: b.name, kind: b.kind }))
   }
 }
