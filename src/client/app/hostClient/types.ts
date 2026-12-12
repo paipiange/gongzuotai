@@ -41,8 +41,8 @@ export interface ImageGenSummary {
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
 }
 
-/** A user-managed generation backend (text, image, or TTS). */
-export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
+/** A user-managed generation backend (text, image, video, TTS, or remote Muse2API). */
+export type BackendKind = 'llm-text' | 'llm-image' | 'comfyui' | 'tts' | 'muse2api'
 export type TtsProtocol = 'openai' | 'custom-http'
 export type TtsLanguageScope = 'zh-CN' | 'en-US' | 'both'
 
@@ -58,6 +58,21 @@ export interface TtsBackendConfig {
   language?: TtsLanguageScope
 }
 
+/** Muse2API 后端配置的客户端投影：apiKey 永远为空，hasApiKey 表示 Host 侧已保存密钥。 */
+export interface MuseBackendConfig {
+  baseUrl: string
+  apiKey?: string
+  hasApiKey?: boolean
+  imageModel?: string
+  videoModel?: string
+  chatModel?: string
+  capabilities: { image: boolean; video: boolean; chat: boolean }
+  concurrency: number
+  requestTimeoutMs: number
+  imageDeadlineMs: number
+  videoDeadlineMs: number
+}
+
 export interface Backend {
   id: string
   name: string
@@ -66,6 +81,7 @@ export interface Backend {
   text?: { provider?: string; baseUrl?: string; apiKey?: string; hasApiKey?: boolean; model: string; models?: string[] }
   comfyui?: { server: string; checkpoint?: string; unet?: string; clip?: string; vae?: string }
   tts?: TtsBackendConfig
+  muse?: MuseBackendConfig
   createdAt: string
   updatedAt: string
 }
@@ -259,6 +275,20 @@ export interface BackendTestResult {
   kind: string
   message: string
   latencyMs?: number
+}
+
+/** Muse2API 连接探测/模型清单（脱敏，绝不含 apiKey）。 */
+export interface MuseCapabilityView {
+  ok: boolean
+  message: string
+  latencyMs?: number
+  models: string[]
+  imageModels: string[]
+  videoModels: string[]
+  chatModels: string[]
+  suggestedImageModel?: string
+  suggestedVideoModel?: string
+  suggestedChatModel?: string
 }
 
 export interface FetchModelsResult {

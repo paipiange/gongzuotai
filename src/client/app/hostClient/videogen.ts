@@ -78,7 +78,7 @@ export interface VideoGenInput {
   fps?: number
   provider?: string
   model?: string
-  engine?: 'llm' | 'comfyui' | 'remotion'
+  engine?: 'llm' | 'comfyui' | 'remotion' | 'muse2api'
   /** Remotion 双引擎画面风格（如 "tech" / "ink-wash"）。 */
   remotionStyle?: string
   /** Remotion 双引擎配乐方案（auto / 纯音乐卡点等）。 */
@@ -176,6 +176,8 @@ export async function enqueueVideoGeneration(input: Parameters<typeof generateVi
   sourceCreationId?: string
   priority?: number
   maxAttempts?: number
+  /** Muse2API 视频：参考图素材 id 列表（Host 侧校验归属与隐私后转 data URL）。 */
+  referenceAssetIds?: string[]
 }): Promise<TaskRecord> {
   const data = await apiFetch<{ task: TaskRecord }>('.video.enqueue', {
     method: 'POST',

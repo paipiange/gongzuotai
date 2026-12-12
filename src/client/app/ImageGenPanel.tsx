@@ -94,7 +94,7 @@ export function ImageGenPanel({ onToast, creationId, resumeTask = null, initialP
     let cancelled = false
     listBackends().then((list) => {
       if (cancelled) return
-      const imageBackends = list.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+      const imageBackends = list.filter((b) => (b.kind === 'llm-image' || b.kind === 'comfyui') || (b.kind === 'muse2api' && Boolean(b.muse?.capabilities.image)))
       setBackends(imageBackends)
       if (imageBackends.length) setModelPick((prev) => {
         const gid = decodePick(prev)?.groupId

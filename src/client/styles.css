@@ -4038,6 +4038,33 @@
   margin-bottom: 0;
 }
 
+/* Muse2API 能力开关与高级参数行 */
+.pa-backend-form__caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.pa-backend-form__caps label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.pa-backend-form__caps input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--pa-accent);
+}
+.pa-backend-form__row {
+  display: flex;
+  gap: 12px;
+}
+.pa-backend-form__row .pa-field {
+  flex: 1;
+  min-width: 0;
+}
+
 /* API Key 可见性切换 */
 .pa-input-with-toggle {
   display: flex;

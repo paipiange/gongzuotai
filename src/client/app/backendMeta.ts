@@ -1,5 +1,6 @@
-import { ChatText, Cpu, ImageSquare, SpeakerHigh } from '@phosphor-icons/react'
-import type { Backend, BackendKind, TtsLanguageScope, TtsProtocol } from './hostClient'
+import { ChatText, CloudArrowUp, Cpu, ImageSquare, SpeakerHigh } from '@phosphor-icons/react'
+import type { Backend, BackendKind, MuseBackendConfig, TtsLanguageScope, TtsProtocol } from './hostClient'
+import { musePayloadOf } from './hostClient/muse'
 
 export type Toast = (message: string, tone?: 'info' | 'success' | 'warning') => void
 
@@ -8,6 +9,7 @@ export const KIND_META: Record<BackendKind, { label: string; icon: typeof ChatTe
   'llm-image': { label: '图片 API', icon: ImageSquare },
   comfyui: { label: '本机 ComfyUI', icon: Cpu },
   tts: { label: '语音 TTS', icon: SpeakerHigh },
+  muse2api: { label: 'Muse2API 远程', icon: CloudArrowUp },
 }
 
 /** ChatGPT2API 号池插件（chatgpt2api-dsh）托管的本地 OpenAI 兼容服务地址。 */
@@ -103,6 +105,19 @@ export interface BackendForm {
   // extra models stored under this backend (a "group" of models)
   llmModels: string[]
   textModels: string[]
+  // muse2api
+  museBaseUrl: string
+  museApiKey: string
+  museImageModel: string
+  museVideoModel: string
+  museChatModel: string
+  museCapImage: boolean
+  museCapVideo: boolean
+  museCapChat: boolean
+  museConcurrency: number
+  museRequestTimeoutMs: number
+  museImageDeadlineMs: number
+  museVideoDeadlineMs: number
 }
 
 export const EMPTY_FORM: BackendForm = {
@@ -130,6 +145,34 @@ export const EMPTY_FORM: BackendForm = {
   ttsLanguage: 'zh-CN',
   llmModels: [],
   textModels: [],
+  museBaseUrl: '',
+  museApiKey: '',
+  museImageModel: '',
+  museVideoModel: '',
+  museChatModel: '',
+  museCapImage: true,
+  museCapVideo: true,
+  museCapChat: false,
+  museConcurrency: 1,
+  museRequestTimeoutMs: 30_000,
+  museImageDeadlineMs: 10 * 60_000,
+  museVideoDeadlineMs: 20 * 60_000,
+}
+
+/** 把表单里的 muse 字段整理成 Host 期望的配置块（apiKey 留空表示沿用已保存密钥）。 */
+function musePayloadFromForm(editing: BackendForm): MuseBackendConfig {
+  return musePayloadOf({
+    baseUrl: editing.museBaseUrl.trim().replace(/\/+$/, ''),
+    apiKey: editing.museApiKey.trim() || undefined,
+    imageModel: editing.museImageModel.trim() || undefined,
+    videoModel: editing.museVideoModel.trim() || undefined,
+    chatModel: editing.museChatModel.trim() || undefined,
+    capabilities: { image: editing.museCapImage, video: editing.museCapVideo, chat: editing.museCapChat },
+    concurrency: editing.museConcurrency,
+    requestTimeoutMs: editing.museRequestTimeoutMs,
+    imageDeadlineMs: editing.museImageDeadlineMs,
+    videoDeadlineMs: editing.museVideoDeadlineMs,
+  })
 }
 
 /** Build a connection-test input from the current (possibly unsaved) form state. */
@@ -143,6 +186,7 @@ export function buildTestInput(
   comfyui?: { server: string }
   text?: { provider?: string; baseUrl?: string; apiKey?: string; model: string }
   tts?: { protocol?: string; baseUrl: string; apiKey?: string; model?: string; voicesUrl?: string }
+  muse?: MuseBackendConfig
 } | null {
   const idPart = backendId ? { backendId } : {}
   if (editing.kind === 'comfyui') {
@@ -184,6 +228,10 @@ export function buildTestInput(
       },
     }
   }
+  if (editing.kind === 'muse2api') {
+    if (!editing.museBaseUrl.trim()) return null
+    return { kind: 'muse2api', ...idPart, muse: musePayloadFromForm(editing) }
+  }
   return null
 }
 
@@ -202,6 +250,10 @@ export function summaryOf(backend: Backend): string {
   if (backend.kind === 'tts' && backend.tts) {
     const mode = backend.tts.protocol === 'openai' ? (backend.tts.model || 'OpenAI TTS') : '自定义 HTTP'
     return `${mode} · ${backend.tts.baseUrl}`
+  }
+  if (backend.kind === 'muse2api' && backend.muse) {
+    const models = [backend.muse.imageModel, backend.muse.videoModel, backend.muse.chatModel].filter(Boolean)
+    return `${models.length ? models.join(' / ') : 'Muse2API'} · ${backend.muse.baseUrl}`
   }
   return ''
 }
@@ -256,6 +308,7 @@ export function buildBackendPayload(editing: BackendForm) {
           },
         }
       : {}),
+    ...(kind === 'muse2api' ? { muse: musePayloadFromForm(editing) } : {}),
   }
 }
 
@@ -286,5 +339,17 @@ export function toForm(backend: Backend): BackendForm {
     ttsLanguage: backend.tts?.language ?? 'zh-CN',
     llmModels: backend.llm?.models ?? [],
     textModels: backend.text?.models ?? [],
+    museBaseUrl: backend.muse?.baseUrl ?? '',
+    museApiKey: backend.muse?.apiKey ?? '',
+    museImageModel: backend.muse?.imageModel ?? '',
+    museVideoModel: backend.muse?.videoModel ?? '',
+    museChatModel: backend.muse?.chatModel ?? '',
+    museCapImage: backend.muse?.capabilities.image ?? true,
+    museCapVideo: backend.muse?.capabilities.video ?? false,
+    museCapChat: backend.muse?.capabilities.chat ?? false,
+    museConcurrency: backend.muse?.concurrency ?? 1,
+    museRequestTimeoutMs: backend.muse?.requestTimeoutMs ?? 30_000,
+    museImageDeadlineMs: backend.muse?.imageDeadlineMs ?? 10 * 60_000,
+    museVideoDeadlineMs: backend.muse?.videoDeadlineMs ?? 20 * 60_000,
   }
 }

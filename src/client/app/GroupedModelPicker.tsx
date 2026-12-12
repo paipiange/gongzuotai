@@ -10,6 +10,7 @@
 
 import { CaretDown, Check, Plus } from '@phosphor-icons/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Backend } from './hostClient'
 
 export interface ModelGroup {
   /** 分组唯一标识（通常为后端 id）。 */
@@ -57,15 +58,7 @@ export function decodePick(value: string): { groupId: string; model: string } | 
  * 但为了让它在选择器里「可选中」，这里用主模型 checkpoint（缺省回退 server）作为
  * 唯一的模型标识项。
  */
-export function backendToGroup(b: {
-  id: string
-  name: string
-  kind: 'llm-text' | 'llm-image' | 'comfyui' | 'tts'
-  llm?: { model: string; models?: string[] }
-  text?: { model: string; models?: string[] }
-  comfyui?: { server?: string; checkpoint?: string }
-  tts?: { model?: string; voices?: string[]; baseUrl?: string }
-}): ModelGroup {
+export function backendToGroup(b: Backend): ModelGroup {
   const models: string[] = []
   let hint: string | undefined
   if (b.kind === 'llm-image') {
@@ -76,6 +69,12 @@ export function backendToGroup(b: {
     if (b.text?.model) models.push(b.text.model)
     for (const m of b.text?.models ?? []) models.push(m)
     hint = '文字 API'
+  } else if (b.kind === 'muse2api') {
+    if (b.muse?.imageModel) models.push(b.muse.imageModel)
+    if (b.muse?.videoModel) models.push(b.muse.videoModel)
+    if (b.muse?.chatModel) models.push(b.muse.chatModel)
+    if (!models.length) models.push('默认模型')
+    hint = 'Muse2API'
   } else if (b.kind === 'tts') {
     if (b.tts?.model) models.push(b.tts.model)
     for (const v of b.tts?.voices ?? []) models.push(v)
