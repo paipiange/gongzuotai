@@ -183,7 +183,7 @@ describe('StorybookRepository persistence and edits', () => {
     h.repo.unlockCharacter(book.id, h.revision(book.id))
     expect(h.repo.getPage(book.id, pages[0].id)).toMatchObject({ imageAssetId: image, imageStatus: 'stale' })
     expect(h.repo.isTaskCurrent(pending)).toBe(false)
-    h.repo.saveConsent(book.id, h.revision(book.id), { guardian: true, text: true, image: true, photo: false, textConfigKey: 'text', imageConfigKey: 'image' })
+    h.repo.saveConsent(book.id, h.revision(book.id), { guardian: true, text: true, image: true, photo: false, remote: false, remoteConfigKey: '', textConfigKey: 'text', imageConfigKey: 'image' })
     const updated = h.repo.updateBook(book.id, h.revision(book.id), { ...book.settings, description: '虚构蓝色外套' })
     expect(updated.consent).toBeNull()
     expect(h.repo.getCharacter(book.id)).toMatchObject({ referenceAssetId: null, lockedAt: null, description: '虚构蓝色外套' })
@@ -371,7 +371,7 @@ describe('StorybookRepository queue transactions and recovery', () => {
     const h = open()
     const book = h.create()
     const pages = h.planned(book.id)
-    const consent = { guardian: true, text: true, image: true, photo: false, textConfigKey: 'text', imageConfigKey: 'image' }
+    const consent = { guardian: true, text: true, image: true, photo: false, remote: false, remoteConfigKey: '', textConfigKey: 'text', imageConfigKey: 'image' }
     h.repo.saveConsent(book.id, h.revision(book.id), consent)
     const task = h.schedule(book.id, 'illustration', pages[0].id)
     h.repo.saveConsent(book.id, h.revision(book.id), { ...consent, image: false })
