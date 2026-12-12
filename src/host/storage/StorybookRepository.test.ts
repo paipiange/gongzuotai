@@ -195,6 +195,22 @@ describe('StorybookRepository persistence and edits', () => {
     expect(() => h.repo.confirmPlan(book.id, h.revision(book.id), updated.planRevision)).toThrow()
   })
 
+  it('reads v0.4.0 consent records without remote fields as unverified remote consent', () => {
+    const h = open()
+    const book = h.create()
+    // 旧版本落库的 consent 没有 remote/remoteConfigKey 字段。
+    h.db.prepare(`UPDATE storybooks SET consent_json = ? WHERE id = ?`).run(
+      JSON.stringify({ guardian: true, text: true, image: true, photo: false, textConfigKey: 'text', imageConfigKey: 'image' }),
+      book.id,
+    )
+    const read = h.repo.getBook(book.id)
+    expect(read?.consent).toEqual({ guardian: true, text: true, image: true, photo: false, remote: false, remoteConfigKey: '', textConfigKey: 'text', imageConfigKey: 'image' })
+    // 保存新授权后字段齐备；未知字段仍然拒绝。
+    h.repo.saveConsent(book.id, h.revision(book.id), { guardian: true, text: true, image: true, photo: false, remote: true, remoteConfigKey: 'remote-key', textConfigKey: 'text', imageConfigKey: 'image' })
+    expect(h.repo.getBook(book.id)?.consent?.remote).toBe(true)
+    expect(() => h.repo.saveConsent(book.id, h.revision(book.id), { guardian: true, text: true, image: true, photo: false, remote: false, remoteConfigKey: '', textConfigKey: 'text', imageConfigKey: 'image', extra: 1 } as never)).toThrow(/外传授权格式不合法/)
+  })
+
   it('can remove the original photo after locking without invalidating canonical illustrations', () => {
     const h = open()
     const book = h.create()
