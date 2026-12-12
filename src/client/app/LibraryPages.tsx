@@ -27,6 +27,7 @@ import {
   ImageSquare,
   Eye,
   Clock,
+  VideoCamera,
 } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { extractImageFilesFromClipboard } from './pasteImages'
@@ -60,6 +61,8 @@ import {
   fetchTophubNodes,
   fetchTophubItems,
   uploadAsset,
+  enqueueVideoGeneration,
+  listBackends,
   type AssetRecord,
   type AssetStorageStats,
   type AihotItem,
@@ -71,6 +74,7 @@ import {
   type PublishAttempt,
   type PublishPlatform,
   type TemplateRecord,
+  type Backend,
 } from './hostClient'
 import { buildWechatArticleHtml, buildWechatArticlePlainText } from './wechatHtml'
 import { processImage } from './imageProcessing'
@@ -157,6 +161,13 @@ export function AssetsPage({ onToast }: { onToast: (message: string, tone?: Toas
   const [processWatermark, setProcessWatermark] = useState('')
   const [processPreview, setProcessPreview] = useState<{ url: string; blob: Blob } | null>(null)
   const [processBusy, setProcessBusy] = useState(false)
+  const [museTarget, setMuseTarget] = useState<AssetRecord | null>(null)
+  const [museBackends, setMuseBackends] = useState<Backend[] | null>(null)
+  const [museBackendId, setMuseBackendId] = useState('')
+  const [musePrompt, setMusePrompt] = useState('')
+  const [museDurationSec, setMuseDurationSec] = useState(5)
+  const [museSubmitting, setMuseSubmitting] = useState(false)
+  const [museError, setMuseError] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const PAGE_SIZE = 50
@@ -294,6 +305,53 @@ export function AssetsPage({ onToast }: { onToast: (message: string, tone?: Toas
       void refresh()
     } catch (cause) {
       onToast(cause instanceof Error ? cause.message : '标签保存失败', 'warning')
+    }
+  }
+
+  const openMuseVideo = (asset: AssetRecord) => {
+    setMuseTarget(asset)
+    setMusePrompt('')
+    setMuseDurationSec(5)
+    setMuseError('')
+    setMuseSubmitting(false)
+    if (museBackends) return
+    listBackends().then((rows) => {
+      const usable = rows.filter((item) => item.kind === 'muse2api' && item.muse?.capabilities.video !== false)
+      setMuseBackends(usable)
+      const stored = window.localStorage.getItem('paipiange.muse.backendId')
+      const preferred = usable.find((item) => item.id === stored) ?? usable[0]
+      if (preferred) setMuseBackendId(preferred.id)
+    }).catch(() => {
+      setMuseBackends([])
+      onToast('无法读取 Muse 后端配置', 'warning')
+    })
+  }
+
+  const submitMuseVideo = async () => {
+    const asset = museTarget
+    if (!asset || !museBackends) return
+    const backend = museBackends.find((item) => item.id === museBackendId) ?? museBackends[0]
+    if (!backend) { setMuseError('请先在设置中心配置一个启用视频能力的 Muse 后端'); return }
+    if (!musePrompt.trim()) { setMuseError('请填写视频提示词，描述参考图如何动起来'); return }
+    setMuseError('')
+    setMuseSubmitting(true)
+    try {
+      await enqueueVideoGeneration({
+        engine: 'muse2api',
+        backendId: backend.id,
+        topic: musePrompt.trim(),
+        durationSec: Math.max(1, Math.min(120, Math.round(museDurationSec) || 5)),
+        aspectRatio: '16:9',
+        referenceAssetIds: [asset.id],
+        origin: { kind: 'muse', id: backend.id, label: '素材库图生视频', state: { mode: 'img2video', sourceAssetId: asset.id, sourceName: asset.name } },
+        clientRequestId: `muse:${crypto.randomUUID()}`,
+      })
+      setMuseTarget(null)
+      onToast('已提交 Muse 图生视频任务，可到「Muse 创作」页查看进度', 'success')
+    } catch (cause) {
+      setMuseError(cause instanceof Error ? cause.message : '提交失败')
+    } finally {
+      setMuseSubmitting(false)
     }
   }
 
@@ -482,9 +540,14 @@ export function AssetsPage({ onToast }: { onToast: (message: string, tone?: Toas
                     <Tag aria-hidden="true" size={15} />标签
                   </button>
                   {asset.kind === 'image' && (
-                    <button type="button" className="pa-secondary-button" onClick={() => openProcess(asset)}>
-                      <PencilSimple aria-hidden="true" size={15} />处理
-                    </button>
+                    <>
+                      <button type="button" className="pa-secondary-button" onClick={() => openProcess(asset)}>
+                        <PencilSimple aria-hidden="true" size={15} />处理
+                      </button>
+                      <button type="button" className="pa-secondary-button" onClick={() => openMuseVideo(asset)} title="以该图为参考，用 Muse 生成视频">
+                        <VideoCamera aria-hidden="true" size={15} />Muse 视频
+                      </button>
+                    </>
                   )}
                   <button type="button" className="pa-icon-button" aria-label={`删除 ${asset.name}`} title="删除素材" onClick={() => handleDelete(asset)}>
                     <TrashSimple aria-hidden="true" size={16} />
@@ -570,6 +633,49 @@ export function AssetsPage({ onToast }: { onToast: (message: string, tone?: Toas
               <button type="button" className="pa-secondary-button" disabled={!storageStats || storageBusy} onClick={() => setStorageOpen(false)}>关闭</button>
               <button type="button" className="pa-secondary-button pa-danger-button" disabled={!storageStats?.orphanCount || storageBusy} onClick={() => void purgeOrphans()}>清理孤儿图片</button>
               <button type="button" className="pa-secondary-button pa-danger-button" disabled={!storageStats?.deletedCount || storageBusy} onClick={() => void emptyTrash()}>清空回收站</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {museTarget && (
+        <div className="pa-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setMuseTarget(null) }}>
+          <div className="pa-modal pa-process-modal">
+            <div className="pa-modal__head">
+              <h3>发送到 Muse 图生视频</h3>
+              <button type="button" className="pa-icon-button" aria-label="关闭" onClick={() => setMuseTarget(null)}><X aria-hidden="true" size={17} /></button>
+            </div>
+            <div className="pa-modal__body">
+              <p className="pa-muted" style={{ marginTop: 12 }}>以「{museTarget.name}」为参考图生成视频；该图会发送到你配置的 Muse 服务，请勿使用私密或未授权素材。生成结果会回到 Muse 创作中心。</p>
+              {museBackends === null ? (
+                <p className="pa-muted">正在读取 Muse 后端配置…</p>
+              ) : museBackends.length === 0 ? (
+                <p className="pa-muted">尚未配置启用视频能力的 Muse 后端，请先到「设置中心」添加 Muse2API 后端并开启视频能力。</p>
+              ) : (
+                <>
+                  <label className="pa-field" style={{ marginTop: 12 }}>
+                    <span>Muse 服务</span>
+                    <select value={museBackendId || museBackends[0]?.id} onChange={(e) => setMuseBackendId(e.target.value)}>
+                      {museBackends.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="pa-field" style={{ marginTop: 12 }}>
+                    <span>视频提示词（描述参考图如何动起来）</span>
+                    <textarea rows={3} value={musePrompt} maxLength={2000} onChange={(e) => setMusePrompt(e.target.value)} placeholder="例如：镜头缓慢推进，人物眨眼微笑，光影流动" />
+                  </label>
+                  <label className="pa-field" style={{ marginTop: 12 }}>
+                    <span>时长（秒，1–120，以实际成片为准）</span>
+                    <input type="number" min={1} max={120} value={museDurationSec} onChange={(e) => setMuseDurationSec(Math.max(1, Math.min(120, Math.round(Number(e.target.value) || 5))))} />
+                  </label>
+                  {museError && <p className="pa-muse__error" role="alert">{museError}</p>}
+                </>
+              )}
+            </div>
+            <div className="pa-modal__footer">
+              <button type="button" className="pa-secondary-button" onClick={() => setMuseTarget(null)} disabled={museSubmitting}>取消</button>
+              <button type="button" className="pa-primary-button" disabled={museSubmitting || !museBackends?.length} onClick={() => void submitMuseVideo()}>
+                <VideoCamera aria-hidden="true" size={16} />{museSubmitting ? '提交中…' : '提交生成'}
+              </button>
             </div>
           </div>
         </div>
