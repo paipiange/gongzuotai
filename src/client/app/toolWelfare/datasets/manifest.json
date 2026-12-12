@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-11T01:23:03.140Z",
+  "generatedAt": "2026-12-12T06:35:50.048Z",
   "source": {
     "kind": "local",
     "path": "ai_prompt_ppg"
@@ -7,7 +7,7 @@
   "datasets": {
     "software": {
       "file": "software.data.ts",
-      "count": 642
+      "count": 643
     },
     "websites": {
       "file": "websites.data.ts",
