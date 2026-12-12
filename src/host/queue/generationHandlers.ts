@@ -96,7 +96,7 @@ export function registerGenerationHandlers(queue: GenerationQueue, deps: Generat
         .filter((value): value is string => Boolean(value))
       if (storybook?.referenceRequired && referenceDataUrls.length !== 1) throw new QueueTaskError('必需参考图不可读，不会退化为纯文生图', 'storybook_reference_missing', false)
       if (backend?.kind === 'muse2api') {
-        if (isStorybook) throw new QueueTaskError('童话书私有素材不会发送到远程 Muse 服务，请改用本地生图后端', 'storybook_remote_refused', false)
+        if (isStorybook && !storybook?.remoteConsent) throw new QueueTaskError('童话书私有素材发送到 Muse 远程服务需在作品中明确授权，请改用本地生图后端或先完成远程授权', 'storybook_remote_refused', false)
         if (!deps.muse) throw new QueueTaskError('Muse 任务服务不可用', 'muse_unavailable', false)
         const itemResult = await deps.muse.runImageItem({
           localTaskId: task.id,

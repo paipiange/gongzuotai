@@ -71,16 +71,18 @@ function missing(): never {
 function now(): string { return new Date().toISOString() }
 
 function validateConsent(value: StorybookConsent): StorybookConsent {
-  const keys = ['guardian', 'text', 'image', 'photo', 'textConfigKey', 'imageConfigKey']
+  const keys = ['guardian', 'text', 'image', 'photo', 'remote', 'remoteConfigKey', 'textConfigKey', 'imageConfigKey']
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).some((key) => !keys.includes(key))
-    || ['guardian', 'text', 'image', 'photo'].some((key) => typeof value[key as keyof StorybookConsent] !== 'boolean')
+    || ['guardian', 'text', 'image', 'photo', 'remote'].some((key) => typeof value[key as keyof StorybookConsent] !== 'boolean')
+    || typeof value.remoteConfigKey !== 'string' || value.remoteConfigKey.length > 1000
     || typeof value.textConfigKey !== 'string' || value.textConfigKey.length > 1000
     || typeof value.imageConfigKey !== 'string' || value.imageConfigKey.length > 1000) {
     throw new StorybookError('外传授权格式不合法')
   }
   return {
     guardian: value.guardian, text: value.text, image: value.image, photo: value.photo,
+    remote: value.remote, remoteConfigKey: value.remoteConfigKey,
     textConfigKey: value.textConfigKey, imageConfigKey: value.imageConfigKey,
   }
 }
@@ -244,7 +246,9 @@ export class StorybookRepository {
       // Revocation/config changes must also invalidate already-enqueued illustration work.
       if (old && ((old.guardian && !consent.guardian) || (old.text && !consent.text)
         || (old.image && !consent.image) || (old.photo && !consent.photo)
-        || old.textConfigKey !== consent.textConfigKey || old.imageConfigKey !== consent.imageConfigKey)) this.invalidatePlan(bookId)
+        || (old.remote && !consent.remote)
+        || old.textConfigKey !== consent.textConfigKey || old.imageConfigKey !== consent.imageConfigKey
+        || old.remoteConfigKey !== consent.remoteConfigKey)) this.invalidatePlan(bookId)
       this.db.prepare('UPDATE storybooks SET consent_json = ? WHERE id = ?').run(JSON.stringify(consent), bookId)
       return this.bumpRevision(bookId)
     })

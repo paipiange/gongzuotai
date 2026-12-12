@@ -24,6 +24,11 @@ function isUsableImageBackend(b: Backend): boolean {
     if (b.llm?.baseUrl && b.llm.hasApiKey === false) return false
     return Boolean(b.llm?.model || b.llm?.models?.length)
   }
+  if (b.kind === 'muse2api') {
+    if (b.muse?.capabilities.image === false) return false
+    if (b.muse?.baseUrl && b.muse.hasApiKey === false) return false
+    return Boolean(b.muse?.imageModel)
+  }
   return false
 }
 
@@ -31,6 +36,7 @@ function defaultModelForBackend(b: Backend): string {
   if (b.kind === 'llm-text') return b.text?.model || b.text?.models?.[0] || ''
   if (b.kind === 'comfyui') return b.comfyui?.checkpoint || b.comfyui?.server || '默认工作流'
   if (b.kind === 'llm-image') return b.llm?.model || b.llm?.models?.[0] || ''
+  if (b.kind === 'muse2api') return b.muse?.imageModel ?? ''
   return ''
 }
 
@@ -44,7 +50,7 @@ export function buildComicImageGroups(
   storyDiffusionModelId = 'SG161222/RealVisXL_V4.0',
 ): ModelGroup[] {
   const base = backends
-    .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+    .filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
     .map(backendToGroup)
   base.push({
     id: STORYDIFFUSION_GROUP_ID,
@@ -66,7 +72,7 @@ export function inferEngineFromImagePick(
   if (decoded.groupId === STORYDIFFUSION_GROUP_ID) return 'storydiffusion'
   const backend = backends.find((b) => b.id === decoded.groupId)
   if (backend?.kind === 'comfyui') return 'comfyui'
-  if (backend?.kind === 'llm-image') return 'online'
+  if (backend?.kind === 'llm-image' || backend?.kind === 'muse2api') return 'online'
   return fallback
 }
 
@@ -99,7 +105,7 @@ export function resolveComicDefaultPicks(
 ): ComicSavedModelPicks {
   const local = loadLastComicModelPicks()
   const textBackends = backends.filter((b) => b.kind === 'llm-text')
-  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
 
   const prefTextPick =
     typeof prefs?.textBackendId === 'string' && prefs.textBackendId && typeof prefs.textModel === 'string' && prefs.textModel
@@ -174,6 +180,9 @@ export function getComicMissingKeyWarning(
   }
   if (imageBackend?.llm?.baseUrl && imageBackend.llm.hasApiKey === false) {
     return `所选图片后端「${imageBackend.name}」未填写 API Key，生图可能会报 401，请切换本机 ComfyUI 或其他生图模型。`
+  }
+  if (imageBackend?.muse?.baseUrl && imageBackend.muse.hasApiKey === false) {
+    return `所选 Muse 后端「${imageBackend.name}」未填写 API Key，生图可能会报 401，请切换本机 ComfyUI 或其他生图模型。`
   }
   return ''
 }

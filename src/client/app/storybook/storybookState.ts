@@ -46,6 +46,11 @@ function isUsableImageBackend(b: Backend): boolean {
     if (b.llm?.baseUrl && b.llm.hasApiKey === false) return false
     return Boolean(b.llm?.model || b.llm?.models?.length)
   }
+  if (b.kind === 'muse2api') {
+    if (b.muse?.capabilities.image === false) return false
+    if (b.muse?.baseUrl && b.muse.hasApiKey === false) return false
+    return Boolean(b.muse?.imageModel)
+  }
   return false
 }
 
@@ -53,7 +58,7 @@ function isUsableImageBackend(b: Backend): boolean {
 export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPicks {
   const saved = loadLastModelPicks()
   const textBackends = backends.filter((b) => b.kind === 'llm-text')
-  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui')
+  const imageBackends = backends.filter((b) => b.kind === 'llm-image' || b.kind === 'comfyui' || (b.kind === 'muse2api' && b.muse?.capabilities.image !== false))
 
   const savedText = textBackends.find((b) => b.id === saved.textBackendId && isUsableTextBackend(b))
   const pickTextBackend = savedText ?? textBackends.find(isUsableTextBackend) ?? textBackends[0]
@@ -69,7 +74,9 @@ export function resolveDefaultModels(backends: readonly Backend[]): SavedModelPi
       ? saved.imageModel
       : (pickImageBackend.kind === 'comfyui'
         ? (pickImageBackend.comfyui?.checkpoint || pickImageBackend.comfyui?.server || '默认工作流')
-        : (pickImageBackend.llm?.model || pickImageBackend.llm?.models?.[0] || '')))
+        : (pickImageBackend.kind === 'muse2api'
+          ? (pickImageBackend.muse?.imageModel ?? '')
+          : (pickImageBackend.llm?.model || pickImageBackend.llm?.models?.[0] || ''))))
     : ''
 
   return {
