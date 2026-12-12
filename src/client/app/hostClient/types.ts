@@ -93,7 +93,7 @@ export interface GeneratedImageResult {
   sizeBytes: number
 }
 
-export type GenerationOriginKind = 'studio' | 'template' | 'graphic' | 'storybook' | 'comic' | 'gzh'
+export type GenerationOriginKind = 'studio' | 'template' | 'graphic' | 'storybook' | 'comic' | 'gzh' | 'muse'
 
 /** Stable resume contract persisted with every generation task. Never contains credentials or image data URLs. */
 export interface GenerationOrigin {

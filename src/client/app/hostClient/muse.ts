@@ -13,6 +13,18 @@ export async function fetchMuseCapabilities(backendId: string): Promise<MuseCapa
   })
 }
 
+/** 纯文本对话（Host 侧解析密钥与模型；无工具调用）。 */
+export async function museChat(input: {
+  backendId: string
+  model?: string
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+}): Promise<{ content: string }> {
+  return apiFetch<{ content: string }>('.muse.chat', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
 /** 拉取 Muse 服务模型清单（保存过的后端复用 Host 侧密钥）。 */
 export async function fetchMuseModels(input: {
   backendId?: string

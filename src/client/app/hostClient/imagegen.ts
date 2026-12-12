@@ -77,6 +77,8 @@ export async function enqueueImages(input: {
   backendId?: string
   request?: QueueImageRequest
   requests?: QueueImageRequest[]
+  /** 素材库参考图 asset id（Muse 创作中心等入口直接引用已入库素材）。 */
+  referenceAssetIds?: string[]
   origin?: GenerationOrigin
   clientRequestId?: string
   sourceCreationId?: string
