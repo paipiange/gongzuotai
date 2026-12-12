@@ -51,7 +51,7 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   if (parsed.username || parsed.password) {
     throw new Error('链接不能包含用户名或密码')
   }
-  const hostname = parsed.hostname.toLowerCase()
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1')
   if (METADATA_HOSTS.has(hostname)) {
     throw new Error('禁止访问该地址')
   }
